@@ -2,6 +2,12 @@
 
 Start with the [quick start](README.md#build-your-first-district). For a bug report, include your operating system, Python version, command, expected result and the smallest synthetic input that reproduces the problem. Remove tokens, local paths and private data from logs.
 
+## Bring a fix back from your project
+
+If you or your coding agent solved a problem that could come up in another city, feel free to [open a pull request](https://github.com/shalenchanka/Tyaicoon/compare). A single bug fix is worth sharing. You can skip the issue and go straight to a PR.
+
+Start a branch from the latest `main` in your fork. Bring over the reusable code and a small fictional example that shows the change. Target `shalenchanka/Tyaicoon` → `main`. Tell us what used to happen, what happens now and which checks you ran. If you're working with a coding agent, the [agent guide](AGENTS.md) covers what to share.
+
 ## Change the harness
 
 1. Choose a stage in [area_pipeline.py](harness/area_pipeline.py). Keep geographic choices and measurements in an area profile or a source adapter.

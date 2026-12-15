@@ -68,9 +68,11 @@ For the school, three storeys at 3.2 metres each give **9.6 metres**. The exampl
 
 Use the **version 1 scene** for a single-file view of the district. Choose the **version 3 bundle** to stream geometry and look up descriptive properties separately. Keep the referenced files together when moving either output.
 
-## Scope and support
+## Scope and contributions
 
 This first release targets district-sized extracts with complete way and relation members. The CLI works with local files. It includes a static SVG preview. Interactive rendering and gameplay belong to the application that consumes your scene.
+
+Fixed a bug or built something other cities could use? [Send us a pull request](CONTRIBUTING.md#bring-a-fix-back-from-your-project). Small changes are welcome, including fixes you made with a [coding agent](AGENTS.md).
 
 [Report a problem or suggest a feature](https://github.com/shalenchanka/Tyaicoon/issues). A small example and the command you ran make it easier to reproduce a problem.
 
