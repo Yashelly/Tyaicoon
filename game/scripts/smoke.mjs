@@ -8,6 +8,7 @@ import {resolve} from 'node:path';
 import {createInterface} from 'node:readline';
 
 const [site, output = 'output/smoke', ...options] = process.argv.slice(2);
+const software = process.platform !== 'darwin' || options.includes('--software');
 if (!site) throw Error('Pass the packaged site directory followed by an optional screenshot directory.');
 const server = spawn('python3', ['-u','-m','http.server','0','--bind','127.0.0.1','--directory',resolve(site)],
   {stdio:['ignore','pipe','ignore']});
@@ -16,8 +17,9 @@ try {
   const [line] = await once(createInterface({input:server.stdout}), 'line');
   const origin = 'http://127.0.0.1:'+line.match(/port (\d+)/)[1];
   browser = await chromium.launch({channel:process.env.CHROME_CHANNEL || 'chrome', headless:true,
-    args:process.platform==='darwin' ? ['--enable-gpu','--use-angle=metal','--ignore-gpu-blocklist'] : ['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
-  const page = await browser.newPage({viewport:{width:1050,height:690}});
+    args:!software ? ['--enable-gpu','--use-angle=metal','--ignore-gpu-blocklist'] : ['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
+  const page = await browser.newPage({viewport:{width:1050,height:690},deviceScaleFactor:software ? 0.65 : 1});
+  page.setDefaultTimeout(90000);
   const errors = [], loaded = [];
   page.on('pageerror', e => {console.error(e.message); errors.push(e.message);});
   page.on('console', m => {if (['warning','error'].includes(m.type())) console.log(m.text().slice(0,200));});
@@ -28,10 +30,22 @@ try {
     return route.abort();
   });
   await mkdir(output,{recursive:true});
-  await page.goto(origin+'/?perf=1&time=13:30&season=summer',{waitUntil:'domcontentloaded'});
-  await page.waitForFunction(()=>window.__sceneReady && window.__viewer?.camera,null,{timeout:60000});
+  await page.exposeFunction('reportLoadStep',text=>console.log('Loading',text));
+  await page.addInitScript(()=>document.addEventListener('DOMContentLoaded',()=>{
+    const status=document.getElementById('scene-status-step');
+    if(status) new MutationObserver(()=>window.reportLoadStep(status.textContent)).observe(status,{childList:true,subtree:true});
+  }));
+  // Software rendering has no GPU for the tree texture bake. Use the existing two-level tree renderer.
+  const query = software ? '&trees=two&profile=low' : '';
+  await page.goto(origin+'/?perf=1&time=13:30&season=summer'+query,{waitUntil:'domcontentloaded'});
+  await page.waitForFunction(()=>window.__sceneReady && window.__viewer?.camera,null,{timeout:180000});
   await page.evaluate(()=>window.__sceneReady);
-  await page.waitForTimeout(1200);
+  if (options.includes('--traffic')) {
+    await page.waitForFunction(()=>window.__viewer.debug.traffic.snapshot().length > 0);
+  }
+  if (options.includes('--harbor')) {
+    await page.waitForFunction(()=>window.__viewer.debug.traffic.transitStats()?.candidates > 0);
+  }
   const shot = name => page.screenshot({path:resolve(output,name+'.png')});
   const snapshot = () => page.evaluate(()=>({pose:window.__viewer.camera.pose().distance,
     cars:window.__viewer.debug.traffic.snapshot().slice(0,3),
@@ -44,26 +58,30 @@ try {
     assert(loaded.some(url=>url.includes('/transit-')), 'Missing timetable request');
   }
   console.log('Initial view',JSON.stringify(start).slice(0,500));
+  if (options.includes('--traffic')) {
+    // Keep the clock fixed through startup so the shuttle is present even on slow machines.
+    await page.locator('#clock-speed').selectOption('1',{force:true});
+    await page.waitForFunction(cars=>window.__viewer.debug.traffic.snapshot().some(car=>
+      cars.some(first=>first.id===car.id && Math.hypot(first.x-car.x,first.z-car.z)>0.1)),start.cars);
+    console.log('Observed a car moving on the road network');
+  }
   await shot('home');
   if (options.includes('--harbor')) {
     await page.mouse.click(471,295);
-    await page.waitForTimeout(1400);
+    await page.getByText(/square to an octagon/).first().waitFor({state:'visible'});
     await shot('card');
     assert.equal(await page.evaluate(()=>window.__viewer.camera.selected()?.id),'building-osm-way-1');
     assert((await page.locator('body').innerText()).includes("square to an octagon"), 'Missing tower story');
     await page.keyboard.press('Escape');
-    await page.waitForTimeout(500);
+    await page.waitForFunction(()=>window.__viewer.camera.selected() == null);
   }
-  await page.mouse.move(525,345);
-  await page.mouse.wheel(0,-230);
-  await page.waitForTimeout(1100);
+  const beforeZoom = await snapshot();
+  await page.locator('#zoom-in').click();
+  await page.waitForFunction(distance=>window.__viewer.camera.pose().distance < distance - 0.1, beforeZoom.pose);
   await page.evaluate(()=>window.__viewer.camera.settle());
   const end = await snapshot();
-  assert.notEqual(start.pose,end.pose);
-  if(options.includes('--traffic')){
-    assert(start.cars.length>0 && end.cars.length>0, 'No traffic');
-    assert.notDeepEqual(start.cars,end.cars);
-  }
+  assert(end.pose < beforeZoom.pose, 'Zoom button did not move the camera closer');
+  console.log('Zoomed from',beforeZoom.pose,'to',end.pose);
   await page.mouse.click(450,305);
   await page.waitForTimeout(950);
   const selection=await page.evaluate(()=>window.__viewer.camera.selected()?.id);

@@ -61,7 +61,7 @@ npm --prefix game ci
 ./city play harbor
 ```
 
-Open [Alder Harbor at 13:30](http://127.0.0.1:8000/?time=13:30). Click **Beacon**, the tower in the square, then look for the yellow shuttle on Quay Street. Drag to move, scroll to zoom, hold Alt while dragging to rotate and press Home to return. Try sunset on the time slider. Stop the local server with Ctrl+C.
+Open [Alder Harbor at 13:30](http://127.0.0.1:8000/?time=13:30&speed=1). Click **Beacon**, the tower in the square, then look for the yellow shuttle on Quay Street. Drag to move, scroll to zoom, hold Alt while dragging to rotate and press Home to return. Try sunset on the time slider. Stop the local server with Ctrl+C.
 
 ![The included Alder Harbor example running in Tyaicoon. The tower is selected and the yellow shuttle is passing the square.](docs/harbor-game.jpg)
 

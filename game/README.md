@@ -15,7 +15,7 @@ npm --prefix game ci
 ./city play harbor
 ```
 
-Open [the harbor](http://127.0.0.1:8000/?time=13:30). The clock is local to the scene. The yellow shuttle reaches the square around 13:30. Select the tower and read its story. Stop with Ctrl+C. Run `./city play /absolute/path/to/area.json --port 8001` for your own [area profile](../docs/BUILD.md).
+Open [the harbor](http://127.0.0.1:8000/?time=13:30&speed=1). The clock is local to the scene. The yellow shuttle reaches the square around 13:30. Select the tower and read its story. Stop with Ctrl+C. Run `./city play /absolute/path/to/area.json --port 8001` for your own [area profile](../docs/BUILD.md).
 
 [`play`](../harness/engine.py) compiles the profile, exports tiles, stages a site in a temporary directory, builds the browser application with the chosen manifest URL and serves that site on loopback. Keep a permanent copy with `./city package harbor-tiles --engine --out ../harbor-release`. Keep the whole release together. The game expects HTTP and paths rooted at the host.
 
@@ -51,7 +51,7 @@ Restart the dev server after rebuilding a district. It stages a snapshot of the 
 
 Drag the ground or use WASD and arrow keys. Scroll or pinch to zoom. Alt+drag or the middle mouse button rotates and tilts. Q and E rotate, R and F tilt, N points north and Home returns to the opening view. Double-click to fly to a point.
 
-Use `?cam=longitude,latitude,distance_m,heading_deg,tilt_deg` to share a view. Combine it with `time=13:30`, `names=1` or `survey=1`. Use `traffic=0` for a comparison without traffic and `perf=1` to inspect rendering costs. Enable `ground=2` only when a near-ground index has been built and installed.
+Use `?cam=longitude,latitude,distance_m,heading_deg,tilt_deg` to share a view. Combine it with `names=1` or `survey=1`. Use `time=13:30` to pause at a fixed instant or `time=13:30&speed=1` to watch vehicles move from that time. Use `traffic=0` for a comparison without traffic and `perf=1` to inspect rendering costs. Enable `ground=2` only when a near-ground index has been built and installed.
 
 ## Traffic and public transport
 

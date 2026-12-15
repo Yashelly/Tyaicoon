@@ -15,7 +15,7 @@ For the **interactive game**, use the engine included in this repository. Run fr
 python3 -m http.server 8000 --bind 127.0.0.1 --directory ../harbor-game
 ```
 
-Open [the game](http://127.0.0.1:8000/?time=13:30) and [the map](http://127.0.0.1:8000/map.html). Deploy only `../harbor-game`. For the Cloudflare configuration below change the asset directory to `./harbor-game`. The engine resolves its default manifest under `/generated/`, so serve it at the host root. Use a fresh release folder each time.
+Open [the game](http://127.0.0.1:8000/?time=13:30&speed=1) and [the map](http://127.0.0.1:8000/map.html). Deploy only `../harbor-game`. For the Cloudflare configuration below change the asset directory to `./harbor-game`. The engine resolves its default manifest under `/generated/`, so serve it at the host root. Use a fresh release folder each time.
 
 ### Map-only release
 
