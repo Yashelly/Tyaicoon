@@ -17,8 +17,11 @@ Start a branch from the latest `main` in your fork. Bring over the reusable code
 
 ## Check the result
 
+Install the extra survey and city dependencies with `.venv/bin/python -m pip install -r requirements-city.txt` and the engine with `npm --prefix game ci`.
+
 ```sh
 .venv/bin/python -m unittest discover -s tests
+npm --prefix game test
 ./city build harbor --tiles --preview
 ./city build harbor --tiles --preview
 ./city verify harbor-tiles --against harbor
@@ -29,3 +32,5 @@ Start a branch from the latest `main` in your fork. Bring over the reusable code
 Inspect the preview and compare scene hashes across the repeated harbor builds. When you intentionally change the example or drawing, update `docs/harbor.svg` with the newly generated preview. Explain any change in appearance. For roofs, compare the ordinary blocks, waterfront warehouses and the tower at the same scale.
 
 Keep real downloads and caches outside Git. Only contribute code and examples you have the right to distribute under the [project license](LICENSE).
+
+For browser or scene changes, follow the [engine checks](game/README.md#check-a-change). Verify the normal game camera and the selected object as well as file integrity. For source adapters, exercise the [offline city study](docs/MUNICIPAL.md#try-the-city-tools-offline) and add a small fictional fixture. Keep provider-specific assumptions in a profile.

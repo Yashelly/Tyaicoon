@@ -16,10 +16,19 @@
     "status": "Synthetic"
   },
   "traffic": true,
+  "stories_file": "stories.json",
   "clock": {
     "date": "2026-06-21",
     "timeZone": "UTC"
   },
   "tile_size_m": 125,
-  "architecture_file": "architecture.json"
+  "architecture_file": "architecture.json",
+  "road_traffic_file": "traffic.json",
+  "transit": {
+    "date": "2026-06-21",
+    "file": "shuttle.zip",
+    "url": "urn:tyaicoon:example:shuttle",
+    "terms": "GPL-3.0-or-later, fictional timetable"
+  },
+  "live_transit_fleet": "fleet.json"
 }

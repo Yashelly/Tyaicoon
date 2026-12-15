@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+
 """Scene format version 3: split version 1 scenes into configurable square tiles.
 
 Each tile has a render file with only the properties the game generators read and a properties file with
@@ -11,6 +12,8 @@ import hashlib
 import json
 import math
 import re
+import shutil
+import subprocess
 from collections import defaultdict
 from pathlib import Path
 
@@ -2044,7 +2047,7 @@ def scene_geography(directory, manifest):
 def bind_lane_decks(directory):
     """Bind the bundle's lane network decks to the features its tiles draw (traffic_network.bind_scene_decks) and
     store the network again, with its transit setbacks, when that changed it. Returns the binding counts."""
-    from .street_atlas import store as store_reference
+    from .bundle_io import store as store_reference
     from .traffic_network import bind_scene_decks
 
     directory = Path(directory)
@@ -2075,3 +2078,128 @@ def summary(manifest, out=None):
         f"{largest['gzip_bytes'] / 1e6:.2f} MB gzip (budget {COMPRESSED_BUDGET / 1e6:.2f} MB)",
     ]
     return "\n".join(lines)
+
+
+BAKE_SCRIPT = ROOT / "game" / "scripts" / "bake-parents.mjs"
+BAKED_NAME = re.compile(r"^hlod-l\d+-(-?\d+)-(-?\d+)-[0-9a-f]{16}\.bin$")
+MIN_BAKE_LEVEL = 3
+
+
+def bake_parents(directory, min_level=MIN_BAKE_LEVEL):
+    """Bake the HLOD parents of level `min_level` and up of a version 3 bundle (docs/MUNICIPAL.md) with the
+    viewer's own JavaScript generator in Node (game/scripts/bake-parents.mjs) and record them in scene.json as
+    `hlod`; lower parents are built by the viewer at runtime. Parents whose leaves, computeTile info and generator
+    are unchanged keep their files (no re-bake). Without Node or game/node_modules the bundle stays without baked
+    parents and the viewer builds them at runtime."""
+    directory = Path(directory)
+    manifest = json.loads((directory / "scene.json").read_text())
+    if shutil.which("node") is None or not (ROOT / "game" / "node_modules" / "three").is_dir():
+        print("hlod: node or game/node_modules missing; HLOD parents will be built at runtime", flush=True)
+        return remove_baked(directory)
+    result = subprocess.run(
+        ["node", str(BAKE_SCRIPT), str(directory), "--min-level", str(int(min_level))],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode:
+        raise ValueError(f"Baking HLOD parents failed:\n{result.stderr.strip()[-4000:]}")
+    report = json.loads(result.stdout)
+    manifest = json.loads((directory / "scene.json").read_text())
+    if report["hlod"]["parents"]:
+        manifest["hlod"] = report["hlod"]
+    else:
+        manifest.pop("hlod", None)
+    manifest["layers"] = layer_index(manifest)
+    write_json(directory / "scene.json", manifest)
+    stats, parents = report["stats"], report["hlod"]["parents"].values()
+    print(
+        f"hlod: {stats['parents']} parents of L{int(min_level)}+, baked {stats['baked']}, reused {stats['reused']}, "
+        f"removed {stats['removed']} in {stats['seconds']:.1f} s (generator {report['hlod']['generator']}); "
+        f"{sum(p['bytes'] for p in parents) / 1e6:.1f} MB gzip ({sum(p['raw_bytes'] for p in parents) / 1e6:.1f} MB decoded)",
+        flush=True,
+    )
+    return manifest
+
+
+def remove_baked(directory):
+    """Without baking: delete the hlod-*.bin files of an earlier bake and drop `hlod` from scene.json, so the
+    viewer builds every parent at runtime and the bundle holds no stale files."""
+    directory = Path(directory)
+    manifest = json.loads((directory / "scene.json").read_text())
+    removed = [path for path in directory.iterdir() if BAKED_NAME.match(path.name) and path.is_file()]
+    for path in removed:
+        path.unlink()
+    if "hlod" in manifest:
+        manifest.pop("hlod")
+        manifest["layers"] = layer_index(manifest)
+        write_json(directory / "scene.json", manifest)
+    if removed:
+        print(f"hlod: not baked; removed {len(removed)} baked parents of an earlier build", flush=True)
+    return manifest
+
+
+BUDGET_SCRIPT = ROOT / "game" / "scripts" / "tile-budget.mjs"
+
+
+def tile_budget(directory, strict=False):
+    """Check every leaf of a version 3 bundle against the phone geometry budget (docs/FIELDWORK.md, roof
+    geometry budget): game/scripts/tile-budget.mjs runs the viewer's computeTile in Node with the phone's lean
+    info and reports vertices and geometry MB per leaf. The report goes into scene.json as metrics.tile_geometry
+    (a build report; the viewer does not read it). Leaves over budget are printed; with `strict` they fail the
+    build. Without Node or game/node_modules the check is skipped and says so."""
+    directory = Path(directory)
+    if shutil.which("node") is None or not (ROOT / "game" / "node_modules" / "three").is_dir():
+        print("tile budget: node or game/node_modules missing; leaf geometry not checked", flush=True)
+        return None
+    result = subprocess.run(
+        ["node", str(BUDGET_SCRIPT.resolve()), str(directory)], capture_output=True, text=True, check=False
+    )
+    if result.returncode:
+        raise ValueError(f"Tile budget check failed:\n{result.stderr.strip()[-4000:]}")
+    report = json.loads(result.stdout)
+    manifest = json.loads((directory / "scene.json").read_text())
+    manifest.setdefault("metrics", {})["tile_geometry"] = report
+    write_json(directory / "scene.json", manifest)
+    leaves, budget = report["leaves"], report["budget"]
+    heaviest = next(iter(leaves.items()), None)
+    line = (
+        f"tile budget: {len(leaves)} leaves in {report['seconds']:.1f} s; budget {budget['vertices'] // 1000} k vertices, "
+        f"{budget['mb']} MB per leaf"
+    )
+    if heaviest:
+        line += f"; heaviest {heaviest[0]}: {heaviest[1]['vertices'] // 1000} k, {heaviest[1]['mb']} MB"
+    print(line, flush=True)
+    failed = report.get("failed") or {}
+    if failed:
+        message = f"tile budget: {len(failed)} leaves the generator could not build: " + "; ".join(
+            f"{k}: {v}" for k, v in failed.items()
+        )
+        if strict:
+            raise ValueError(message)
+        print(message[:2000], flush=True)
+    if report["over"]:
+        names = ", ".join(
+            f"{key} ({leaves[key]['vertices'] // 1000} k, {leaves[key]['mb']} MB)" for key in report["over"]
+        )
+        message = f"tile budget: {len(report['over'])} leaves over budget: {names}"
+        if strict:
+            raise ValueError(message + ". Use a coarser family or split the tile (docs/FIELDWORK.md).")
+        print(message, flush=True)
+    return report
+
+
+def export_command(args):
+    path = resolve_scene(args.scene, args.builds)
+    manifest = export_path(
+        path, Path(args.out), args.city, getattr(args, "origin", None), getattr(args, "cache", None)
+    )
+    print(summary(manifest, args.out), flush=True)
+    if getattr(args, "bake", False):
+        manifest = bake_parents(args.out, getattr(args, "bake_min_level", MIN_BAKE_LEVEL))
+    else:
+        manifest = remove_baked(args.out)
+    if getattr(args, "tile_budget", True):
+        tile_budget(args.out, strict=getattr(args, "strict_tile_budget", False))
+        manifest = json.loads((Path(args.out) / "scene.json").read_text())
+    return manifest

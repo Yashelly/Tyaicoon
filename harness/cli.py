@@ -12,10 +12,10 @@ from zipfile import BadZipFile
 
 from . import experience, research, scene_tiles, stages
 from .area_pipeline import AREA, scene_of
+from .bundle_io import store
 from .context import DEFAULT_CACHE, ROOT, BuildContext, area, digest, write_json
 from .geography_osm import OSM_SOURCE
 from .package import package
-from .street_atlas import store
 from .validation import validate_scene, verify
 
 OUTPUT = ROOT / "generated"
@@ -60,6 +60,15 @@ def build(args):
     state = {}
     rows = AREA.run(context, state, args, store=stage_cache)
     scene, lanes = scene_of(state, config)
+    if config.get("road_traffic_file"):
+        from .road_traffic import compile_traffic
+
+        if not config.get("clock"):
+            raise ValueError("Road traffic needs a clock date and time zone")
+        scene["roadTraffic"] = compile_traffic(context)
+    from .layers import finish
+
+    finish(context, scene, args)
     scene["experience"] = experience.derive(scene, config.get("experience"))
     experience.validate(scene["experience"], scene)
     validate_scene(scene)
@@ -76,19 +85,35 @@ def build(args):
         archive = context.reference(feed["file"])
         schedule = service(archive, digest(archive), feed["date"], feed["url"], feed["terms"])
         scene["liveTransit"] = dict(**store(directory, "transit", schedule), version=1, date=schedule["date"])
+        if model_file := config.get("live_transit_fleet"):
+            from .live_transit import service_models
+            from .vehicle_fleet import resolve_liveries
+
+            fleet = json.loads(context.reference(model_file).read_text())
+            resolve_liveries(fleet)
+            scene["liveTransit"]["models"] = service_models(fleet, schedule)
     path = directory / "scene.json"
     inputs = {
         "area": digest(
             Path(args.config)
             if Path(args.config).is_file()
-            else ROOT / "examples" / args.config / "area.json"
+            else (
+                ROOT / "examples" / args.config / "area.json"
+                if (ROOT / "examples" / args.config / "area.json").is_file()
+                else ROOT / "configs" / f"{args.config}.json"
+            )
         )
     }
     for name in config.get("architecture_imports", {}):
         inputs["architecture:" + name] = digest(context.reference(name))
+    if profile := config.get("road_traffic_file"):
+        fleet = json.loads(context.reference(profile).read_text())["fleet"]
+        inputs["fleet"] = digest(context.reference(profile).parent / fleet)
     if feed:
         scene["sources"].append(dict(name="GTFS", url=feed["url"], license=feed["terms"], date=feed["date"]))
         inputs["transit"] = schedule["source"]["sha256"]
+        if config.get("live_transit_fleet"):
+            inputs["transit_fleet"] = digest(context.reference(config["live_transit_fleet"]))
     for label, name in config.items():
         if label.endswith("_file") and isinstance(name, str):
             inputs[label] = digest(context.reference(name))
@@ -116,7 +141,13 @@ def build(args):
     print(f"{hits}/{len(rows)} stages cached  |  SHA-256 {digest(path)}")
     print(path)
     if args.tiles:
-        export(path, directory.with_name(directory.name + "-tiles"), args.config)
+        bundle = directory.with_name(directory.name + "-tiles")
+        export(path, bundle, args.config)
+        if config.get("facts") or config.get("stories_file"):
+            from .district_facts import compile_facts
+
+            compile_facts(bundle, scene, config)
+            verify(bundle, json.loads(path.read_text()))
     if args.preview:
         preview(path)
 
@@ -134,7 +165,27 @@ def preview(path):
 def main():
     parser = argparse.ArgumentParser(prog="./city", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    if len(sys.argv) > 1 and sys.argv[1] == "municipal":
+        from . import municipal
+
+        sys.argv.pop(1)
+        return municipal.main()
+    commands.add_parser("municipal", help="Advanced city pipelines. Use ./city municipal --help.")
+    survey = commands.add_parser(
+        "survey", help="Inventory a district or municipal extract and rank candidates."
+    )
+    survey.add_argument("config", help="Area profile or sample name")
+    survey.add_argument("--out", type=Path, help="New study directory")
+    survey.add_argument("--map", type=Path, help="Optional regional PBF or XML for discovery")
+    survey.add_argument("--boundary", type=Path, help="Optional municipal GeoJSON in EPSG:4326")
     research.register(commands)
+    lidar = commands.add_parser("lidar", help="Prepare a district profile from classified LAS or LAZ.")
+    lidar.add_argument("config")
+    lidar.add_argument("--out", type=Path, required=True)
+    lidar.add_argument("--cache", type=Path, default=os.environ.get("CITY_CACHE", DEFAULT_CACHE))
+    play = commands.add_parser("play", help="Build and serve the 3D game on localhost.")
+    play.add_argument("config", nargs="?", default="harbor")
+    play.add_argument("--port", type=int, default=8000)
     builder = commands.add_parser("build", help="Compile a district from a local XML extract.")
     builder.add_argument("config", help="Example name or path to an area JSON file.")
     builder.add_argument("--tiles", action="store_true", help="Write and verify a version 3 bundle too.")
@@ -154,19 +205,35 @@ def main():
         sub.add_argument("scene", help="Built area name, folder or scene.json path.")
         if command in {"export-tiles", "package"}:
             sub.add_argument("--out", type=Path, required=True)
+        if command == "package":
+            sub.add_argument("--engine", action="store_true", help="Bundle the 3D engine and map.html.")
+            sub.add_argument("--facts", type=Path, help="Use a checked municipal facts or cards folder.")
         if command == "export-tiles":
             sub.add_argument("--city", help="Optional area configuration for tile size and shared origin.")
         if command == "verify":
             sub.add_argument("--against", help="Compare tiles with the original version 1 scene.")
     args = parser.parse_args()
     try:
-        if args.command == "research":
+        if args.command == "lidar":
+            from .geography_lidar import prepare
+
+            prepare(load_area(args.config), args.out, args.cache)
+        elif args.command == "survey":
+            from .survey import run
+
+            config = area(args.config)
+            run(config, args.out or OUTPUT / (config["id"] + "-survey"), args.map, args.boundary)
+        elif args.command == "research":
             if args.action == "start":
                 research.start(args)
             elif args.action == "query":
                 print(research.map_query(args.bbox))
             else:
                 research.review(args.folder, load_area(args.area) if args.area else None)
+        elif args.command == "play":
+            from .engine import play as run_game
+
+            run_game(args.config, args.port)
         elif args.command == "build":
             build(args)
         elif args.command == "stages":
@@ -180,7 +247,7 @@ def main():
             if args.command == "export-tiles":
                 export(path, args.out, args.city)
             elif args.command == "package":
-                package(path, args.out)
+                package(path, args.out, engine=args.engine, facts=args.facts)
             elif args.command == "preview":
                 preview(path)
             else:
@@ -189,7 +256,7 @@ def main():
                 )
                 verify(path.parent, other)
                 print(f"Verified {path}")
-    except (OSError, ValueError, KeyError, ParseError, TypeError, BadZipFile) as error:
+    except (OSError, ImportError, ValueError, KeyError, ParseError, TypeError, BadZipFile) as error:
         parser.exit(1, f"city: {error}\n")
 
 

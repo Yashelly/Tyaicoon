@@ -1,0 +1,162 @@
+{
+  "version": 1,
+  "about": "Near-ground surface classes (docs/NEAR-GROUND.md). The harness assigns one class per 2 m cell of a tile; the game draws each class near the camera with a shared tiling detail whose mean colour is `reference`, tinted by the orthophoto. Colours are artistic estimates of dry summer daylight in sRGB.",
+  "cell_m": 2,
+  "tint_cell_m": 8,
+  "classes": [
+    {
+      "id": 0,
+      "name": "reserved",
+      "reference": "#808080",
+      "roughness": 1.0,
+      "note": "Under buildings, carriageways and paths: filled with the nearest ground class for soft edges, never seen.",
+      "bounds": [0, 1, 0, 1]
+    },
+    {
+      "id": 1,
+      "name": "lawn",
+      "reference": "#6f8a55",
+      "roughness": 0.95,
+      "bounds": [0.58, 0.7, 0.16, 0.28]
+    },
+    {
+      "id": 2,
+      "name": "meadow",
+      "reference": "#8a9160",
+      "roughness": 0.97,
+      "bounds": [0.56, 0.7, 0.14, 0.26]
+    },
+    {
+      "id": 3,
+      "name": "worn_grass_soil",
+      "reference": "#8d7d63",
+      "roughness": 0.98,
+      "bounds": [0.44, 0.62, 0.15, 0.38]
+    },
+    {
+      "id": 4,
+      "name": "sand",
+      "reference": "#c2b294",
+      "roughness": 0.96,
+      "bounds": [0.62, 0.82, 0.12, 0.3]
+    },
+    {
+      "id": 5,
+      "name": "gravel",
+      "reference": "#9f978a",
+      "roughness": 0.93,
+      "bounds": [0.5, 0.7, 0.03, 0.15]
+    },
+    {
+      "id": 6,
+      "name": "asphalt_yard",
+      "reference": "#5a5c5e",
+      "roughness": 0.88,
+      "bounds": [0.32, 0.45, 0.0, 0.08]
+    },
+    {
+      "id": 7,
+      "name": "concrete",
+      "reference": "#a3a29c",
+      "roughness": 0.9,
+      "bounds": [0.56, 0.76, 0.0, 0.1]
+    },
+    {
+      "id": 8,
+      "name": "paving",
+      "reference": "#9c9a94",
+      "roughness": 0.88,
+      "bounds": [0.56, 0.74, 0.0, 0.1]
+    },
+    {
+      "id": 9,
+      "name": "forest_floor",
+      "reference": "#59634a",
+      "roughness": 0.98,
+      "bounds": [0.45, 0.58, 0.15, 0.3]
+    },
+    {
+      "id": 10,
+      "name": "garden",
+      "reference": "#6e7046",
+      "roughness": 0.97,
+      "bounds": [0.44, 0.62, 0.18, 0.4]
+    },
+    {
+      "id": 11,
+      "name": "railway_ballast",
+      "reference": "#7c766e",
+      "roughness": 0.95,
+      "bounds": [0.4, 0.58, 0.03, 0.15]
+    },
+    {
+      "id": 12,
+      "name": "water_edge",
+      "reference": "#6b6a52",
+      "roughness": 0.8,
+      "bounds": [0.36, 0.54, 0.1, 0.3]
+    },
+    {
+      "id": 13,
+      "name": "setts",
+      "reference": "#7e7c7a",
+      "roughness": 0.85,
+      "bounds": [0.4, 0.58, 0.0, 0.1]
+    },
+    {
+      "id": 14,
+      "name": "rubber",
+      "reference": "#9a6b5f",
+      "roughness": 0.9,
+      "bounds": [0.42, 0.64, 0.25, 0.5],
+      "note": "Mapped playground and track surfaces only (OSM surface=rubber/tartan)."
+    },
+    {
+      "id": 15,
+      "name": "turf",
+      "reference": "#5f8f63",
+      "roughness": 0.85,
+      "bounds": [0.45, 0.66, 0.28, 0.5],
+      "note": "Mapped artificial turf only (OSM surface=artificial_turf)."
+    }
+  ],
+  "status": {
+    "0": "reserved",
+    "1": "observed",
+    "2": "derived",
+    "3": "estimated"
+  },
+  "mapped_cover": {
+    "lawn": ["lawn", "observed"],
+    "turf": ["turf", "observed"],
+    "meadow": ["meadow", "estimated"],
+    "scrub": ["meadow", "observed"],
+    "woodland": ["forest_floor", "observed"],
+    "earth": ["worn_grass_soil", "observed"],
+    "sand": ["sand", "observed"],
+    "gravel": ["gravel", "observed"],
+    "asphalt": ["asphalt_yard", "observed"],
+    "parking": ["asphalt_yard", "estimated"],
+    "rubber": ["rubber", "observed"],
+    "concrete": ["concrete", "observed"],
+    "hardstanding": ["paving", "estimated"],
+    "paving": ["paving", "observed"],
+    "setts": ["setts", "observed"]
+  },
+  "mapped_cover_notes": "OSM meadow, parking and hardstanding may come from land-use rules in harness/land_cover.py (park, amenity=parking, pedestrian areas), so they are marked estimated. Municipal mowing parcels (ids vilnius-...) are observed lawn or meadow.",
+  "bounds_note": "bounds: the class's mean colour on the ground (reference x tint), as sRGB HSV value min, max and saturation min, max. Lawn's lowest value is production's lawn swatch (#789369, V 0.576): lawn in sun never ends darker than production. Forest floor's lowest is just above production woodland (#566d54, V 0.43), with production-like green in its reference. Estimates of dry summer daylight.",
+  "shadow_priors": {
+    "about": "Class for shadowed ground in an enclosed courtyard with no sunlit cell of its own (follow-up 3). The setting is chosen by the building cover within `window_m` around the courtyard; recorded as estimated. The same dense setting turns pale grey and pale warm stone in the photograph into paving.",
+    "window_m": 60,
+    "dense_cover": 0.3,
+    "dense_block": {
+      "class": "paving",
+      "why": "A courtyard between old, dense blocks is far more often paved or cobbled than a lawn (estimate)."
+    },
+    "open_estate": {
+      "class": "lawn",
+      "why": "Ground between free-standing housing-estate blocks is mostly lawn (estimate)."
+    },
+    "courtyard_max_m2": 15000
+  }
+}

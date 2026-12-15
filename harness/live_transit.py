@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Build the dated offline service replay; distance and side offsets are metres."""
 
+import json
 from collections import defaultdict
 from datetime import date
 from functools import lru_cache
@@ -10,7 +11,10 @@ from zipfile import ZipFile
 
 import numpy as np
 
+from .bundle_io import store
+from .context import digest
 from .inventory_transit import active_services, route_mode, rows
+from .vehicle_fleet import resolve_liveries
 
 
 def seconds(value):
@@ -162,3 +166,19 @@ def service_models(profile, data):
             if len(ids) == 1:
                 extra.setdefault(next(iter(ids)), []).append(row[0])
     return [dict(m, estimatedTrips=sorted(extra[m["id"]])) if m["id"] in extra else m for m in models]
+
+
+def write_service(context, directory):
+    inventory = json.loads(context.reference(context.config["live_transit_inventory"]).read_text())
+    feed = inventory["sources"]["gtfs"]
+    path = context.fetch(feed["key"], feed["url"])
+    profile = json.loads(context.reference(context.config["live_transit_fleet"]).read_text())
+    resolve_liveries(profile)
+    directory.mkdir(parents=True, exist_ok=True)
+    data = service(path, digest(path), inventory["service_date"], feed["url"], feed["terms"])
+    return dict(
+        **store(directory, "transit", data),
+        date=data["date"],
+        version=1,
+        models=service_models(profile, data),
+    )

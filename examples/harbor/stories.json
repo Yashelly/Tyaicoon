@@ -1,0 +1,19 @@
+{
+  "building-osm-way-1": {
+    "source": {
+      "name": "Fictional harbor design",
+      "license": "GPL-3.0-or-later",
+      "checked": "2026-12-16"
+    },
+    "lines": [
+      [
+        "Look up",
+        "The tower changes from a square to an octagon just below its green cap."
+      ],
+      [
+        "Find the quay",
+        "Follow the open side of the square to the two piers."
+      ]
+    ]
+  }
+}

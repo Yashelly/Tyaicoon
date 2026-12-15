@@ -52,6 +52,8 @@ def area(value):
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", value):
             raise ValueError(f"Unknown configuration: {value}")
         path = ROOT / "examples" / value / "area.json"
+        if not path.is_file():
+            path = ROOT / "configs" / f"{value}.json"
     config = json.loads(path.read_text())
     if not isinstance(config, dict) or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", config.get("id", "")):
         raise ValueError("Area ID must be a lowercase slug.")

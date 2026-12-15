@@ -1,0 +1,168 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Optional city layers attached to the local district build."""
+
+import json
+
+
+def trolley_wires(context, s, args):
+    if context.config.get("trolley_wires") is None or not context.config.get("live_transit_inventory"):
+        return
+    from .trolley_wires import area_wires
+
+    record, source = area_wires(context, s["geography"]["features"], args)
+    s["_geo_metrics"]["trolleyWires"] = record
+    s["_geo_metrics"]["sources"].append(source)
+
+
+def transit_sweep(context, s, args):
+    rules = context.config.get("transit_sweep")
+    if rules is None or not (context.config.get("transit_match_city") or rules.get("matched_shapes")):
+        return
+    from .transit_sweep import area_sweep
+
+    s["_geo_metrics"]["transitSweep"] = area_sweep(
+        context, s["geography"]["features"], rules, s["buildings"]["features"], args
+    )
+
+
+def signal_supports(context, s, args):
+    if not context.config.get("traffic_controls_file"):
+        return
+    spec = json.loads(context.reference(context.config["traffic_controls_file"]).read_text())
+    if not spec.get("signal_supports"):
+        return
+    from shapely.geometry import box
+
+    from .signal_supports import mount_signals, municipal_supports
+
+    supports, arms, inventory = municipal_supports(context, box(*context.bbox).buffer(0.0007), spec)
+    report = mount_signals(
+        s["geography"]["features"],
+        supports,
+        arms,
+        spec.get("signal_support_rules"),
+        source=spec["signal_supports"],
+    )
+    s["_geo_metrics"]["signalSupports"] = dict(inventory=inventory, **report)
+    if inventory.get("availability") == "available":
+        s["_geo_metrics"]["sources"].append(
+            dict(
+                name="Municipal signal supports and arms",
+                url=spec["signal_supports"],
+                license=spec["signal_support_terms"],
+                tier="local",
+                release_review=True,
+            )
+        )
+
+
+def lighting(context, s, args):
+    config = context.config
+    if config.get("street_lighting_file"):
+        from .street_lighting import coverage, lighting_data
+
+        lamps, gaps, refs, s["clock"] = lighting_data(context)
+        from .lighting_footprints import resolve_building_mounts, resolve_near_bridge_mounts
+
+        if margins := config.get("bridge_lighting_margins_m"):
+            resolve_near_bridge_mounts(
+                lamps, s["geography"]["features"], s.get("hydrography", {}).get("features", []), margins
+            )
+        resolve_building_mounts(lamps, s["buildings"]["features"])
+        s["street_lighting"] = dict(type="FeatureCollection", version=1, features=lamps)
+        s["metrics"]["street_lighting"] = coverage(lamps, gaps)
+        known = set(s["_assembled_urls"])
+        s["sources"].extend(ref for ref in refs if ref["url"] not in known)
+
+
+def wire_spans(context, s, args):
+    if context.config.get("trolley_wires") is None or "trolleyWires" not in s["metrics"]["geography"]:
+        return
+    from .trolley_wires import build_spans
+
+    rules = dict(context.config.get("trolley_wires") or {})
+    if rules.get("spans_file"):
+        # The city's mounting distances (configs/<city>.json `trolley_wire_spans`), not the stage's defaults.
+        city = json.loads(context.reference(rules["spans_file"]).read_text())
+        rules |= {k: v for k, v in city.get("trolley_wire_spans", {}).items() if k != "note"}
+    s["metrics"]["geography"]["trolleyWires"]["anchors"] = build_spans(
+        s["geography"]["features"],
+        (s.get("street_lighting") or {}).get("features", []),
+        s["buildings"]["features"],
+        context.bbox,
+        rules,
+    )
+
+
+def advertising(context, s, args):
+    if context.config.get("outdoor_advertising_file"):
+        from .outdoor_advertising import (
+            advertising_coverage,
+            advertising_data,
+            assign_shelter_creatives,
+            creative_catalog,
+        )
+
+        catalog = creative_catalog(context)
+        assign_shelter_creatives(s["geography"]["features"], catalog)
+        ads, refs = advertising_data(
+            context, s["geography"]["features"], s["buildings"]["features"], catalog=catalog
+        )
+        s["outdoor_advertising"] = ads
+        s["metrics"]["outdoor_advertising"] = advertising_coverage(ads["features"])
+        known = set(s["_assembled_urls"])
+        s["sources"].extend(ref for ref in refs if ref["url"] not in known)
+
+
+def signs(context, scene, models):
+    config = context.config
+    if signs := config.get("business_signs"):
+        # A sample of business signs (harness/business_signs.py): named premises from the OSM extract, drawn with the
+        # architecture parts the scene already has. Only an area that asks for it gets it.
+        from .business_signs import compile_signs, read_premises
+
+        inventory = json.loads(context.reference(signs["inventory"]).read_text())
+        osm = context.fetch(inventory["sources"]["osm"]["key"], inventory["sources"]["osm"]["url"])
+        profile_signs = json.loads(context.reference(signs["file"]).read_text())
+        from .building_fabric import fabric_preview
+        from .business_signs import read_way_names
+        from .retail import retail_signs
+
+        compile_signs(
+            scene,
+            read_premises(osm, scene["bbox"]),
+            profile_signs,
+            bool(signs.get("names")),
+            models,
+            inventory.get("osm_snapshot"),
+            fabric_of=fabric_preview(context),
+            form=signs.get("form", "city"),
+            streets=signs.get("streets"),
+            tiers=tuple(signs.get("tiers", (1, 2))),
+            way_names=read_way_names(osm, scene["bbox"]),
+            tier2_style=signs.get("tier2_style", "fascia"),
+            retail=retail_signs(json.loads(context.reference(signs["retail_file"]).read_text()))
+            if signs.get("retail_file")
+            else None,
+            verified_only=bool(signs.get("verified_only")),
+        )
+
+
+def finish(context, scene, args):
+    config = context.config
+    scene["_assembled_urls"] = {s.get("url") for s in scene["sources"]}
+    lighting(context, scene, args)
+    wire_spans(context, scene, args)
+    advertising(context, scene, args)
+    scene.pop("_assembled_urls")
+    if config.get("vehicle_fleet_file"):
+        from .vehicle_fleet import compile_fleet
+
+        scene["vehicleFleet"] = compile_fleet(context, scene["geography"])
+    for key in ("road_views", "street_views", "water_views"):
+        if key in config:
+            scene[key] = config[key]
+    if config.get("activity"):
+        from .activity import compile_activity
+
+        compile_activity(context, scene)

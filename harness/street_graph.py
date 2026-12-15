@@ -66,7 +66,7 @@ def direction_masks(tags):
                 allowed = False
             # A confirmed directional no-entry sign on the way applies to that approach.
             sign = tags.get(f"traffic_sign:{direction}", "").lower().split(";")
-            if mode != "foot" and any(v.strip() in {"no_entry"} for v in sign):
+            if mode != "foot" and any(v.strip() in {"no_entry", "lt:301"} for v in sign):
                 allowed = False
             keys = (
                 ["access", mode]

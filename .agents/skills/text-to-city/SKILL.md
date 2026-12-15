@@ -1,22 +1,24 @@
 ---
 name: text-to-city
-description: Use Tyaicoon to turn a place name or city brief into a researched, reproducible district scene. Use when someone asks to recreate a real city, scout data for a neighbourhood, extend a district or connect the resulting tiles to a viewer.
+description: Use Tyaicoon to turn a place name into a researched interactive city. Use for regional data discovery, LiDAR, significant and ordinary buildings, vehicles, city facts and stories, district modelling, browser engine integration or extending an existing scene.
 ---
 
 # Text to City
 
-Take the user's place and priorities all the way to a local preview when the inputs permit. Work from the Tyaicoon root containing `city` and `harness/`. Follow [the setup instructions](../../../README.md#build-your-first-district) if dependencies are missing.
+Work from the root containing `city`, `harness/` and `game/`. Follow [setup](../../../README.md#build-your-first-district) and install `requirements-city.txt` for advanced tools. Use the user's language for discussion and English for contributions.
 
 ## Interpret the request
 
-Resolve the place, time period and intended use from the conversation and local project. For a whole city choose a first recognisable block or corridor and explain what will come next. Respect an explicit boundary. Ask a short question if two places fit, the date changes the townscape or a trade-off genuinely changes the result. Find coordinates, data providers and tools yourself.
+Infer the place, period and intended use. Research coordinates, aliases and providers yourself. Ask briefly only if a real choice changes the outcome. For a whole city plan municipal coverage and start with a recognisable walkable district. Respect any explicit boundary. Reuse an existing study outside Git.
 
-## Research and build
+## Follow through to a playable scene
 
-1. Follow [the research guide](../../../docs/RESEARCH.md). Reuse an existing study or run `./city research start` outside the checkout. Put the user's brief, date, bounds and recognisable features in `BRIEF.md`. Use available web search and browser tools in the local language. Open primary records and check coverage, terms and dates. Fill `sources.json` as you go. When web access is missing, work with supplied files and identify the specific gap.
-2. Obtain a small complete XML extract using a permitted source. `./city research query` can prepare the query. Keep originals outside Git. Follow [the build guide](../../../docs/BUILD.md) for `area.json` and optional inputs. Run `./city research review STUDY --area PROFILE`. Reconcile unmatched inputs, inspect named buildings and record unsupported layers. Keep unverified leads out of the build.
-3. Run `./city stages` and `./city build PROFILE --tiles --preview`. [Select the builders](../../../docs/BUILD.md#choose-the-builders-for-your-place) for the requested details, terrain, traffic and schedules as evidence and scope allow. Use `./city verify ID-tiles --against ID` and repeat the build to check the cache and scene hash. Replace PROFILE and ID with the actual path and area ID.
-4. Open the SVG, compare the ordinary roofs, landmark silhouette, street connections and shoreline with dated references and inspect feature properties. Fix generic issues in the harness, local measurements in the profile. Record remaining estimates and the next area. Label a synthetic demonstration explicitly if real inputs are unavailable.
-5. Follow [the viewer and deployment guide](../../../docs/DEPLOY.md) to stage a local package. If a compatible renderer is available, load the [version 3 manifest](../../../docs/SCENES.md), test the normal camera and check network errors. Keep the SVG and 3D results distinct. Publish only within the user's authorization.
+1. Use [the research guide](../../../docs/RESEARCH.md) and [field checklist](../../../docs/FIELDWORK.md). Run `./city research start` for a new study. Record the brief, date, boundaries, viewpoints and open questions. Search all 15 topics in the local language and English with available web tools. Record each source, snapshot, terms, CRS, evidence and gaps. Separate references from permitted build inputs. If offline, use available files and identify missing evidence.
+2. Obtain complete local OSM XML for the district. `./city research query` can prepare a selective request. Create [an area profile](../../../docs/BUILD.md). Run `./city research review STUDY --area PROFILE` and `./city survey PROFILE`. Reconcile unmatched inputs and missing relations. Use a municipal PBF and boundary to survey the wider city when available.
+3. Look for classified LAS or LAZ, terrain grids and registers. When appropriate run `./city lidar PROFILE --out NEW_FOLDER` and use the resulting profile. Inspect coverage, vertical datum and building returns. Document missing terrain and estimated roof heights explicitly.
+4. Choose significant buildings and compare ordinary blocks. Review monuments, fountains in both seasons, schools and campuses, fuel networks, shopfronts, bridges, lighting supports, parks and water. [Choose builders](../../../docs/BUILD.md#choose-the-builders-for-your-place) from the evidence. Keep local measurements and exterior decisions in city profiles.
+5. Research [local fleet and route evidence](../../../docs/FIELDWORK.md#5-research-the-vehicles) independently. Connect clock, lane network, body models, demand and service date. Label synthetic traffic. Use [municipal tools](../../../docs/MUNICIPAL.md) for whole-city route matching, distant geometry and quality checks. Reconcile building, street, stop and district facts. Author cited, varied discovery cards and test their links.
+6. Build `./city build PROFILE --tiles --preview` and `./city verify ID-tiles --against ID`, substituting actual paths and IDs. Repeat to check cache and scene hashes. Run `./city play PROFILE` and inspect [the browser game](../../../game/README.md) at the normal camera. Check an ordinary roof, a landmark and neighbours, day and night, a moving vehicle, a selected story and a second area. Check network and console errors. A loaded SVG alone cannot verify 3D rendering.
+7. Stage a local [interactive package](../../../docs/DEPLOY.md) with `./city package ID-tiles --engine --out NEW_FOLDER`. Review attribution and files. Publish only within the user's authorization.
 
-Show the preview first. Include the exact place and coverage, rebuild command, sources and gaps, verified checks, paths to the scene and package, and the next meaningful choice in the user's language.
+Show a playable URL or preview first. Include coverage, commands, source gaps, estimates, actually tested layers and the next meaningful decision. Treat unsupported modes and missing data as separate issues. Share reusable improvements as described in [AGENTS.md](../../../AGENTS.md).

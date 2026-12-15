@@ -35,6 +35,31 @@ TOPICS = {
         "National orthophoto service and local archives",
         "orthophoto aerial imagery year reuse terms",
     ),
+    "lidar": (
+        "National or municipal survey office",
+        "LAS LAZ classified point cloud flight date vertical datum",
+    ),
+    "heritage": (
+        "Heritage office, architects and local societies",
+        "protected sites architecture guide churches civic landmarks",
+    ),
+    "structures": ("Road authority and bridge operator", "bridge decks tunnels grade separation lighting"),
+    "public_art": (
+        "City art commission and utilities",
+        "public art monuments ornamental fountains opening season",
+    ),
+    "transit_fleet": (
+        "Transit operator and procurement archives",
+        "vehicle roster fleet deliveries bus tram livery roof dimensions",
+    ),
+    "road_fleet": (
+        "Vehicle register, fleets and traffic surveys",
+        "common cars vans taxi liveries fleet registrations hourly traffic",
+    ),
+    "stories": (
+        "Libraries, archives, museums and street naming commission",
+        "street history neighbourhood stories archive images origins of stop names",
+    ),
 }
 USES = ("lead", "input", "reference", "excluded")
 EVIDENCE = ("Observed", "Derived", "Estimated", "Synthetic")
@@ -116,7 +141,9 @@ Search in {language} and English. Translate the keywords and also try district n
 1. Edit sources.json. Duplicate a row for each additional source. Record what you checked, even if a layer is unavailable. Use the field definitions in docs/RESEARCH.md.
 2. Keep raw downloads outside Git. Separate permitted build inputs from visual references. Treat unclear terms as unresolved. Keep the original URL, dates, CRS, units, gaps and changes.
 3. Prepare the first area profile following docs/BUILD.md. Run the research review with --area and inspect the missing tags and unresolved sources.
-4. Build and verify the district, compare its roofs and street layout against references and list the next checks. Report conflicts, estimates and unsupported layers.
+4. Run ./city survey. Rank significant buildings, check ordinary roofs and review fountains, schools, fuel stations, artwork and lighting. Use ./city lidar for a classified point cloud when available.
+5. Link fleet and timetable evidence separately. Attach sourced place stories. Use docs/FIELDWORK.md and docs/MUNICIPAL.md for the full sequence and fallbacks.
+6. Build and verify the district. Open ./city play, compare two camera angles and record conflicts, estimates, unsupported layers and the next checks.
 """
     )
     rows = [dict(topic=key, use="lead", **dict.fromkeys(FIELDS, "")) for key in TOPICS]

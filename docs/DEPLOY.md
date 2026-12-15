@@ -2,9 +2,22 @@
 
 [Text to City](../README.md) · [Research](RESEARCH.md) · [Build guide](BUILD.md) · [Scene format](SCENES.md)
 
-Start with a local preview. If you have a compatible 3D application, it can read the same district files. The [Vilnius site](https://vilnius-tycoon.vitkash.workers.dev/) uses a separately built viewer and versioned scene assets. This guide follows that pattern with the fictional harbor.
+Start with a local preview. The [included browser game](../game/README.md) and other compatible applications can read the same district files. The [Vilnius site](https://vilnius-tycoon.vitkash.workers.dev/) uses a separately built viewer and versioned scene assets. This guide follows that pattern with the fictional harbor.
 
 ## 1. Stage a local release
+
+For the **interactive game**, use the engine included in this repository. Run from the repository root after installing the [prerequisites](../README.md#build-your-first-district).
+
+```sh
+./city build harbor --tiles --preview
+./city verify harbor-tiles --against harbor
+./city package harbor-tiles --engine --out ../harbor-game
+python3 -m http.server 8000 --bind 127.0.0.1 --directory ../harbor-game
+```
+
+Open [the game](http://127.0.0.1:8000/?time=13:30) and [the map](http://127.0.0.1:8000/map.html). Deploy only `../harbor-game`. For the Cloudflare configuration below change the asset directory to `./harbor-game`. The engine resolves its default manifest under `/generated/`, so serve it at the host root. Use a fresh release folder each time.
+
+### Map-only release
 
 After [setup](../README.md#build-your-first-district), run these commands from the repository root. Choose a new output directory for each release.
 
@@ -42,11 +55,11 @@ Review what is **inside** the JSON too. Titles, source URLs, feature properties 
 | Scheduled transit | [GTFS processing](../harness/live_transit.py) for a service date | Read `liveTransit`, handle unmatched stops and animate scheduled trips if desired. |
 | An opening view | [Camera and time settings](../harness/experience.py) | Apply `experience` and the optional `clock`. |
 
-For a 3D site, build your viewer into a clean directory, copy the packaged `generated/` tree into that directory and point your scene loader at `/generated/harbor-tiles/scene.json`. Keep its references relative to the manifest. For a subpath deployment use the actual base URL. Put source credits in the viewer as well.
+For an alternative viewer, build your viewer into a clean directory, copy the packaged `generated/` tree into that directory and point your scene loader at `/generated/harbor-tiles/scene.json`. Keep its references relative to the manifest. For a subpath deployment use the actual base URL. Put source credits in the viewer as well.
 
-Our Vite viewer accepts `VITE_DEFAULT_SCENE` at build time and `?scene=/generated/harbor-tiles/scene.json` for a local test. These are conventions of that application. Tyaicoon ships the [scene contract](SCENES.md). Your own loader can use different settings.
+Our Vite viewer accepts `VITE_DEFAULT_SCENE` at build time and `?scene=/generated/harbor-tiles/scene.json` for a local test. These are conventions of that application. Tyaicoon ships the [scene contract](SCENES.md) and [viewer source](../game/src). Your own loader can use different settings.
 
-Try this in the browser console on the locally served preview to check the first tile before writing a renderer.
+Try this in the browser console on the map-only preview or on `map.html` to check the first tile before writing a renderer.
 
 ```js
 const manifestURL = new URL("generated/harbor-tiles/scene.json", document.baseURI)

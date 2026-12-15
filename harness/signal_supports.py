@@ -1,15 +1,46 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Bind signal heads to surveyed supports or estimate a shared mounting position."""
+"""Signal supports: one support per surveyed pole, carrying the signal heads mounted on it.
 
+The municipal inventory records every signal head with the GUID of its support (`Atramos_GUID`, kept as the head's
+`support`). The same service publishes the supports (layer "Atramos (t)": position, height class, arm length class,
+colour, type) and the arms (layer "Atramos (l)": cantilever and lattice arms as lines). Service metadata read on
+2026-12-11 (docs/MUNICIPAL.md). A head is Observed; a support is Observed where the supports layer has it and
+Derived from its heads otherwise:
+
+- the foot is the head farthest outside the carriageway; if every head is inside, the nearest head moved to the
+  kerb plus `kerb_clearance_m` outward;
+- a derived foot never stands on a carriageway or on a mapped crossing (nor within `crossing_clearance_m` of one);
+- heads farther than `arm_threshold_m` from the foot, or over the carriageway, hang from an arm.
+
+Heads keep their surveyed positions. The renderer draws supports, not heads: each head names its support, whether it
+sits on the shaft or the arm, and its stack position on the shaft. The report counts what the acceptance looks at.
+"""
+
+import json
 import math
 from collections import Counter, defaultdict
+from urllib.parse import urlencode
 
 from shapely.geometry import LineString, Point
 from shapely.strtree import STRtree
 
-from .traffic_controls import point_feature
+from .traffic_controls import InventoryUnavailable, point_feature
 
 # Coded values of the supports layer ("svfr_Atr_aukstis", "svfr_Atr_g_ilgis", "svfr_Atr_spalva", "svfr_Atr_tipas").
+HEIGHT_M = {1: 1.35, 2: 4.0, 3: 6.0, 4: 8.0}
+ARM_M = {code: 1.0 + 0.5 * code for code in range(1, 12)}
+COLOUR = {1: "galvanised steel", 2: "RAL 9004 matt"}
+SUPPORT_TYPE = {0: "unspecified", 1: "ordinary", 4: "push-button post", 5: "VVT", 6: "VA"}
+ARM_TYPE = {1: "cantilever", 2: "lattice"}
+# Only what the build uses: the layers also carry editor names, which are not read.
+SUPPORT_FIELDS = (
+    "GlobalID,GUID,OBJECTID,Inventorizacinis_nr,tipas,aukstis,ilgis,spalva,statusas,patvirtinimas,"
+    "atmesta,demontavimo_data,pasukimo_kampas,Atramos_l_GUID"
+)
+ARM_FIELDS = (
+    "GlobalID,GUID,OBJECTID,Atramos_t_GUID,tipas,aukstis,ilgis,statusas,patvirtinimas,atmesta,"
+    "demontavimo_data,pasukimo_kampas"
+)
 DEFAULTS = dict(
     kerb_clearance_m=0.5,
     crossing_clearance_m=0.5,
@@ -23,8 +54,82 @@ DEFAULTS = dict(
     bearing_group_deg=20.0,
     foot_compare_m=2.0,
 )
-LOCAL_TIER_NOTE = "Local tier. Use the terms of the supplied support inventory."
+LOCAL_TIER_NOTE = "Local tier: municipal supports layer without a stated licence; review before release"
 NON_CARRIAGEWAY = {"footway", "steps", "cycleway", "path", "track", "bridleway", "pedestrian", "platform"}
+
+
+def _current(a):
+    """The inventory's own state rule (traffic_controls._read_signals): approved new or existing, not rejected and
+    not dismantled."""
+    if a.get("statusas") not in (1, 4) or a.get("atmesta") == 1 or a.get("demontavimo_data"):
+        return False
+    return not (a.get("statusas") == 1 and a.get("patvirtinimas") != 1)
+
+
+def _pages(context, url, prefix, fields):
+    """The whole layer, as the signal heads are read: one cached download serves every area."""
+    query = urlencode(dict(where="1=1", outFields=fields, outSR=4326, orderByFields="OBJECTID", f="json"))
+    offset = 0
+    while True:
+        path = context.fetch(
+            f"{prefix}-{offset}.json", f"{url}/query?{query}&resultOffset={offset}&resultRecordCount=3000"
+        )
+        page = json.loads(path.read_text())
+        if "error" in page:
+            raise InventoryUnavailable(page["error"])
+        yield from page["features"]
+        if not page.get("exceededTransferLimit"):
+            return
+        if not page["features"]:
+            raise ValueError("Incomplete support inventory page")
+        offset += len(page["features"])
+
+
+def municipal_supports(context, boundary, spec):
+    """Supports and arms within the boundary, keyed by every identifier a head or a support may name."""
+    supports, arms, stats = {}, {}, Counter()
+    url = spec.get("signal_supports")
+    if not url:
+        return supports, arms, dict(availability="not configured")
+    try:
+        for obj in _pages(context, url, f"{spec['id']}-traffic/signal-supports", SUPPORT_FIELDS):
+            a, g = obj["attributes"], obj.get("geometry")
+            stats["records"] += 1
+            if not _current(a) or not g or not boundary.covers(Point(g["x"], g["y"])):
+                continue
+            record = dict(
+                xy=(g["x"], g["y"]),
+                height_m=HEIGHT_M.get(a.get("aukstis")),
+                arm_m=ARM_M.get(a.get("ilgis")),
+                colour=COLOUR.get(a.get("spalva")),
+                supportType=SUPPORT_TYPE.get(a.get("tipas"), "unspecified"),
+                inventory=a.get("Inventorizacinis_nr"),
+                arm_ref=a.get("Atramos_l_GUID"),
+            )
+            stats["current"] += 1
+            for key in {a.get("GUID"), a.get("GlobalID")} - {None}:
+                supports[key] = record
+        if arm_url := spec.get("signal_arms"):
+            for obj in _pages(context, arm_url, f"{spec['id']}-traffic/signal-arms", ARM_FIELDS):
+                a, g = obj["attributes"], obj.get("geometry")
+                if (
+                    not _current(a)
+                    or not g
+                    or not g.get("paths")
+                    or not any(boundary.covers(Point(*c[:2])) for c in g["paths"][0])
+                ):
+                    continue
+                record = dict(
+                    path=[tuple(p) for p in g["paths"][0]],
+                    armType=ARM_TYPE.get(a.get("tipas")),
+                    arm_m=ARM_M.get(a.get("ilgis")),
+                )
+                stats["arms"] += 1
+                for key in {a.get("GUID"), a.get("GlobalID"), a.get("Atramos_t_GUID")} - {None}:
+                    arms[key] = record
+    except (FileNotFoundError, InventoryUnavailable):
+        return {}, {}, dict(availability="unavailable")
+    return supports, arms, dict(availability="available", **stats)
 
 
 class Frame:

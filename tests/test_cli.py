@@ -137,7 +137,7 @@ class LocalBuild(CityCommands):
         self.assertIn("generated/harbor-tiles/scene.json", (site / "index.html").read_text())
         self.assertIn("Synthetic", (site / "index.html").read_text())
         self.assertGreater(len(ElementTree.parse(site / "preview.svg").getroot()), 5)
-        self.assertTrue(all(p.read_bytes() != b"private" for p in staged.iterdir()))
+        self.assertTrue(all(p.read_bytes() != b"private" for p in staged.rglob("*") if p.is_file()))
         self.assertIn("already exists", self.cli("package", tiles, "--out", site, success=False))
         damaged = json.loads((tiles / "scene.json").read_text())["tiles"][0]["file"]
         (tiles / damaged).write_text("broken")

@@ -73,7 +73,7 @@ def page(manifest, folder):
 """
 
 
-def package(path, out):
+def package(path, out, *, engine=False, facts=None):
     folder = path.parent.name
     if path.name != "scene.json" or path.is_symlink() or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", folder):
         raise ValueError("Use a scene.json in a named district tile directory")
@@ -82,15 +82,39 @@ def package(path, out):
     manifest = json.loads(path.read_text(encoding="utf-8"))
     if manifest.get("version") != 3 or manifest.get("kind") != "city-tiles":
         raise ValueError("Use a version 3 bundle built with --tiles")
-    verify(path.parent)
+    if not facts:
+        verify(path.parent)
+    else:
+        from .context import digest
+
+        # A reviewed standalone facts set may replace the pointer, never the geometry.
+        index = facts / "manifest.json"
+        manifest["facts"] = dict(
+            file="facts/manifest.json", sha256=digest(index), built=json.loads(index.read_text()).get("built")
+        )
+        from .validation import verify_manifest
+
+        verify_manifest(path.parent, manifest, check_facts=False)
     names = runtime_files(manifest)
     out.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=out.parent) as temp:
         site = Path(temp)
         bundle = site / "generated" / folder
         bundle.mkdir(parents=True)
-        for name in names | {"scene.json"}:
+        for name in names:
             copyfile(path.parent / name, bundle / name)
+        if facts:
+            from .context import write_json
+
+            write_json(bundle / "scene.json", manifest)
+        else:
+            copyfile(path, bundle / "scene.json")
+        if manifest.get("facts"):
+            from .district_facts import check_files
+
+            for name in check_files(path.parent, manifest, source_folder=facts):
+                (bundle / "facts").mkdir(exist_ok=True)
+                copyfile((facts or path.parent / "facts") / name, bundle / "facts" / name)
         verify(bundle)
         # Draw from the staged tiles. A stale SVG or a newer single-file build can't leak in.
         staged, sections, _ = reassemble(bundle)
@@ -99,7 +123,11 @@ def package(path, out):
             scene[section] = dict(features=list(features.values()))
         validate_scene(scene)
         (site / "preview.svg").write_text(draw(scene), encoding="utf-8")
-        (site / "index.html").write_text(page(staged, folder), encoding="utf-8")
+        if engine:
+            from .engine import compile_engine
+
+            compile_engine(site, folder)
+        (site / ("map.html" if engine else "index.html")).write_text(page(staged, folder), encoding="utf-8")
         site.rename(out)
     print(f"Open {out / 'index.html'}")
     print(f"Viewer manifest: /generated/{folder}/scene.json")

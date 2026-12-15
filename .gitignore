@@ -1,4 +1,13 @@
 .venv/
+node_modules/
+.playwright-cli/
+output/
+configs/*.json
+!configs/near-ground.json
+!configs/openings.json
+game/src/addresses/*.json
+*.geojson
+*.osm.xml
 .ruff_cache/
 .pytest_cache/
 __pycache__/

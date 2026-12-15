@@ -14,6 +14,6 @@ Show the problem with a tiny fictional example. For instance, if a roof lost its
 
 ## Building and testing
 
-Use English for code, documentation, examples and command output. Keep the harness independent of any one city or game engine. Put local decisions in profiles, and label synthetic inputs. Preserve external field names for compatibility.
+Use English for code, documentation, examples and command output. Keep the scene format usable independently of the bundled browser game. Maintain the reusable harness and game together. Put local decisions in profiles, and label synthetic inputs. Preserve external field names for compatibility.
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) for the test commands. Exercise both examples, cached and uncached builds, and reconstruction of the tiled features. For visual changes, inspect the SVG and its underlying data. Keep raw downloads, stage caches, credentials and generated scenes outside commits.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) for the test commands. Exercise both examples, cached and uncached builds, and reconstruction of the tiled features. For visual changes, inspect the SVG, underlying data and the normal 3D camera. Exercise the [game tests](game/README.md#check-a-change). Keep raw downloads, stage caches, credentials and generated scenes outside commits.

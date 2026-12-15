@@ -704,7 +704,7 @@ def area_network(context, features):
                 ref = int(node.get("ref"))
                 if ref in no_entry:
                     way_at_sign[ref].add(int(key))
-    from .street_atlas import lines
+    from .bundle_io import lines
 
     for key, way in ways.items():
         tags = _tags(way)

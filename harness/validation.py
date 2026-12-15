@@ -52,6 +52,10 @@ def checked_file(directory, name, sha=None):
 def verify(directory, original=None):
     directory = Path(directory)
     data = json.loads((directory / "scene.json").read_text())
+    verify_manifest(directory, data, original)
+
+
+def verify_manifest(directory, data, original=None, *, check_facts=True):
     for key in ("trafficNetwork", "liveTransit", "transitSetbacks"):
         if ref := data.get(key):
             checked_file(directory, ref["file"], ref.get("sha256"))
@@ -65,6 +69,10 @@ def verify(directory, original=None):
         return
     if data.get("version") != 3 or not data.get("tiles"):
         raise ValueError("Expected a non-empty version 3 tile manifest")
+    if check_facts and data.get("facts"):
+        from .district_facts import check_files
+
+        check_files(directory, data)
     cells = set()
     for tile in data["tiles"]:
         cell = tile["column"], tile["row"]

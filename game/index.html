@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f6f1e7" />
+    <link rel="icon" href="data:,">
+    <title>Tyaicoon</title>
+  </head>
+  <body>
+    <script>
+      // Game or Survey layout from the first paint, by the same rule as src/main.js, so the page never shows the survey
+      // masthead and sidebar for the moments before the viewer's script runs.
+      (function () {
+        var p = new URLSearchParams(location.search), s = p.get('survey');
+        var survey = s === '1' || (s !== '0' && (p.get('shots') === '1' || p.get('bench') === '1' || p.has('view') ||
+          p.has('blind') || p.has('stop') || p.get('street') === '1'));
+        document.body.classList.toggle('game-view', !survey);
+        document.title = survey ? 'Tyaicoon · City survey' : 'Tyaicoon · Explore the city';
+      })();
+    </script>
+    <div class="layout">
+      <header class="masthead">
+        <div class="brand"><svg viewBox="0 0 34 36" width="30" height="32" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" d="M3 32V16l8-5v21M11 32V6l10-4v30M21 32V13l10 4v15M1 33h32"/></svg><span>Tyaicoon</span></div>
+        <span class="masthead-label">City survey</span>
+      </header>
+      <main class="workspace">
+        <section class="map" id="map" aria-label="Interactive three-dimensional city map">
+          <div class="viewport" id="viewport"></div>
+          <div class="hud" id="hud" aria-label="City controls">
+            <div class="hud-search" id="place-search">
+              <form class="place-field" id="place-form" role="search" autocomplete="off">
+                <button type="button" class="hud-icon" id="place-open" aria-label="Search places and addresses" title="Search places and addresses (/)"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></svg></button>
+                <input id="place-input" type="text" role="combobox" aria-expanded="false" aria-controls="place-list" aria-autocomplete="list" aria-label="Search places and addresses" placeholder="Place or street and number" spellcheck="false" enterkeyhint="go" autocapitalize="off" autocorrect="off" tabindex="-1">
+                <button type="button" class="place-clear hud-icon" id="place-clear" aria-label="Clear search" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg></button>
+                <i class="place-line" aria-hidden="true"></i>
+              </form>
+              <div class="place-panel" id="place-panel" hidden>
+                <div class="place-results" id="place-list" role="listbox" aria-label="Places"></div>
+              </div>
+            </div>
+            <button type="button" class="hud-share hud-icon" id="share-button" aria-label="Share this view" title="Copy a link to this view and hour">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4m0 0L8 8m4-4 4 4"/><path d="M6 12v6.5A1.5 1.5 0 0 0 7.5 20h9a1.5 1.5 0 0 0 1.5-1.5V12"/></svg>
+            </button>
+            <button type="button" class="hud-names hud-icon" id="names-button" aria-pressed="false" aria-label="Names on the map" title="Show street and landmark names (N)">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 16.5 12 4l5.5 12.5M8.6 12.2h6.8"/><path d="M4.5 20.2h15"/></svg>
+            </button>
+            <button type="button" class="ride-button" id="ride-button" hidden aria-pressed="false"></button>
+            <button type="button" class="walk-back" id="walk-back" hidden></button>
+            <div class="address-pin" id="address-pin" role="status" hidden></div>
+            <p class="entry-hint" id="control-goals" hidden></p>
+            <div class="hud-toast" id="hud-toast" role="status" aria-live="polite" hidden></div>
+            <aside class="det" id="details" aria-label="Details" data-open="false" hidden>
+              <div class="det-head"><span class="det-kind"></span><button type="button" class="det-close" aria-label="Close details" title="Close (Esc)"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+              <div class="det-body">
+                <h2 class="det-title"></h2>
+                <p class="det-official" hidden></p>
+                <p class="det-address" hidden></p>
+                <div class="det-rows"></div>
+                <div class="det-city" hidden></div>
+                <div class="det-stories" hidden></div>
+                <p class="det-note" hidden></p>
+                <div class="det-row det-links" hidden></div>
+                <p class="det-why" hidden></p>
+                <div class="det-sources" hidden>
+                  <div class="det-source-list"></div>
+                </div>
+              </div>
+              <button type="button" class="det-sources-toggle" aria-expanded="false" hidden>Sources</button>
+            </aside>
+            <section class="time" id="time-panel" aria-label="Time of day" hidden>
+              <div class="time-arc" id="time-arc" hidden>
+                <svg class="arc-svg" id="arc-svg" aria-hidden="true"><path class="arc-edge" id="arc-edge"/><path class="arc-track" id="arc-track"/><g id="arc-ticks"></g><path class="arc-hit" id="arc-hit"/></svg>
+                <div class="arc-moments" id="arc-moments">
+                  <button type="button" data-moment="dawn">Dawn</button><button type="button" data-moment="noon">Noon</button><button type="button" data-moment="dusk">Dusk</button><button type="button" data-moment="night">Night</button>
+                </div>
+                <div class="arc-sun" id="time-slider" role="slider" tabindex="0" aria-label="Time of day" aria-valuemin="0" aria-valuemax="1439" aria-valuenow="0" aria-valuetext="" data-night="0"></div>
+                <div class="arc-read" id="arc-read"><output class="time-value" id="time-value" for="time-slider">--:--</output><span class="time-phase" id="time-phase"></span><span class="time-sun" id="time-sun"></span></div>
+                <div class="arc-foot">
+                  <button type="button" class="time-reset" id="time-now" title="Back to the live time in the city"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.6-5.9"/><path d="M4 4v4.2h4.2"/></svg><span>Now</span></button>
+                </div>
+              </div>
+              <button type="button" class="time-label" id="time-toggle" aria-expanded="false" aria-controls="time-arc" title="Change the hour"><b id="time-hour">--:--</b><span id="time-light"></span></button>
+              <div class="time-line" id="time-line"><i class="time-mark" id="time-mark"></i></div>
+            </section>
+            <div class="colophon" id="colophon">
+              <button id="credits-open" type="button" aria-haspopup="dialog">Who made it?</button>
+            </div>
+          </div>
+          <div class="map-labels" id="map-labels" aria-hidden="true"></div>
+          <div class="map-top">
+            <nav class="presets" aria-label="Camera views">
+              <button type="button" data-view="overview" aria-pressed="false">Overview</button>
+            </nav>
+            <button type="button" class="names-toggle" id="names-toggle" aria-pressed="false" hidden>Hide names</button>
+            <button type="button" class="mode-toggle" id="mode-toggle" title="Return to the game (`)">Game view</button>
+          </div>
+                    <div class="district-labels" id="district-labels" aria-hidden="true" hidden></div>
+          <div class="sel" id="selection-name" role="status" aria-live="polite" data-on="false" hidden><i class="sel-ring" aria-hidden="true"></i><i class="sel-leader" aria-hidden="true"></i><span class="sel-text" tabindex="0" role="button" aria-label="Details"><b class="sel-title"></b><small class="sel-sub" hidden></small><small class="sel-detail" hidden></small></span></div>
+          <button type="button" id="atlas-map-status" aria-live="polite"></button>
+          <div class="status" id="scene-status">
+            <div class="street-pair" hidden>
+              <div class="street-kicker"></div>
+              <div class="street-word"><b lang="lt"></b><span></span></div>
+              <svg class="street-thread" viewBox="0 0 320 92" fill="none" aria-hidden="true">
+                <defs><path id="street-course" d="M22 9V17C22 42 46 46 68 46H252C274 46 298 50 298 75V83" pathLength="100"/></defs>
+                <use href="#street-course" class="street-track"/>
+                <use href="#street-course" class="street-glint"/>
+                <circle cx="22" cy="9" r="5"/><circle cx="298" cy="83" r="5"/>
+              </svg>
+              <div class="street-word"><b lang="lt"></b><span></span></div>
+            </div>
+            <span class="status-step" id="scene-status-step" role="status">Opening the map…</span>
+          </div>
+          <div class="device-notice" id="device-notice" role="alert" hidden></div>
+          <div class="map-bottom">
+            <span class="map-help"></span>
+            <span class="map-credit" id="map-credits"></span>
+            <div class="map-tools"><div class="compass" id="compass" role="button" tabindex="0" aria-label="North up (double-click: home view)" title="Click: north up · Double-click: home view"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M12 2 6 19l6-4 6 4z" fill="currentColor"/></svg><svg class="compass-rose" viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><circle cx="12" cy="12" r="10"/><g class="needle" id="compass-needle"><path class="north" d="M12 4.6 15.2 12H8.8z"/><path class="south" d="M12 19.4 15.2 12H8.8z"/></g></svg></div><div class="zoom-controls"><button type="button" id="zoom-in" aria-label="Zoom in" title="Zoom in (+)">+</button><button type="button" id="zoom-out" aria-label="Zoom out" title="Zoom out (−)">−</button></div><button type="button" class="home-view" id="home-view" aria-label="Home view" title="Home view (Home)"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11 12 4l8 7"/><path d="M6.5 9.5V20h11V9.5"/><path d="M10 20v-5h4v5"/></svg></button></div>
+          </div>
+        </section>
+        <aside class="survey" aria-label="City survey details">
+          <div class="survey-header"><h1 id="scene-title">Tyaicoon</h1><p id="scene-subtitle">Public data reconstruction</p></div>
+          <section class="panel study" id="clock-panel" hidden>
+            <div class="panel-heading"><h2>City time</h2><small id="clock-date"></small></div>
+            <small id="city-daylight"></small>
+            <div class="clock-controls"><label>Local time<input type="time" id="city-time" step="60"></label>
+              <label>Clock speed<select id="clock-speed"><option value="0">Paused</option><option value="1">Real time</option><option value="60">60×</option><option value="600">600×</option></select></label></div>
+            <label class="toggle" id="traffic-label" hidden><input id="traffic-show" type="checkbox" checked><span id="traffic-state">Road traffic</span></label>
+            <label class="toggle"><input id="street-lights-on" type="checkbox" checked><span>Street lights</span></label>
+          </section>
+          <section class="panel study" id="transit-panel" hidden>
+            <div class="panel-heading"><h2>Public transport</h2><small id="transit-count"></small></div>
+            <label>Scheduled trip<select id="transit-trip" aria-label="Scheduled trip"></select></label>
+            <p id="transit-info"></p>
+            <label class="toggle"><input id="transit-follow" type="checkbox"><span>Follow vehicle</span></label>
+            <button type="button" id="transit-open" hidden>Open vehicle in 3D</button>
+          </section>
+          <section class="panel study" id="water-panel" hidden>
+            <div class="panel-heading"><h2>Waterways</h2></div>
+            <label id="water-route-label" class="toggle" hidden><input id="water-route" type="checkbox"><span>Seasonal route and piers</span></label>
+            <div id="water-views" class="presets"></div>
+            <button type="button" id="water-season" hidden>Open summer ferry scene</button>
+          </section>
+          <section class="panel" id="layers-panel" aria-labelledby="layers-heading" hidden>
+            <div class="panel-heading"><h2 id="layers-heading">Map layers</h2></div>
+            <label class="toggle"><input id="show-buildings" type="checkbox" checked><span>Buildings</span></label>
+            <label class="toggle"><input id="show-vegetation" type="checkbox" checked><span>Trees</span></label>
+          </section>
+          <section class="panel" aria-labelledby="heights-heading">
+            <div class="panel-heading"><h2 id="heights-heading">Building heights</h2><strong id="building-count">—</strong></div>
+            <ul class="legend" id="legend"></ul>
+            <label class="toggle" hidden id="height-colors-label"><input id="height-colors" type="checkbox"><span>Color by height evidence</span></label>
+            <label class="toggle"><input id="hide-assumptions" type="checkbox"><span>Hide assumptions</span></label>
+          </section>
+          <section class="panel study" id="atlas-panel" hidden>
+            <div class="panel-heading"><h2>Explore streets</h2></div>
+            <label>District<select id="district"><option value="">All districts</option></select></label>
+            <label>Detailed scenes<select id="detail-area" disabled><option value="">Choose a scene</option></select></label>
+            <button type="button" id="street-open">Open street in 3D</button>
+            <div class="panel-heading"><h2>Routes</h2></div>
+            <label>Travel mode<select id="route-mode"><option value="1">Walk</option><option value="2">Cycle</option><option value="4">Drive</option></select></label>
+            <button type="button" id="plan-route">Choose two points</button>
+            <button type="button" id="trip-1g">Scheduled journey</button>
+            <button type="button" id="trip-outer">Interchange walk</button>
+            <p id="route-result" role="status"></p>
+          </section>
+          <section class="panel study" id="stops-panel" hidden>
+            <div class="panel-heading"><h2>Transport stops</h2></div>
+            <label for="platform-choice">Boarding platform</label>
+            <select id="platform-choice"><option value="">Choose a stop</option></select>
+            <label id="stop-light-label" hidden>Time of day<select id="stop-light"><option value="day">Day</option><option value="night">Night</option></select></label>
+            <label class="toggle" id="stop-names-label" hidden><input type="checkbox" id="stop-names" checked><span>Platform names</span></label>
+          </section>
+          <section class="panel study" id="fleet-panel" hidden>
+            <div class="panel-heading"><h2>Vehicle catalogue</h2></div>
+            <label>Vehicle<select id="fleet-model"><option value="">Hide demonstration</option></select></label>
+            <div id="fleet-options" hidden><p id="fleet-location"></p>
+              <label>Paint<select id="fleet-color"><option value="">Assigned colour</option></select></label>
+              <label>Generation<select id="fleet-generation"><option value="auto">Assigned generation</option><option value="older">Older</option><option value="newer">Newer</option></select></label>
+              <label>View<select id="fleet-view"><option value="street">Street</option><option value="front">Front</option><option value="side">Side</option><option value="rear">Rear</option><option value="above">Above</option><option value="district">District distance</option></select></label>
+              <label>Articulation<select id="fleet-joint"><option value="0">Straight</option><option value="22">Turn left</option><option value="-22">Turn right</option></select></label>
+              <label id="fleet-blue-label" hidden><input id="fleet-blue" type="checkbox"> Emergency lights</label>
+              <label><input id="fleet-drive" type="checkbox"> Run handling course</label>
+              <label id="fleet-direction-label" hidden>Course direction<select id="fleet-direction"><option value="1">Right turns</option><option value="-1">Left turns</option></select></label>
+              <label id="fleet-pause-label" hidden><input id="fleet-pause" type="checkbox"> Pause driving test</label>
+              <output id="fleet-readout" hidden></output>
+              <label><input id="fleet-pair" type="checkbox"> Show comparison vehicle</label>
+            </div>
+          </section>
+          <section class="panel inspection" aria-labelledby="inspection-heading"><div class="panel-heading"><h2 id="inspection-heading">Object details</h2><button type="button" id="clear-selection" hidden>Clear</button></div><div id="inspection" aria-live="polite"></div></section>
+          <section class="panel study" id="road-panel" hidden><div class="panel-heading"><h2>Roads and paths</h2></div><nav id="road-views" aria-label="Road and path views"></nav><button type="button" id="road-test">Try without buildings or names</button> <button type="button" id="road-compare" hidden>Compare transit corridors</button></section>
+          <section class="panel study" id="education-panel" hidden><div class="panel-heading"><h2>Education</h2></div><nav id="education-views" class="presets" aria-label="Education views"></nav></section>
+          <section class="panel study" id="fountain-panel" hidden>
+            <div class="panel-heading"><h2>Fountains</h2></div>
+            <nav id="fountain-views" class="presets" aria-label="Fountain views"></nav>
+            <button type="button" id="fountain-season" hidden>Preview summer fountains</button>
+          </section>
+          <section class="panel study" id="fuel-panel" hidden><div class="panel-heading"><h2>Fuel stations</h2></div><nav id="fuel-views" class="presets" aria-label="Fuel station views"></nav></section>
+          <section class="panel study" id="monument-panel" hidden><div class="panel-heading"><h2>Monuments and public art</h2></div><nav id="monument-views" aria-label="Monument approaches"></nav><button type="button" id="monument-test">Try without names</button></section>
+          <section class="panel study" id="street-panel" hidden><div class="panel-heading"><h2>Street frontages</h2></div><nav id="street-views" aria-label="Frontage views"></nav><button type="button" id="street-test">Try without names</button></section>
+          <footer class="credits" id="credits"></footer>
+        </aside>
+      </main>
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

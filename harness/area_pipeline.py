@@ -48,6 +48,14 @@ def geography(context, slots, args):
     from .geography_osm import build_vectors
 
     slots["geography"], slots["_geo_metrics"] = build_vectors(context)
+    from .layers import signal_supports, trolley_wires
+
+    if context.config.get("traffic_controls_file"):
+        from .area_controls import add_area_controls
+
+        add_area_controls(context, slots["geography"]["features"], slots["_geo_metrics"])
+    trolley_wires(context, slots, args)
+    signal_supports(context, slots, args)
 
 
 @stage(
@@ -63,7 +71,9 @@ def buildings(context, slots, args):
     collection, metrics = build_osm_footprints(context)
     for feature in collection["features"]:
         props = feature["properties"]
-        tags = props.pop("_activity_tags")
+        tags = props["_activity_tags"]
+        if not context.config.get("activity"):
+            props.pop("_activity_tags")
         props["sourceTimestamp"] = props.pop("_activity_date")
         props["use"] = mapped_use(tags.get("building:use") or props["building_type"])
     slots["buildings"], slots["_building_metrics"] = collection, metrics
@@ -89,6 +99,9 @@ def surfaces(context, slots, args):
         from .sports_terrain import grade_sports_surfaces
 
         grade_sports_surfaces(context, slots["geography"], slots["terrain"])
+    from .layers import transit_sweep
+
+    transit_sweep(context, slots, args)
     water = water_layer(features)
     if water["features"]:
         surface_levels(water, slots["terrain"])
@@ -156,6 +169,16 @@ def architecture(context, slots, args):
 
     scene = slots.scene()
     models = compile_architecture(context, scene["buildings"], scene["geography"])
+    if "monuments" in context.config:
+        from .monuments import compile_monuments
+
+        public_art, scene["monument_views"], scene["metrics"]["monuments"] = compile_monuments(
+            context.config, scene["geography"], scene["buildings"]
+        )
+        models.extend(public_art)
+    from .layers import signs
+
+    signs(context, scene, models)
     models.extend(compile_streetscapes(context, scene["buildings"]))
     if profile := context.config.get("fuel_stations_file"):
         from .fuel_stations import compile_stations, load_catalog

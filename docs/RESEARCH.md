@@ -15,7 +15,7 @@ Use a separate study folder. Run from the repository root after [setup](../READM
   --language Portuguese --out ../porto-study
 ```
 
-`BRIEF.md` contains eight starting searches. Add the original request, local names, target date, first extent, reference views and open questions. `sources.json` starts with eight unverified leads. Reuse an existing study by editing its files and running `review`. The CLI leaves web searches and decisions to the person or coding agent running it.
+`BRIEF.md` contains fifteen starting searches. Add the original request, local names, target date, first extent, reference views and open questions. `sources.json` starts with fifteen unverified leads. Reuse an existing study by editing its files and running `review`. The CLI leaves web searches and decisions to the person or coding agent running it. Use [the complete field checklist](FIELDWORK.md) for all 15 topics, including fleets, local stories and public art.
 
 ## 2. Search where the records are made
 
@@ -85,10 +85,11 @@ Read the response and its `osm_base` timestamp. Keep the snapshot for rebuilds. 
 
 ## 5. Turn evidence into a build
 
-Create `../porto-study/area.json` from the [profile example](BUILD.md#1-put-the-area-beside-its-source). Use ID `porto-ribeira`, the same bounds, `district.osm` and the real source date. Set `source.url`, `source.date` and `source.license` to the map input's `url`, `snapshot` and `terms`. Put additional input credits in `sources`.
+Install the city tools with `.venv/bin/python -m pip install -r requirements-city.txt`. Create `../porto-study/area.json` from the [profile example](BUILD.md#1-put-the-area-beside-its-source). Use ID `porto-ribeira`, the same bounds, `district.osm` and the real source date. Set `source.url`, `source.date` and `source.license` to the map input's `url`, `snapshot` and `terms`. Put additional input credits in `sources`.
 
 ```sh
 ./city research review ../porto-study --area ../porto-study/area.json
+./city survey ../porto-study/area.json --out ../porto-study/survey
 ./city build ../porto-study/area.json --tiles --preview
 ./city verify porto-ribeira-tiles --against porto-ribeira
 ./city package porto-ribeira-tiles --out ../porto-preview
@@ -96,7 +97,7 @@ Create `../porto-study/area.json` from the [profile example](BUILD.md#1-put-the-
 
 Read `review.json` before building. It checks recorded fields and lists unresolved topics. With `--area` it also matches map metadata, checks the XML snapshot date when available, hashes the XML, counts raw tags and lists named buildings needing checks. Review any unmatched source. A valid register alone cannot establish accuracy or permission to redistribute. Run without `--area` to review leads before downloading.
 
-The [build pipeline](../harness/area_pipeline.py) reads OSM XML, optional terrain grids, building overrides, architecture recipes and GTFS archives. Municipal GIS layers, LiDAR and photos need a documented conversion, a separate adapter or manual review. Researching a fuel brand or a fountain does not create its 3D model automatically.
+The [build pipeline](../harness/area_pipeline.py) reads OSM XML, optional terrain grids, building overrides, architecture recipes and GTFS archives. Use [the LiDAR adapter](FIELDWORK.md#2-measure-the-ground-and-roofs) with classified LAS or LAZ. Other municipal formats and photographs may need conversion or manual review. Researching a fuel brand or a fountain does not create its 3D model automatically.
 
 ## What the Porto trial revealed
 

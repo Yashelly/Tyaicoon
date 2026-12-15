@@ -1,0 +1,57 @@
+{
+  "models": [
+    {
+      "id": "compact",
+      "body": "sedan",
+      "length": 4.35,
+      "width": 1.76,
+      "height": 1.48,
+      "paint": "#4b8890"
+    },
+    {
+      "id": "wagon",
+      "body": "estate",
+      "length": 4.65,
+      "width": 1.82,
+      "height": 1.56,
+      "paint": "#4b8890"
+    },
+    {
+      "id": "panel",
+      "body": "van",
+      "length": 5.15,
+      "width": 2.01,
+      "height": 2.35,
+      "paint": "#4b8890"
+    },
+    {
+      "id": "shuttle",
+      "body": "transit",
+      "name": "Alder Shuttle",
+      "trolley": false,
+      "length": 10.4,
+      "width": 2.5,
+      "height": 3.12,
+      "paint": "#e4a449",
+      "joint": false,
+      "estimatedRoutes": [
+        "Q"
+      ],
+      "evidence": "Fictional quay service."
+    }
+  ],
+  "palette": [
+    {
+      "family": "harbor",
+      "weight": 100,
+      "tones": [
+        "#497f99",
+        "#e2ab62",
+        "#ad4838",
+        "#dde5df",
+        "#2f454d"
+      ]
+    }
+  ],
+  "evidence": "Fictional road vehicles. Dimensions and colours are illustrative."
+}

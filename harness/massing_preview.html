@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Massing preview</title>
+<style>
+  :root { --ink: #1d2327; --panel: rgba(255,255,255,.88); --line: #c9cfd3; }
+  html, body { margin: 0; height: 100%; background: #dfe6ea; color: var(--ink); font: 13px/1.4 system-ui, sans-serif; }
+  canvas { display: block; }
+  #panel { position: absolute; top: 10px; left: 10px; background: var(--panel); border: 1px solid var(--line);
+           border-radius: 6px; padding: 8px 10px; max-width: 320px; }
+  #panel b { font-weight: 600; }
+  #panel select, #panel button { font: inherit; margin: 2px 0; }
+  #stamp { position: absolute; right: 10px; bottom: 10px; background: var(--panel); border: 1px solid var(--line);
+           border-radius: 6px; padding: 4px 8px; font-size: 12px; }
+</style>
+<script type="importmap">
+{"imports": {"three": "https://unpkg.com/three@0.180.0/build/three.module.js",
+             "three/addons/": "https://unpkg.com/three@0.180.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<div id="panel">
+  <div><b>Harness preview of the massing level</b> — not the game's look (docs/MASSING-FORMAT.md).</div>
+  <div>
+    <label>Buildings <select id="mode">
+      <option value="m1">M1: every building, proxy roofs</option>
+      <option value="auto">Auto by geometric error</option>
+      <option value="m2">M2 blocks + landmarks</option>
+      <option value="today">Today: backdrop boxes</option>
+    </select></label>
+  </div>
+  <div><label><input type="checkbox" id="canopy" checked> Canopy</label>
+       <label>Pixel target <input id="target" type="number" value="1.5" step="0.5" min="0.5" style="width:4em"></label></div>
+  <div>View <select id="view"></select></div>
+  <div id="stats"></div>
+</div>
+<div id="stamp"></div>
+<script type="module">
+import * as THREE from 'three';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+
+// ---------------------------------------------------------------- format decoder (docs/MASSING-FORMAT.md)
+export function decodeChunk(buffer) {
+  const view = new DataView(buffer);
+  const magic = String.fromCharCode(...new Uint8Array(buffer, 0, 4));
+  if (magic !== 'VTMS') throw new Error('not a massing chunk');
+  const header = {version: view.getUint16(4, true), layer: view.getUint8(6), column: view.getInt32(8, true),
+    row: view.getInt32(12, true), objects: view.getUint32(16, true), vertices: view.getUint32(20, true),
+    triangles: view.getUint32(24, true), rings: view.getUint32(28, true)};
+  let offset = 32;
+  const objects = [];
+  for (let i = 0; i < header.objects; i++, offset += 28) {
+    objects.push({vertexCount: view.getUint16(offset, true), triangleCount: view.getUint16(offset + 2, true),
+      ringCount: view.getUint8(offset + 4), roofClass: view.getUint8(offset + 5), importance: view.getUint8(offset + 6),
+      flags: view.getUint8(offset + 7), base: view.getInt16(offset + 8, true) / 10,
+      roof: [view.getUint8(offset + 10), view.getUint8(offset + 11), view.getUint8(offset + 12)],
+      wall: [view.getUint8(offset + 13), view.getUint8(offset + 14), view.getUint8(offset + 15)],
+      eave: view.getUint16(offset + 16, true) / 10, leaf: [view.getInt16(offset + 18, true), view.getInt16(offset + 20, true)],
+      night: view.getUint8(offset + 22), use: view.getUint8(offset + 23)});
+  }
+  const rings = new Uint16Array(buffer.slice(offset, offset + 2 * header.rings));
+  offset += 2 * header.rings; offset += (4 - offset % 4) % 4;
+  const vertices = new Int16Array(buffer.slice(offset, offset + 6 * header.vertices));
+  offset += 6 * header.vertices; offset += (4 - offset % 4) % 4;
+  const triangles = new Uint16Array(buffer.slice(offset, offset + 6 * header.triangles));
+  return {header, objects, rings, vertices, triangles};
+}
+
+// Walls from rings, roofs from the given triangles; positions in the city frame (x east, y up, z south).
+export function chunkGeometry(chunk, size = 2000) {
+  const {header, objects, rings, vertices, triangles} = chunk;
+  const cx = (header.column + 0.5) * size, cz = (header.row + 0.5) * size;
+  const positions = [], colors = [];
+  const srgb = c => new THREE.Color().setRGB(c[0] / 255, c[1] / 255, c[2] / 255, THREE.SRGBColorSpace);
+  let v0 = 0, t0 = 0, r0 = 0;
+  for (const o of objects) {
+    const px = k => cx + vertices[3 * (v0 + k)] / 10, pz = k => cz + vertices[3 * (v0 + k) + 1] / 10;
+    const py = k => o.base + vertices[3 * (v0 + k) + 2] / 10;
+    const wall = srgb(o.wall), roof = srgb(o.roof), foot = o.base - 0.5;
+    let start = 0;
+    for (let r = 0; r < o.ringCount; r++) {
+      const n = rings[r0 + r];
+      for (let i = 0; i < n; i++) {
+        const a = start + i, b = start + (i + 1) % n;
+        const quad = [[px(a), foot, pz(a)], [px(b), foot, pz(b)], [px(b), py(b), pz(b)],
+                      [px(a), foot, pz(a)], [px(b), py(b), pz(b)], [px(a), py(a), pz(a)]];
+        for (const p of quad) { positions.push(...p); colors.push(wall.r, wall.g, wall.b); }
+      }
+      start += n;
+    }
+    for (let t = 0; t < o.triangleCount; t++) {
+      for (const k of [triangles[3 * (t0 + t)], triangles[3 * (t0 + t) + 2], triangles[3 * (t0 + t) + 1]]) {
+        positions.push(px(k), py(k), pz(k)); colors.push(roof.r, roof.g, roof.b);
+      }
+    }
+    v0 += o.vertexCount; t0 += o.triangleCount; r0 += o.ringCount;
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+// ---------------------------------------------------------------- scene
+const renderer = new THREE.WebGLRenderer({antialias: true, preserveDrawingBuffer: true});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#dfe6ea');
+const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 5, 60000);
+const controls = new OrbitControls(camera, renderer.domElement);
+scene.add(new THREE.HemisphereLight('#f4f1ea', '#5a6250', 1.6));
+const sun = new THREE.DirectionalLight('#fff6e8', 2.2);
+sun.position.set(-0.45, 0.8, 0.4);
+scene.add(sun);
+const material = new THREE.MeshLambertMaterial({vertexColors: true, side: THREE.DoubleSide});
+const index = await (await fetch('index.json')).json();
+const size = index.chunk_size_m;
+const groups = {};
+
+async function layer(name, entry) {
+  if (!entry) return null;
+  const mesh = new THREE.Mesh(chunkGeometry(decodeChunk(await (await fetch(entry.file)).arrayBuffer()), size), material);
+  mesh.matrixAutoUpdate = false;
+  return mesh;
+}
+
+const ground = await (await fetch('ground.json')).json().catch(() => null);
+if (ground) {
+  const {columns, rows, step, x0, z0, heights, datum} = ground;
+  const geometry = new THREE.PlaneGeometry((columns - 1) * step, (rows - 1) * step, columns - 1, rows - 1);
+  geometry.rotateX(-Math.PI / 2);
+  const p = geometry.attributes.position;
+  for (let j = 0; j < rows; j++) for (let i = 0; i < columns; i++) p.setY(j * columns + i, heights[j * columns + i] / 10 - 0.3);
+  geometry.translate(x0 + (columns - 1) * step / 2, 0, z0 + (rows - 1) * step / 2);
+  geometry.computeVertexNormals();
+  scene.add(new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({color: '#b9bfa8'})));
+}
+
+for (const chunk of index.chunks) {
+  const g = groups[chunk.key] = {chunk};
+  for (const name of ['m1', 'm2', 'landmarks', 'canopy', 'preview_today']) {
+    g[name] = await layer(name, chunk[name]);
+    if (g[name]) { g[name].visible = false; scene.add(g[name]); }
+  }
+}
+
+const views = {
+  'Overview': [[0, 1800, 1250], [0, 0, 0]],
+  'Centre': [[-60, 200, 320], [0, 0, 0]],
+  'North': [[300, 450, -1000], [0, 0, -1800]],
+};
+const viewSelect = document.getElementById('view');
+for (const name of Object.keys(views)) viewSelect.add(new Option(name, name));
+function go(name) {
+  const [eye, target] = views[name];
+  camera.position.set(...eye); controls.target.set(...target); controls.update();
+}
+
+function update() {
+  const mode = document.getElementById('mode').value, canopy = document.getElementById('canopy').checked;
+  const target = +document.getElementById('target').value;
+  const scale = innerHeight / (2 * Math.tan(camera.fov * Math.PI / 360));
+  let objects = 0;
+  for (const g of Object.values(groups)) {
+    const {chunk} = g;
+    const centre = new THREE.Vector3((chunk.column + 0.5) * size, 0, (chunk.row + 0.5) * size);
+    const distance = Math.max(1, camera.position.distanceTo(centre) - size * 0.7);
+    let use = mode;
+    if (mode === 'auto') use = chunk.m2 && chunk.m2.geometric_error_m * scale / distance <= target ? 'm2' : 'm1';
+    for (const name of ['m1', 'm2', 'landmarks', 'preview_today']) if (g[name]) g[name].visible = false;
+    const show = use === 'today' ? ['preview_today'] : use === 'm2' ? ['m2', 'landmarks'] : ['m1'];
+    for (const name of show) if (g[name]) { g[name].visible = true; objects += chunk[name === 'preview_today' ? 'preview_today' : name].objects; }
+    if (g.canopy) g.canopy.visible = canopy && use !== 'today';
+  }
+  document.getElementById('stats').textContent = `${objects.toLocaleString()} objects drawn`;
+  document.getElementById('stamp').textContent = `${viewSelect.value} · ${document.getElementById('mode').selectedOptions[0].text}`;
+}
+for (const id of ['mode', 'canopy', 'target']) document.getElementById(id).addEventListener('change', update);
+viewSelect.addEventListener('change', () => { go(viewSelect.value); update(); });
+const params = new URLSearchParams(location.hash.slice(1));
+if (params.get('mode')) document.getElementById('mode').value = params.get('mode');
+if (params.get('canopy') === '0') document.getElementById('canopy').checked = false;
+const start = params.get('view') && views[params.get('view')] ? params.get('view') : Object.keys(views)[0];
+viewSelect.value = start; go(start); update();
+controls.addEventListener('change', update);
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight); update(); });
+renderer.setAnimationLoop(() => renderer.render(scene, camera));
+// Capture every view in the given modes into <massing dir>/captures (harness preview server).
+window.captureAll = async (modes = ['m1', 'today'], width = 1600, height = 1000) => {
+  renderer.setPixelRatio(1); renderer.setSize(width, height); camera.aspect = width / height; camera.updateProjectionMatrix();
+  const saved = [];
+  for (const view of Object.keys(views)) for (const mode of modes) {
+    document.getElementById('mode').value = mode; viewSelect.value = view; go(view); update();
+    renderer.render(scene, camera);
+    const blob = await new Promise(r => renderer.domElement.toBlob(r, 'image/png'));
+    const name = (view.normalize('NFD').replace(/[^A-Za-z0-9]+/g, '-') + '-' + mode).toLowerCase().replace(/^-|-$/g, '');
+    await fetch('capture?name=' + name, {method: 'POST', body: blob});
+    saved.push(name);
+  }
+  return saved;
+};
+window.previewReady = true;
+</script>
+</body>
+</html>

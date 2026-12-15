@@ -1,0 +1,385 @@
+/* The game view's interface, direction A "Bare": type and thin line icons drawn on the city, no panels, no boxes, no
+   borders. Everything is scoped to `.game-view`, so Survey mode keeps its own look. Colours, face, shadows and motion
+   come from tokens.css. */
+@import './tokens.css';
+
+.hud, .map-labels { display: none; }
+.no-hud .hud, .no-hud .map-labels { display: none !important; }
+.game-view .hud { display: block; position: absolute; inset: 0; pointer-events: none; z-index: 3; font-family: var(--ui-font); font-size: var(--ui-text); font-weight: 500; color: var(--ui-ink); text-shadow: var(--ui-text-shadow); -webkit-text-stroke: var(--ui-text-edge); paint-order: stroke fill; }
+.game-view .hud > * { pointer-events: auto; }
+/* The interface appears once the viewer is built (hud.js adds .ready). */
+.game-view .hud:not(.ready) > :not(.colophon) { opacity: 0; pointer-events: none; }
+.game-view .hud > * { transition: opacity var(--ui-motion) var(--ui-ease); }
+.game-view .hud button, .game-view .map-tools button { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0; text-shadow: inherit; }
+.game-view .map-top .mode-toggle { display: none; }
+
+/* Line icons: bare, heavier than a hairline, each with a tight shadow hugging its own strokes. */
+.game-view .hud-icon, .game-view .map-tools .compass, .game-view .map-tools .zoom-controls button, .game-view .map-tools .home-view {
+  position: relative; display: grid; place-items: center; width: 44px; height: 44px; cursor: pointer; color: var(--ui-ink);
+  background: none; border: 0; border-radius: 0; box-shadow: none; transition: color var(--ui-motion-quick) var(--ui-ease), transform var(--ui-motion-quick) var(--ui-ease);
+}
+.game-view .hud .icon, .game-view .home-view .icon { width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: var(--ui-stroke); stroke-linecap: round; stroke-linejoin: round; filter: var(--ui-icon-shadow); }
+.game-view .hud-icon:hover, .game-view .map-tools button:hover, .game-view .map-tools .compass:hover { color: var(--ui-accent); }
+.game-view .hud-icon:active, .game-view .map-tools button:active, .game-view .map-tools .compass:active { transform: scale(.92); }
+.game-view .hud :focus-visible, .game-view .map-tools :focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 1px; border-radius: 6px; }
+.game-view .place-field input:focus-visible { outline: none; }
+
+/* Places ----------------------------------------------------------------------------------------------------------- */
+.game-view .hud-search { position: absolute; left: 12px; top: 12px; width: min(380px, calc(100% - 84px)); z-index: 7; pointer-events: none; }
+.game-view .hud-search > * { pointer-events: auto; }
+/* The line of the field is as wide as the panel below it: only its icon, input and clear button take clicks, so the map is clickable beside the search icon. */
+.game-view .place-field { pointer-events: none; }
+.game-view .place-field > * { pointer-events: auto; }
+.game-view .place-field > .place-line { pointer-events: none; }
+.game-view .place-field { position: relative; display: flex; align-items: center; gap: 2px; height: 44px; margin: 0; }
+.game-view .place-field input { width: 0; flex: 0 0 0; min-width: 0; height: 100%; border: 0; outline: 0; background: transparent; color: var(--ui-ink); font: 500 21px/1 var(--ui-font); letter-spacing: .01em; caret-color: var(--ui-accent); text-shadow: var(--ui-text-shadow); opacity: 0; transition: opacity var(--ui-motion) var(--ui-ease); }
+.game-view .place-field input::placeholder { color: var(--ui-ink-soft); opacity: 1; }
+.game-view .place-line { position: absolute; left: 6px; right: 0; bottom: 3px; height: 1.5px; background: linear-gradient(90deg, var(--ui-line), rgba(246, 243, 236, 0)); box-shadow: 0 0 6px rgba(0, 0, 0, .7); transform: scaleX(0); transform-origin: left; transition: transform var(--ui-motion) var(--ui-ease); pointer-events: none; }
+.game-view .hud-search[data-open="true"] .place-field input { flex: 1; width: auto; opacity: 1; }
+.game-view .hud-search[data-open="true"] .place-line { transform: none; }
+.game-view .place-clear { width: 36px; }
+.game-view .place-clear[hidden] { display: none; }
+.game-view .place-panel { position: relative; margin: 6px 0 0 6px; max-height: min(64vh, calc(100dvh - 190px)); display: flex; }
+.game-view .place-panel[hidden] { display: none; }
+/* The list scrolls, so it clips: it keeps the shadow's room inside its edge and gives it back with a negative margin (no shadow cut, no shift). */
+.game-view .place-results { width: calc(100% + 2 * var(--ui-shadow-room)); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none;
+  margin: calc(-1 * var(--ui-shadow-room)); padding: calc(var(--ui-shadow-room) + 2px) calc(var(--ui-shadow-room) + 8px) calc(var(--ui-shadow-room) + 6px) var(--ui-shadow-room); }
+.game-view .place-results::-webkit-scrollbar { display: none; }
+.game-view .place-group { margin: 12px 0 2px; font-size: 12.5px; font-weight: 600; letter-spacing: .24em; text-transform: uppercase; color: var(--ui-accent); }
+.game-view .place-group:first-child { margin-top: 2px; }
+.game-view .hud .place-row { position: relative; display: flex; align-items: baseline; justify-content: flex-start; gap: 12px; width: 100%; min-height: 44px; padding: 9px 0; text-align: left; cursor: pointer; }   /* one rhythm: every row has the same padding, a wrapped name only makes its own row taller */
+.game-view .place-name { flex: 0 1 auto; min-width: 0; font-size: 21px; font-weight: 500; line-height: 1.16; letter-spacing: .005em; color: var(--ui-ink); overflow-wrap: anywhere; transition: color var(--ui-motion-quick) var(--ui-ease), transform var(--ui-motion) var(--ui-ease); }
+.game-view .place-name mark { background: none; color: var(--ui-accent); font-weight: 600; -webkit-text-stroke: inherit; }
+.game-view .place-kind { flex: none; font-size: 12.5px; font-weight: 500; line-height: 1.16; letter-spacing: .2em; text-transform: uppercase; color: var(--ui-ink-soft); white-space: nowrap; }
+.game-view .place-row[aria-selected="true"] .place-name, .game-view .place-row:hover .place-name { color: var(--ui-accent); transform: translateX(4px); }
+.game-view .place-row[aria-selected="true"]::before { content: ''; position: absolute; left: -10px; top: 10px; bottom: 10px; width: 2px; background: var(--ui-accent); box-shadow: 0 0 8px var(--ui-accent-glow); }
+.game-view .place-empty { padding: 4px 0 8px; color: var(--ui-ink-soft); font-size: 18px; }
+.game-view .place-empty strong { display: block; font-size: 22px; font-weight: 500; color: var(--ui-ink); }
+
+/* While the arc is open on a phone, the top-right corner is the arc's: the share and names icons step aside and come back with the next view. */
+@media (max-width: 620px) {
+  .game-view .hud-share, .game-view .hud-names { transition: opacity var(--ui-motion) var(--ui-ease); }
+  .game-view .hud:has(.time[data-open="true"]) :is(.hud-share, .hud-names) { opacity: 0; pointer-events: none; }
+}
+
+/* Share, toast, entry hint ---------------------------------------------------------------------------------------- */
+.game-view .hud-share { position: absolute; right: 12px; top: 12px; z-index: 7; }
+.game-view .hud-toast { position: absolute; left: 50%; top: 18px; translate: -50% 0; z-index: 6; display: flex; align-items: baseline; gap: 12px; max-width: calc(100% - 24px); font-size: 20px; font-weight: 600; letter-spacing: .01em; pointer-events: none; animation: hud-rise var(--ui-motion) var(--ui-ease); }
+.game-view .hud-toast::before { content: ''; flex: none; align-self: center; width: 8px; height: 8px; border-radius: 50%; background: var(--ui-accent); box-shadow: 0 0 0 4px var(--ui-accent-halo), 0 0 14px var(--ui-accent-glow); }
+.game-view .hud-toast[hidden] { display: none; }
+.game-view .hud-toast small { font-size: 15px; font-weight: 500; color: var(--ui-ink-soft); }
+@keyframes hud-rise { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+.game-view .entry-hint { position: absolute; left: 50%; top: 22px; translate: -50% 0; margin: 0; width: max-content; max-width: calc(100% - 150px); text-align: center; font-size: 15px; font-weight: 500; letter-spacing: .08em; text-transform: uppercase; color: var(--ui-ink-soft); pointer-events: none; transition: opacity .9s var(--ui-ease); }
+.game-view .entry-hint[hidden] { display: none; }
+.game-view .entry-hint span { display: inline-block; transition: opacity .3s ease, transform .3s ease; }
+.game-view .entry-hint span + span::before { content: '·'; padding: 0 .4em; }
+.game-view .entry-hint span.leaving { opacity: 0; transform: translateY(-4px); }
+.game-view .address-pin { position: absolute; bottom: calc(50% + 24px); left: 50%; translate: -50%; width: max-content;
+  max-width: 80%; font-size: 20px; font-weight: 600; color: var(--ui-ink); text-align: center; pointer-events: none; }
+.game-view .address-pin::after { content: ''; position: absolute; top: calc(100% + 17px); left: 50%; translate: -50%;
+  width: 10px; height: 10px; border-radius: 50%; background: var(--ui-accent); border: 2px solid white; box-shadow: 0 1px 5px #000b; }
+.game-view .hud-search[data-open="true"] ~ .address-pin { display:none; }
+@media (prefers-reduced-motion: reduce) { .game-view .entry-hint span { transition: none; } }
+.game-view .hud-search[data-open="true"] ~ .entry-hint, .game-view .hud:has(.time[data-open="true"]) .entry-hint { opacity: 0; transition: none; }
+
+/* Map tools: compass, zoom, home --------------------------------------------------------------------------------- */
+.game-view .map-bottom { inset: 0; align-items: center; justify-content: flex-end; padding-right: 0; }
+.game-view .map-tools { margin: 0 6px 0 0; gap: 0; }
+.game-view .map-tools .zoom-controls { display: grid; border: 0; background: none; box-shadow: none; border-radius: 0; overflow: visible; }
+.game-view .map-tools .zoom-controls button { font-size: 0; border: 0; filter: var(--ui-icon-shadow); }
+.game-view .map-tools .zoom-controls button::after { content: ''; width: 20px; height: 20px; background: linear-gradient(currentColor, currentColor) center / 20px 2.6px no-repeat; border-radius: 1px; }
+.game-view .map-tools .zoom-controls #zoom-in::after { background: linear-gradient(currentColor, currentColor) center / 20px 2.6px no-repeat, linear-gradient(currentColor, currentColor) center / 2.6px 20px no-repeat; }
+.game-view .map-tools .zoom-controls button + button { border: 0; }
+.game-view .map-tools .compass > svg:not(.compass-rose) { display: none; }
+.game-view .compass-rose { display: block; width: 28px; height: 28px; fill: none; stroke: currentColor; stroke-width: var(--ui-stroke); stroke-linecap: round; stroke-linejoin: round; filter: var(--ui-icon-shadow); }
+.compass-rose { display: none; }
+/* The ring stays; the needle turns with the view. North is the filled half in lamp amber, so the icon reads as a compass
+   at any angle and cannot be mistaken for a sliver. */
+.game-view .compass-rose .needle { transform-origin: 12px 12px; }
+.game-view .compass-rose .north { fill: var(--ui-accent); stroke: var(--ui-accent); stroke-width: 1; }
+.game-view .compass-rose .south { fill: none; stroke-width: 1.5; }
+.home-view { display: none; }
+.game-view .map-tools .home-view { display: grid; }
+.game-view .zoom-controls button { position: relative; }
+
+/* Time ------------------------------------------------------------------------------------------------------------- */
+/* Closed: a thin line along the bottom edge, painted with the sky of the day, an amber sun at the hour, and the hour. */
+.game-view .time { position: absolute; left: 14px; right: 14px; bottom: 46px; height: 46px; z-index: 3; pointer-events: none; }
+.game-view .time[hidden] { display: none; }
+.game-view .time-line { position: absolute; left: 0; right: 0; bottom: 8px; height: 3px; border-radius: 2px; box-shadow: 0 0 0 1px rgba(0, 0, 0, .5), 0 0 2.5px 1px rgba(0, 0, 0, .75); pointer-events: auto; cursor: pointer; }
+.game-view .time-line::after { content: ''; position: absolute; left: 0; right: 0; top: -22px; bottom: -18px; }
+.game-view .time-mark { position: absolute; left: 0; top: 50%; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; background: var(--ui-accent); box-shadow: 0 0 0 4px var(--ui-accent-halo), 0 0 16px 2px var(--ui-accent-glow); will-change: transform; }
+.game-view .time-label { position: absolute; left: 0; bottom: 12px; display: flex; align-items: baseline; gap: 8px; min-height: 40px; padding: 10px 6px 10px; z-index: 1; white-space: nowrap; cursor: pointer; pointer-events: auto; font-size: 18px; letter-spacing: .02em; will-change: transform; }
+.game-view .time-label b { font-weight: 600; font-size: 21px; font-variant-numeric: tabular-nums; }
+.game-view .time-label span { color: var(--ui-ink-soft); }
+.game-view .time-label i.live { font-style: normal; color: var(--ui-accent); }
+.game-view .time-label:hover b, .game-view .time-label[aria-expanded="true"] b { color: var(--ui-accent); }
+.game-view .time[data-open="true"] .time-label { visibility: hidden; }
+
+/* Open: an arc across the upper part of the view; the sun (the moon at night) slides along it. It is there on demand
+   and leaves with Escape, a click elsewhere or the next camera move. */
+.game-view .time-arc { position: fixed; left: 0; right: 0; top: 0; height: 270px; pointer-events: none; z-index: 5; }
+.game-view .time-arc[hidden] { display: none; }
+.game-view .arc-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.game-view .arc-edge { fill: none; stroke: rgba(0, 0, 0, .55); stroke-width: 4.4; stroke-linecap: round; stroke-linejoin: round; filter: drop-shadow(0 0 3px rgba(0, 0, 0, .8)); }   /* a dark hairline hugging the line, no veil */
+.game-view .arc-track { fill: none; stroke: rgba(246, 243, 236, .94); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.game-view #arc-ticks circle { fill: var(--ui-ink); stroke: rgba(0, 0, 0, .65); stroke-width: 1.6; }
+.game-view .arc-hit { fill: none; stroke: transparent; stroke-width: 44; pointer-events: stroke; cursor: pointer; touch-action: none; }
+.game-view .arc-sun { position: absolute; left: 0; top: 0; width: 38px; height: 38px; margin: -19px 0 0 -19px; border-radius: 50%; cursor: grab; touch-action: none; will-change: transform; pointer-events: auto;
+  background: radial-gradient(circle at 40% 38%, #fff8de, #ffd98a 70%); box-shadow: 0 0 0 5px rgba(255, 217, 138, .22), 0 0 32px 10px rgba(255, 214, 130, .7); transition: box-shadow var(--ui-motion) var(--ui-ease); }
+.game-view .arc-sun[data-night="1"] { background: radial-gradient(circle at 36% 34%, #fdfdf6, #c6ccd2 72%); box-shadow: 0 0 0 5px rgba(205, 216, 236, .2), 0 0 30px 9px rgba(200, 214, 238, .55); }
+.game-view .arc-sun[data-dragging="1"] { cursor: grabbing; box-shadow: 0 0 0 9px rgba(255, 217, 138, .26), 0 0 44px 16px rgba(255, 214, 130, .8); }
+.game-view .arc-sun[data-dragging="1"][data-night="1"] { box-shadow: 0 0 0 9px rgba(205, 216, 236, .22), 0 0 44px 14px rgba(200, 214, 238, .65); }
+.game-view .arc-sun:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 5px; }
+.game-view .arc-read { position: absolute; left: 0; top: 0; display: grid; justify-items: center; gap: 0; pointer-events: none; will-change: transform; }
+.game-view .time-value { font-size: 46px; line-height: 1; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: .01em; }
+.game-view .time-phase { margin-top: 2px; font-size: 18px; font-weight: 500; letter-spacing: .18em; text-transform: uppercase; color: var(--ui-ink-soft); }
+.game-view .arc-moments button { position: absolute; left: 0; top: 0; padding: 10px 8px; font-size: 15.5px; font-weight: 600; letter-spacing: .2em; text-transform: uppercase; color: var(--ui-ink); cursor: pointer; pointer-events: auto; will-change: transform; transition: color var(--ui-motion-quick) var(--ui-ease); }
+.game-view .arc-moments button:hover, .game-view .arc-moments button[aria-pressed="true"] { color: var(--ui-accent); }
+.game-view .arc-foot { position: absolute; left: 14px; right: 14px; top: 72px; display: flex; align-items: center; justify-content: flex-start; gap: 22px; pointer-events: none; }
+.game-view .time-reset { display: flex; align-items: center; gap: 8px; padding: 6px 4px; font-size: 17px; letter-spacing: .02em; cursor: pointer; pointer-events: auto; color: var(--ui-ink-soft); }
+.game-view .time-reset .icon { width: 20px; height: 20px; }
+.game-view .time-reset b { color: var(--ui-ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+.game-view .time-reset:hover:not([aria-disabled="true"]) { color: var(--ui-accent); }
+.game-view .time-reset[aria-disabled="true"] { opacity: .5; cursor: default; }
+.game-view .time-sun { margin-top: 8px; font-size: 14px; letter-spacing: .12em; text-transform: uppercase; color: var(--ui-ink-faint); font-variant-numeric: tabular-nums; white-space: nowrap; }   /* under the hour, clear of the arc's line */
+
+/* Keep the credits within easy reach, below the time scrubber. */
+.game-view #map-credits { display: none; }
+.game-view .colophon { position: absolute; bottom: 0; left: 50%; translate: -50%; width: max-content; }
+.game-view .hud #credits-open {
+  min-height: 44px; padding: 0 16px; font-size: 15px; font-weight: 600; letter-spacing: .06em; cursor: pointer;
+  text-shadow: inherit; color: var(--ui-ink-soft); touch-action: manipulation;
+}
+.game-view #credits-open::before { content: '✦'; margin-right: 7px; color: var(--ui-accent); }
+.game-view #credits-open:hover { color: var(--ui-accent); }
+
+/* Repeat visits use the actual opening sky and a pair of street names from the city glossary. */
+.street-pair { display: none; }
+.game-view .status, .game-view .status.status-corner {
+  position: absolute; inset: 0; transform: none; display: grid; align-content: center; justify-items: center;
+  width: 100%; max-width: none; padding: 0; border: 0; border-radius: 0; box-shadow: none; pointer-events: none;
+  background: linear-gradient(160deg, #1026418a, #0b1c32b3 58%, #0b1a30da);
+  font-family: var(--ui-font); color: #fff; z-index: 5; text-shadow: 0 2px 6px #09152866;
+}
+.game-view .street-pair { display: grid; width: min(76vw, 52dvh, 480px); color: #ffe198; }
+.street-kicker { text-align: center; margin-bottom: clamp(18px, 6dvh, 60px); color: #f7f8ff;
+  font: 600 clamp(12px, 1.8dvh, 16px)/1 var(--ui-font); letter-spacing: .24em; text-transform: uppercase; }
+.street-word { display: grid; gap: .34em; font-size: clamp(18px, 3dvh, 28px); }
+.street-word:last-child { text-align: right; }
+.street-word b { color: #fff; font: 800 min(17vw, 11dvh, 107px)/1 'Big Shoulders Display',var(--ui-font);
+  letter-spacing: .015em; text-transform: uppercase; }
+.street-word span { font-weight: 500; letter-spacing: .045em; }
+.street-thread { display: block; width: 100%; margin: min(1.7vh, 16px) 0; overflow: visible; }
+.street-thread use { stroke: currentColor; stroke-width: 2.8; }
+.street-thread .street-track { stroke-width: 1.5; stroke-opacity: .55; }
+.street-thread circle { fill: currentColor; }
+.street-glint { stroke-dasharray: 14 100; stroke-linecap: round; animation: street-travel 2.4s ease-in-out infinite; }
+.street-thread .street-glint { filter: drop-shadow(0 0 2px #ffdc80); }
+@keyframes street-travel { from { stroke-dashoffset: 14; } to { stroke-dashoffset: -100; } }
+.game-view .status-step { position: absolute; text-align: center; bottom: max(9dvh, 22px); max-width: 90%;
+  font-size: clamp(16px, 2.3dvh, 21px); font-weight: 500; letter-spacing: .04em; color: #fff; }
+.game-view .status:has(.street-pair[hidden]) .status-step { position: static; }
+.game-view .map:has(.status:not([hidden])) :is(.hud,.map-top,.map-bottom) { visibility: hidden; }
+@media (max-height: 480px) {
+  .game-view .street-pair { width: min(72vw, 450px); grid-template-columns: 1fr 22% 1fr; align-items: center; }
+  .street-kicker { grid-column: 1 / -1; margin-bottom: 24px; }
+  .street-word b { font-size: min(5.5vw, 10dvh, 36px); }
+}
+@media (prefers-reduced-motion: reduce) { .street-glint { animation: none; } }
+
+/* Map names --------------------------------------------------------------------------------------------------------- */
+.game-view .map-labels { display: block; position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 1; contain: layout paint style; }
+.map-label { position: absolute; left: 0; top: 0; white-space: nowrap; pointer-events: none; will-change: transform, opacity; contain: layout style; opacity: 0; transition: opacity var(--ui-motion) var(--ui-ease);
+  font-family: var(--ui-font); font-weight: 500; color: var(--ui-ink); text-shadow: var(--ui-text-shadow); -webkit-text-stroke: var(--ui-text-edge); paint-order: stroke fill; }
+.map-label[data-on="1"] { opacity: 1; }
+.map-label[data-kind="street"] { font-size: 12px; font-weight: 600; letter-spacing: .16em; text-transform: uppercase; color: var(--ui-ink-soft); }
+.map-label[data-kind="landmark"] { font-size: 16.5px; font-weight: 600; letter-spacing: .02em; padding-left: 15px; }
+.map-label[data-kind="landmark"][data-featured="1"] { font-size: 17.5px; }
+.map-label[data-kind="landmark"]::before { content: ''; position: absolute; left: 2px; top: 50%; width: 7px; height: 7px; margin-top: -3.5px; border-radius: 50%; background: var(--ui-accent); box-shadow: 0 0 0 3px var(--ui-accent-halo), 0 0 11px var(--ui-accent-glow); }
+.game-view .district-labels { z-index: 1; }
+.game-view .district-label { font-family: var(--ui-font); font-size: 16px; font-weight: 500; letter-spacing: .36em; color: var(--ui-ink); text-shadow: var(--ui-text-shadow); -webkit-text-stroke: var(--ui-text-edge); paint-order: stroke fill; }
+
+/* The name of the selected thing -------------------------------------------------------------------------------------- */
+/* Drawn on the map like every other name: glyphs with their own tight shadow, no patch and no box. A thin
+   leader from the thing up to its name, a small lamp-amber ring where it touches; a street's name runs along the street. */
+.game-view .sel { position: absolute; left: 0; top: 0; z-index: 2; width: 0; height: 0; pointer-events: none; will-change: transform; opacity: 0;
+  transition: opacity var(--ui-motion) var(--ui-ease); font-family: var(--ui-font); color: var(--ui-ink); text-shadow: var(--ui-text-shadow); -webkit-text-stroke: var(--ui-text-edge); paint-order: stroke fill; }
+.game-view .sel[data-on="true"] { opacity: 1; }
+.game-view .sel-ring { position: absolute; left: -6px; top: -6px; width: 12px; height: 12px; box-sizing: border-box; border: 1.7px solid var(--ui-accent); border-radius: 50%;
+  box-shadow: 0 0 0 3px var(--ui-accent-halo), 0 0 12px var(--ui-accent-glow), 0 0 3px #000; }
+.game-view .sel-leader { position: absolute; left: -.8px; top: -40px; width: 1.6px; height: 34px; background: linear-gradient(rgba(233, 200, 138, 0), var(--ui-accent)); box-shadow: 0 0 5px rgba(0, 0, 0, .9), 0 0 10px var(--ui-accent-halo); }
+.game-view .sel-text { position: absolute; left: 0; bottom: 38px; display: block; width: max-content; max-width: min(440px, 80vw); text-align: center; }
+.game-view .sel-title { display: block; font-size: 24px; font-weight: 600; line-height: 1.08; letter-spacing: .01em; overflow-wrap: anywhere; }
+.game-view .sel-detail { display: block; margin-top: 4px; font-size: 16px; font-weight: 500; line-height: 1.2; letter-spacing: .02em; color: var(--ui-ink-soft); overflow-wrap: anywhere; }
+.game-view .sel-sub { display: block; margin-top: 3px; font-size: 13px; font-weight: 600; line-height: 1.2; letter-spacing: .22em; text-transform: uppercase; color: var(--ui-accent); }
+.game-view .sel[data-mode="along"] .sel-ring { width: 8px; height: 8px; left: -4px; top: -4px; }
+.game-view .sel[data-flip="true"] .sel-text { bottom: auto; top: 38px; }
+.game-view .sel[data-flip="true"] .sel-leader { top: 6px; background: linear-gradient(var(--ui-accent), rgba(233, 200, 138, 0)); }
+.game-view .sel[data-mode="along"] .sel-leader { display: none; }
+.game-view .sel[data-mode="along"] .sel-text { bottom: auto; top: 0; transform: translate(-50%, -50%); }
+.game-view .sel[data-mode="along"] .sel-title { font-size: 22px; letter-spacing: .12em; text-transform: uppercase; }
+.game-view .sel[data-mode="along"] .sel-ring { display: none; }
+
+/* The button for names on the map: one bare icon under the share icon; lit amber when the names are on. */
+.game-view .hud-names { position: absolute; right: 12px; top: 62px; z-index: 7; }
+.game-view .hud-names[aria-pressed="true"] { color: var(--ui-accent); }
+.game-view .hud-names[aria-pressed="true"] .icon { filter: var(--ui-icon-shadow) drop-shadow(0 0 5px var(--ui-accent-halo)); }
+
+/* Details: a short block AT the selected thing; "More" unfolds it in place (the phone: the bottom sheet) ------------------------ */
+/* No panel, no box, no border, no patch: type in the interface's own face with its glyph shadow. One reused block, placed per frame by
+   a transform only (details.js, details-place.js): above the thing on the name's leader, else beside it on its own leader, below last.
+   Opacity fades it in; a change of side eases the transform for a moment (.det-moving), otherwise the transform follows the frame. */
+.game-view .det { position: absolute; left: 0; top: 0; z-index: 5; width: min(264px, 42%); display: flex; flex-direction: column; will-change: transform;
+  pointer-events: none; opacity: 0; transition: opacity var(--ui-motion) var(--ui-ease); }
+/* Unfolded, the block's max-height is the free band between the search and the time line (details.js measure); past it the body scrolls. */
+.game-view .det[data-open="true"][data-state="short"] { pointer-events: none; }   /* the short block lets clicks through to the map; only its buttons take them */
+.game-view .det[data-state="short"] :is(button, a) { pointer-events: auto; }
+.game-view .det[data-on="false"] { opacity: 0 !important; pointer-events: none !important; }
+.game-view .det.det-moving, .game-view .det-leader.det-moving { transition: opacity var(--ui-motion) var(--ui-ease), transform .22s var(--ui-ease); }
+.game-view .det-leader { position: absolute; left: 0; top: 0; z-index: 4; width: 1px; height: 1.6px; transform-origin: 0 50%; will-change: transform; pointer-events: none;
+  background: var(--ui-accent); box-shadow: 0 0 4px rgba(0, 0, 0, .9), 0 0 8px var(--ui-accent-halo); }
+.game-view .det-leader[hidden], .game-view .det-leader[data-on="false"] { display: none; }
+/* The short form: the name, the address and the rows the kind marks as telling (data-short); the rest waits for "More". */
+.game-view .det[data-state="short"] .det-row:not([data-short]), .game-view .det[data-state="short"] :is(.det-city, .det-stories, .det-note, .det-links, .det-why, .det-sources, .det-foot, .det-mark, .det-official) { display: none; }
+.game-view .det:not([data-state="short"]) .det-more { display: none; }
+.game-view .det-more, .game-view .det-less, .game-view .det .det-sources-toggle { display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 0 12px 0 0; margin: 2px 0 0; cursor: pointer;
+  font: inherit; font-size: 12px; font-weight: 600; letter-spacing: .2em; text-transform: uppercase; color: var(--ui-ink-soft); background: none; border: 0;
+  text-shadow: var(--ui-text-shadow); -webkit-text-stroke: var(--ui-text-edge); paint-order: stroke fill; }
+.game-view .det-more::after, .game-view .det-less::after, .game-view .det .det-sources-toggle::after { content: ''; width: 6px; height: 6px; margin-top: -4px; border-right: 2px solid var(--ui-accent); border-bottom: 2px solid var(--ui-accent);
+  transform: rotate(45deg); filter: drop-shadow(0 0 2px #000) drop-shadow(0 0 4px #000); transition: transform var(--ui-motion-quick) var(--ui-ease); }
+.game-view .det-less::after, .game-view .det .det-sources-toggle[aria-expanded="true"]::after { margin-top: 4px; transform: rotate(-135deg); }
+.game-view :is(.det-more, .det-less, .det-sources-toggle):hover { color: var(--ui-ink); }
+.game-view .det-more[hidden], .game-view .det .det-sources-toggle[hidden] { display: none; }
+.game-view .det-foot { flex: none; position: relative; z-index: 1; display: flex; gap: 18px; align-items: center; }
+.game-view .det[data-state="sheet"] .det-less { display: none; }   /* the sheet folds by its close mark */
+.game-view .det-sources:not([data-open="true"]) .det-source-list { display: none; }
+/* The body scrolls and fades, so it clips at its padding box: it keeps the shadow's room inside on every side and gives it back with a
+   negative margin, so the glyph shadow and edge are whole and the text stays where it was. The head paints above the body's top room. */
+.game-view .det-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none;
+  --room: var(--ui-shadow-room); margin: calc(-1 * var(--room)); padding: var(--room); }
+.game-view .det-body::-webkit-scrollbar { display: none; }
+.game-view .det[hidden] { display: none; }
+.game-view .det[data-open="true"] { opacity: 1; pointer-events: auto; }
+.game-view .det-head { flex: none; position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; min-height: 18px; }
+.game-view .det:not([data-state="sheet"]) .det-close { display: none; }   /* at the thing: "Less", Escape or a click elsewhere */
+.game-view .det-kind { font-size: 11.5px; font-weight: 600; letter-spacing: .24em; text-transform: uppercase; color: var(--ui-accent); }
+.game-view .det-body[data-fade="bottom"] { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--room) - 36px), transparent calc(100% - var(--room))); mask-image: linear-gradient(to bottom, #000 calc(100% - var(--room) - 36px), transparent calc(100% - var(--room))); }
+.game-view .det-body[data-fade="cut"] { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--room)), transparent calc(100% - var(--room) + 6px)); mask-image: linear-gradient(to bottom, #000 calc(100% - var(--room)), transparent calc(100% - var(--room) + 6px)); }   /* cut after a whole row: the last row sharp, the next one hidden */
+.game-view .det-body[data-fade="top"] { -webkit-mask-image: linear-gradient(to top, #000 calc(100% - var(--room) - 36px), transparent calc(100% - var(--room))); mask-image: linear-gradient(to top, #000 calc(100% - var(--room) - 36px), transparent calc(100% - var(--room))); }
+.game-view .det-body[data-fade="both"] { -webkit-mask-image: linear-gradient(to bottom, transparent var(--room), #000 calc(var(--room) + 36px), #000 calc(100% - var(--room) - 36px), transparent calc(100% - var(--room))); mask-image: linear-gradient(to bottom, transparent var(--room), #000 calc(var(--room) + 36px), #000 calc(100% - var(--room) - 36px), transparent calc(100% - var(--room))); }
+.game-view .det-close { flex: none; display: grid; place-items: center; width: 40px; height: 40px; margin: -6px -8px -6px 0; cursor: pointer; color: var(--ui-ink); transition: color var(--ui-motion-quick) var(--ui-ease); }
+.game-view .det-close .icon { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: var(--ui-stroke); stroke-linecap: round; filter: var(--ui-icon-shadow); }
+.game-view .det-close:hover { color: var(--ui-accent); }
+.game-view .det-title { margin: 1px 0 0; font-size: 21px; font-weight: 600; line-height: 1.06; letter-spacing: .005em; overflow-wrap: anywhere; }
+.game-view .det-official { margin: 4px 0 0; font-size: 13.5px; font-weight: 500; line-height: 1.2; color: var(--ui-ink-soft); }
+.game-view .det-address { margin: 3px 0 0; font-size: 14px; font-weight: 500; line-height: 1.2; letter-spacing: .02em; color: var(--ui-ink-soft); }
+.game-view .det-rows { margin-top: 6px; }
+.game-view .det-row { display: grid; grid-template-columns: 58px minmax(0, 1fr); align-items: baseline; gap: 0 6px; padding: 1px 0; }
+.game-view .det-lab { font-size: 10px; font-weight: 500; letter-spacing: .1em; text-transform: uppercase; color: var(--ui-ink-soft); line-height: 1.15; overflow-wrap: anywhere; }   /* a label longer than its column wraps; it never runs into the value */
+.game-view .det-cell { min-width: 0; display: block; }
+.game-view .det-val { display: inline; min-width: 0; font-size: 15px; font-weight: 500; line-height: 1.16; overflow-wrap: anywhere; }
+.game-view .det-sign, .game-view .det-link { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0; cursor: pointer; text-shadow: inherit; -webkit-text-stroke: inherit; paint-order: stroke fill; }
+.game-view .det-sign { display: inline; margin-left: 4px; vertical-align: baseline; min-width: 22px; min-height: 22px; font-size: 17px; font-weight: 600; line-height: 1; color: var(--ui-accent); text-align: center; }
+.game-view .det-sign.quiet { color: var(--ui-ink-faint); }
+.game-view .det-sign:hover, .game-view .det-sign[aria-expanded="true"] { color: #fff; }
+.game-view .det-link { color: var(--ui-ink); text-decoration: underline; text-decoration-color: rgba(233, 200, 138, .6); text-underline-offset: 4px; text-decoration-thickness: 1.5px; transition: color var(--ui-motion-quick) var(--ui-ease); }
+.game-view .det-link:hover { color: var(--ui-accent); }
+.game-view .det :focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 2px; border-radius: 4px; }
+.game-view .det-why { margin: 8px 0 0; font-size: 14.5px; font-weight: 500; line-height: 1.32; letter-spacing: .01em; color: var(--ui-ink-soft); }
+.game-view .det-why[hidden], .game-view .det-stories[hidden], .game-view .det-official[hidden], .game-view .det-address[hidden], .game-view .det-city[hidden], .game-view .det-note[hidden], .game-view .det-links[hidden], .game-view .det-sources[hidden] { display: none; }
+/* The long text slot (a curiosity with a short story, street art): a short amber rule above, then plain type that reads without a box. */
+.game-view .det-story, .game-view .det-art-item { position: relative; margin-top: 16px; padding-top: 13px; max-width: 32ch; }
+.game-view .det-story::before, .game-view .det-art-item::before { content: ''; position: absolute; left: 0; top: 0; width: 36px; height: 2px; background: var(--ui-accent); box-shadow: 0 0 8px var(--ui-accent-glow); }
+.game-view .det-story-title { margin: 0 0 3px; font-size: 12.5px; font-weight: 600; letter-spacing: .2em; text-transform: uppercase; color: var(--ui-accent); }
+.game-view .det-story-text { margin: 0; font-size: 14px; font-weight: 500; line-height: 1.36; }
+
+/* The place lines, the one city line, the footnotes (docs/DETAILS-CONTENT.md, sections 3 and 4). */
+.game-view .det-place .det-val { color: var(--ui-ink); }
+.game-view .det-city { margin-top: 6px; }
+.game-view .det-cityrow .det-lab { color: var(--ui-accent); }
+.game-view .det-mark { margin-left: 2px; font-size: 10.5px; font-weight: 600; line-height: 1; vertical-align: super; color: var(--ui-ink-faint); cursor: pointer; text-shadow: inherit; }
+.game-view .det-mark.on, .game-view .det-mark:hover { color: var(--ui-accent); }
+.game-view .det-address .det-mark { vertical-align: super; }
+.game-view .det-note { margin: 6px 0 0; font-size: 12.5px; font-weight: 500; line-height: 1.25; letter-spacing: .01em; color: var(--ui-ink-soft); }
+.game-view .det-links { margin-top: 6px; }
+.game-view .det-links .det-cell { font-size: 17px; }
+.game-view .det-sources { margin-top: 8px; padding-bottom: 12px; }
+.game-view .det-source { margin: 0; font-size: 12.5px; font-weight: 500; line-height: 1.25; color: var(--ui-ink-soft); text-shadow: var(--ui-text-shadow); }
+.game-view .det-source .det-mark { margin-left: 0; margin-right: 2px; cursor: default; }
+/* The name on the map rests while the block carries it; the ring stays on the thing. Above, the name's own leader joins them (always
+   upward); beside or below, the block draws its own leader and the name's is hidden. */
+.game-view .sel-text { pointer-events: auto; cursor: pointer; }
+.game-view .sel[data-more="true"] .sel-title::after { content: ''; display: inline-block; width: .34em; height: .34em; margin: 0 0 .1em .5em; border-right: 2px solid var(--ui-accent); border-bottom: 2px solid var(--ui-accent); transform: rotate(45deg); vertical-align: middle; filter: drop-shadow(0 0 3px #000); }
+.game-view .sel[data-story="true"] .sel-title::before { content: ''; display: inline-block; width: .3em; height: .3em; margin: 0 .45em .12em 0; border-radius: 50%; background: var(--ui-accent); box-shadow: 0 0 6px var(--ui-accent-glow); vertical-align: middle; }
+.game-view .sel[data-details="open"] .sel-text { opacity: 0; pointer-events: none; }
+.game-view .sel[data-mode="along"][data-details="open"] .sel-text { opacity: 0; }
+.game-view .sel[data-details="open"][data-place="above"] .sel-leader { top: -40px; background: linear-gradient(rgba(233, 200, 138, 0), var(--ui-accent)); }
+.game-view .sel[data-details="open"]:not([data-place="above"]) .sel-leader { display: none; }
+@media (max-width: 620px) {
+  .game-view .det { width: min(250px, calc(100vw - 96px)); }
+  /* The phone's long form: the bottom sheet above the time line (its bottom and height set by details.js). */
+  .game-view .det[data-state="sheet"] { left: 14px; right: 64px; top: auto; width: auto; transform: none !important; }
+  .game-view .det[data-state="sheet"] .det-val { font-size: 17px; }
+  .game-view .det[data-state="sheet"] .det-row { grid-template-columns: 78px minmax(0, 1fr); gap: 0 8px; }
+  .game-view .det-more, .game-view .det-less, .game-view .det .det-sources-toggle { min-height: 44px; }
+  .game-view .det-story-text { font-size: 15.5px; line-height: 1.36; }
+}
+@media (prefers-reduced-motion: reduce) { .game-view .det, .game-view .det.det-moving, .game-view .det-leader.det-moving { transition: none; } }
+
+/* Narrow screens ---------------------------------------------------------------------------------------------------- */
+@media (max-width: 620px) {
+  .game-view .hud-search { left: 8px; top: 8px; width: calc(100% - 68px); }
+  .game-view .place-field input { font-size: 20px; }
+  .game-view .hud-share { right: 8px; top: 8px; }
+  .game-view .hud-names { right: 8px; top: 58px; }
+  .game-view .sel-title { font-size: 21px; }
+  .game-view .sel[data-mode="along"] .sel-title { font-size: 18px; }
+  .game-view .hud-toast { top: 56px; font-size: 18px; }
+  .game-view .entry-hint { top: 62px; max-width: calc(100% - 28px); font-size: 14px; letter-spacing: .1em; }
+  .game-view .map-tools { margin-right: 2px; }
+  .game-view .time { left: 12px; right: 12px; bottom: 54px; }
+  .game-view .time-arc { height: 250px; }
+  .game-view .arc-foot { top: 70px; left: 10px; right: 10px; }
+  .game-view .time-sun { display: none; }
+  .game-view .time-value { font-size: 40px; }
+  .game-view .arc-moments button { font-size: 14.5px; letter-spacing: .14em; padding: 10px 5px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .game-view .hud-toast { animation: none; }
+  .game-view .sel, .map-label, .game-view .hud > *, .game-view .place-name, .game-view .place-line, .game-view .entry-hint { transition: none; }
+}
+
+.game-view .det .det-row[data-id^="discover-"] { padding: 3px 0; }
+.game-view .det .det-row[data-id^="discover-"] .det-lab { color: var(--ui-accent); font-weight: 600; }
+.game-view .det .det-link { text-align: left; }
+
+/* Walk controls have their own touch targets. Reading the caption never picks the map underneath. */
+.game-view .det[data-state="short"] :is(.det-title, .det-address, .det-rows) { pointer-events: auto; }
+.game-view .det[data-state="short"] .det-flight:not([data-short]) { display: none; }
+.game-view .det[data-on="false"] * { pointer-events: none !important; }
+.game-view .hud .det-flight, .game-view .hud .walk-back, .game-view .hud .ride-button {
+  display: flex; gap: 7px; align-items: center; min-height: 44px; margin-top: 5px; padding: 5px 10px;
+  background: rgba(21, 28, 29, .92); border: 1px solid rgba(233, 200, 138, .56); border-radius: 12px;
+  font: 600 15px/1.16 var(--ui-font); color: var(--ui-ink); cursor: pointer; text-align: left;
+  text-shadow: none; -webkit-text-stroke: 0; touch-action: manipulation;
+}
+.game-view .hud .ride-button {
+  position: absolute; z-index: 8; left: 50%; translate: -50%; top: 12px;
+  max-width: calc(100% - 190px); margin: 0; padding: 6px 14px; justify-content: center;
+}
+.game-view .ride-button:not([hidden]) ~ .entry-hint { top: 78px; max-width: calc(100% - 88px); }
+.game-view .ride-button::before { content: '◎'; color: var(--ui-accent); font-size: 19px; }
+.game-view .ride-button[aria-pressed=true]::before { content: '■'; font-size: 13px; }
+.game-view .hud-search[data-open=true] ~ .ride-button,
+.game-view .hud:has(.time[data-open=true]) .ride-button { display: none; }
+.game-view .hud .det-flight { width: 100%; }
+.game-view .det-flight::before { content: '↗'; font-size: 19px; color: var(--ui-accent); }
+.game-view .det-destination { overflow-wrap: anywhere; }
+.game-view .det-gloss { font-weight: 500; color: var(--ui-accent); }
+.game-view .det-flight .det-gloss { display: block; font-size: 13px; }
+.game-view .det-range { white-space: nowrap; margin-left: auto; font-size: 13px; font-weight: 500; }
+.game-view .hud .walk-back { display: block; position: absolute; z-index: 6; left: 64px; top: 10px;
+  margin: 0; max-width: calc(100% - 132px); text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.game-view .hud .walk-back[hidden], .game-view .hud .hud-search[data-open="true"] ~ .walk-back { display: none; }
+.game-view .hud :is(.det-flight, .walk-back):is(:hover, :focus-visible) { background: #303b3c; border-color: var(--ui-accent); }

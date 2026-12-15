@@ -1,0 +1,77 @@
+# Tyaicoon browser engine
+
+[Project home](../README.md) · [Entry point](src/main.js) · [District format](../docs/SCENES.md) · [Deployment](../docs/DEPLOY.md)
+
+The engine is a Three.js application. It runs in the browser, streams geometry around the camera, draws buildings and terrain, simulates vehicles, plays a dated timetable and loads discovery cards on demand. The current playable experience is city exploration. There is no company economy or campaign in this release.
+
+## Launch a district
+
+Run from the **repository root**. Use Python 3.12+, Node 24 and a browser with WebGL 2.
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+npm --prefix game ci
+./city play harbor
+```
+
+Open [the harbor](http://127.0.0.1:8000/?time=13:30). The clock is local to the scene. The yellow shuttle reaches the square around 13:30. Select the tower and read its story. Stop with Ctrl+C. Run `./city play /absolute/path/to/area.json --port 8001` for your own [area profile](../docs/BUILD.md).
+
+[`play`](../harness/engine.py) compiles the profile, exports tiles, stages a site in a temporary directory, builds the browser application with the chosen manifest URL and serves that site on loopback. Keep a permanent copy with `./city package harbor-tiles --engine --out ../harbor-release`. Keep the whole release together. The game expects HTTP and paths rooted at the host.
+
+## Edit the game
+
+```sh
+npm --prefix game run dev
+```
+
+Vite builds the sample data on startup and prints a local URL. Changes under `game/src` update during development. To use your own tiles, build them first and start Vite with their path.
+
+```sh
+./city build orchard --tiles
+VITE_DEFAULT_SCENE=/generated/orchard-tiles/scene.json npm --prefix game run dev
+```
+
+Restart the dev server after rebuilding a district. It stages a snapshot of the requested package. A plain `npm --prefix game run build` writes application files to `game/dist`. The [package command](../docs/DEPLOY.md) puts both application and district into one release.
+
+## Find the code
+
+| I want to change | Start with | What to check |
+| --- | --- | --- |
+| Loading, scene composition and render loop | [main.js](src/main.js), [tiles.js](src/tiles.js), [tile worker](src/tile-worker.js) | Initial view, second view, cache and failed requests |
+| Mouse, touch, keyboard and camera flights | [camera rig](src/camera-rig.js), [camera math](src/camera-math.js), [view defaults](src/experience.js) | Ground anchor, tilt, clipping and Home |
+| Buildings and roofs | [architecture](src/architecture.js), [building fabric](src/building-fabric.js), [roof geometry](src/fabric-roofs.js) | Silhouette, courtyards, nearby ordinary buildings |
+| Terrain, rivers and fountains | [land cover](src/land-cover.js), [water](src/hydrography.js), [basins](src/fountains.js), [jets](src/fountain-water.js) | Dry and operating states, waterline and bridge clearance |
+| Day and night | [city clock](src/city-clock.js), [sun](src/sun.js), [street lights](src/street-lighting.js), [buildings](src/building-light.js) | Service date, zone, shadow direction and pavement |
+| Road movement | [simulation](src/traffic-sim.js), [worker](src/traffic-worker.js), [drivers](src/traffic-drivers.js), [signals](src/traffic-signals.js), [drawing](src/road-traffic.js) | Lane placement, queues, intersection turns and vehicle counts |
+| Bus movement and selection | [timetable](src/transit-service.js), [lane paths](src/transit-lane-path.js), [follow camera](src/transit-follow.js), [fleet geometry](src/vehicle-fleet.js) | Stops, vehicle body, trip direction and continuity |
+| Search, selection, sharing and facts | [HUD](src/hud/hud.js), [selection](src/hud/selectable.js), [facts](src/hud/facts.js), [story lines](src/hud/discovery.js), [credits](src/hud/credits.js) | Click two neighbouring buildings and inspect their different sources |
+
+## Camera and links
+
+Drag the ground or use WASD and arrow keys. Scroll or pinch to zoom. Alt+drag or the middle mouse button rotates and tilts. Q and E rotate, R and F tilt, N points north and Home returns to the opening view. Double-click to fly to a point.
+
+Use `?cam=longitude,latitude,distance_m,heading_deg,tilt_deg` to share a view. Combine it with `time=13:30`, `names=1` or `survey=1`. Use `traffic=0` for a comparison without traffic and `perf=1` to inspect rendering costs. Enable `ground=2` only when a near-ground index has been built and installed.
+
+## Traffic and public transport
+
+A district with `traffic: true` supplies the lane network. To run cars, add an area `clock` and `road_traffic_file`. The [harbor profile](../examples/harbor/area.json) connects three inputs.
+
+1. [Demand](../examples/harbor/traffic.json) contains seven Monday-first rows of 24 relative values in [0, 1]. Each entry in `mix` names a vehicle and its relative weight. The [traffic compiler](../harness/road_traffic.py) also supports cached detector records.
+2. [Fleet](../examples/harbor/fleet.json) defines vehicle body types, length, width and height in metres, paint and a palette. The traffic profile resolves `fleet` relative to itself. For the scheduled fleet, `live_transit_fleet` resolves from the area. Set `estimatedRoutes` only with a documented reason. The route's display colour is independent of the vehicle paint.
+3. [Shuttle generator](../examples/harbor/timetable.py) reproduces the checked-in fictional GTFS ZIP. The `transit` object supplies `file`, `url`, `terms` and `date`. Match the clock date to the service date. A schedule is a planned trip. Record actual positions separately if you build a live adapter.
+
+For another city, follow [fleet research](../docs/FIELDWORK.md#5-research-the-vehicles) before assigning models. If there are no dependable counts, label the traffic scenario as an estimate. Without schedule data leave scheduled service off.
+
+## Check a change
+
+```sh
+npm --prefix game test
+./city build harbor --tiles --preview
+./city package harbor-tiles --engine --out ../harbor-check
+node game/scripts/smoke.mjs ../harbor-check output/harbor --harbor --traffic
+```
+
+The smoke test needs Chrome and the locked Playwright dependency. It serves only the staged site, loads the clock and timetable, opens a tower card, moves the camera and saves screenshots at desktop and phone widths. A narrow desktop window does not measure phone GPU performance. Use [municipal tools](../docs/MUNICIPAL.md) for a repeatable camera path and tile budgets.
+
+[Third-party notices](THIRD_PARTY.md) · [Contributing](../CONTRIBUTING.md)

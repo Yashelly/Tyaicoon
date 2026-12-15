@@ -1,0 +1,98 @@
+# Field guide for a real city
+
+[Text to City](../README.md) · [Research commands](RESEARCH.md) · [Build guide](BUILD.md) · [Municipal tools](MUNICIPAL.md) · [Game engine](../game/README.md)
+
+A prompt like *“Make the riverfront in my city, with the old market and the buses I remember”* supplies three acceptance checks. Locate the market, identify the skyline facing the river and date the fleet. If the year changes the market or available vehicles, ask about it. Find coordinates, local names and providers independently.
+
+Use this sequence for a first district and again when extending it. Record the outcome for each relevant layer in the study, including gaps and reasons for exclusions. Stop at a working local version unless publication was requested.
+
+## 1. Establish the study
+
+- Write down the place, dates, map bounds, intended camera height and three things the user should recognise. Sketch the whole municipality and pick a first area that includes ordinary streets as well as a landmark.
+- Run [research start and review](RESEARCH.md). Search all 15 topics in the local language and English. Follow aliases, former street names and operator names. Check the original provider, data dictionary, licence, capture date, attribution, coordinate system and actual overlap. Keep downloads, queries, archives and checksums outside the code tree.
+- Use the user's files first, then municipal and national open data, transport operators and heritage registers. OpenStreetMap provides many useful geometries. Use local archives, libraries and dated photographs for comparisons. Unverified snippets, aggregate counts and a single photograph are leads.
+- Mark observed records, derived geometry, estimated dimensions and synthetic additions separately. Track attribution at the attribute level when combining sources. Keep references that cannot be republished out of the site.
+
+## 2. Measure the ground and roofs
+
+Search for the national mapping agency, airborne laser scanning programme, municipal GIS, flight index, acquisition dates, LAS/LAZ, DTM, DSM, point classification, vertical datum and units. Check whether tiles with different years meet at the boundary. Bare earth and roof elevations are different measurements.
+
+For classified point clouds, add a `lidar` object to the [area profile](BUILD.md). Replace every illustrative field with the actual metadata. A file header may supply the horizontal CRS. Set `crs` explicitly when it is missing. Supply heights in metres and reconcile vertical datums before combining files.
+
+```json
+{
+  "lidar": {
+    "files": ["survey-west.laz", "survey-east.laz"],
+    "crs": "EPSG:32630",
+    "datum": "Replace with the documented vertical datum",
+    "z_unit": "m",
+    "cell_m": 3,
+    "max_gap_m": 15,
+    "source": {
+      "name": "Example municipal flight",
+      "url": "https://example.org/flight",
+      "license": "Replace with the actual terms",
+      "date": "2025-05-10"
+    }
+  }
+}
+```
+
+```sh
+./city lidar ../study/area.json --out ../study/measured
+./city build ../study/measured/area.json --tiles --preview
+./city play ../study/measured/area.json
+```
+
+The [point cloud adapter](../harness/geography_lidar.py) reads local files in chunks. It uses class 2 for ground and class 6 for building returns. The narrow district grid uses up to four nearby ground samples with inverse-square weighting. A grid gap beyond `max_gap_m` stops preparation. Review `coverage.json` for file hashes, ground gaps, counts and per-building samples. With at least three supported building returns it estimates the 90th percentile above local ground within the footprint. A manual height override wins. This estimate cannot by itself determine a ridge direction, spire or eave height.
+
+If the cloud is missing or unsuitable, use a dated [terrain grid](BUILD.md#terrain), check a building register with unambiguous footprint matches and use tagged heights or floors where supported. Document any remaining flat ground, inferred floors and synthetic heights. Review steep streets, shorelines, tunnel portals, bridge approaches and seams in 3D. A flat SVG cannot validate relief.
+
+## 3. Decide what makes the place recognisable
+
+```sh
+./city survey ../study/area.json --out ../study/survey
+./city municipal discover survey "market" --builds ../study
+```
+
+For citywide work use `--map ../study/region.osm.pbf --boundary ../study/city.geojson` with the corresponding map source and date. The survey supports WGS84 polygon boundaries and complete OSM XML or PBF. It writes candidate records and separate fountain, fuel and education catalogues. Search the index by local name, historical name, address or channel. Preserve the original feature IDs. Review the catalogue before using it as build input.
+
+- **Architecture.** Search the heritage register, local architecture guides, open-house programmes, architects' project pages, worship communities, universities, malls, towers, markets, stations and stadiums. Cross-check names, entrances and footprint geometry. Record independently significant buildings even when absent from the map. Survey ranking reflects available signals. Balance the review across districts and construction eras.
+- **Treatment.** Choose ordinary fabric for repeated background buildings, a local family for a recognisable pattern or a dedicated model for a landmark. Record the reason. Keep the main roof pitch, ridge, hips, dormers, courtyard, tower silhouette, attached wings, façade rhythm and neighbour spacing readable. The [recipe catalogue](BUILD.md#choose-the-builders-for-your-place) starts from mapped footprints.
+- **Public art.** Check points against an artist's catalogue, commission record or plaque and a dated view. Distinguish an independent work, a wall plaque, a bridge attachment and a piece integrated into a building. Use `monuments: []` to inventory supported mapped points in the district, then supply reviewed entries in `monuments_file`. The [compiler](../harness/monuments.py) checks the target, view, evidence and any wall support. Keep unresolved points visible in the study.
+- **Schools and campuses.** Compare mapped sites with education registers. Keep kindergartens, schools and higher education distinct. Reconcile sites with teaching buildings, retain wings, annexes, sports courts and internal courtyards, then inspect one representative per family.
+- **Fuel and shops.** Inventory every network present. Verify typical canopy, columns, pump islands, sign, shopfront colours and roof from a representative exterior. Reuse shared profiles across confirmed locations. Check recognition at the normal camera without reading the lettering. Record unknown networks and ambiguous tenants separately.
+- **Fountains.** Reconcile points inside basins, drinking fountains, indoor and private installations, former sites and recent changes. Preserve source IDs. Check the footprint, dry basin, materials, jet layout and operating season against local records. Mark modelled jets and operating assumptions explicitly. Set `fountains_file` to the reviewed `fountains.json`. Inspect both seasons.
+
+## 4. Reconstruct streets and public space
+
+1. Walk the network from a central square to an outer district. Check arterials, local streets, service roads, paths, bridges, underpasses, stairs, crossings and platforms. Record direction, access, surface, lanes, turns and the street name the player will see. Compare with buildings hidden as well as visible.
+2. Confirm water polygons and flow, including missing members beyond the extract. Check buried channels and culverts. Inspect bridge clearance and continuity from above and beside the deck. Verify the river visually even when the data contains water records.
+3. Review land cover, street trees, parks, surfaces, sports areas and paved plazas against dated orthophotos. Distinguish individual mapped trees from procedural canopy. Keep imagery with uncertain redistribution rights out of the release.
+4. Check road signs, signal heads and supports. Inspect poles against above-ground footprints and bridge decks. Record freestanding, attached and unresolved supports separately. Inspect daytime rooflines and nighttime pavement.
+5. Find operator lists of illuminated structures, façade floodlights, crown lights and signs. Check business premises, vacancies, entrances, illuminated windows, advertising and stop shelters. Tie the fixture to its support. Keep promotional artwork separate from reusable geometry.
+
+## 5. Research the vehicles
+
+Start with the streets the user knows. Record a local bus passing a stop, ordinary cars on a residential road and a service vehicle near the centre as three separate research questions.
+
+| Question | Strong sources | Decision |
+| --- | --- | --- |
+| Which vehicles were present on the target date? | Operator rosters, procurement awards, delivery and retirement records, dated sightings | List modes, body families, route evidence and gaps. Separate heritage fleets from regular service. |
+| What does each look like? | Manufacturer dimensions, front, side, rear and elevated views, operator paint guides | Record length, width, axles, articulation, doors, roof equipment, poles, colours and destination display. Keep source images separate from authored models. |
+| Which vehicles are typical on the road? | Local registrations, traffic surveys, taxi and rental fleets, operator and service records | Separate common cars, vans, trucks and special vehicles. Presence alone gives no reliable market share. Mark an invented mix as a scenario. |
+| How do trips move? | GTFS calendar and exceptions, stop calls, shapes, block IDs, observed trips and detector counts | Verify service by date, route, direction and block. Compare planned positions and observed movement separately. |
+
+Apply the [engine's fleet and demand contracts](../game/README.md#traffic-and-public-transport). The supplied timetable playback primarily covers buses and trolleybuses. Record unsupported modes explicitly. Review wire spans, swept turns, bays, crossings, traffic lights, queues and vehicle clearance. Verify a trip across a district boundary. Follow a bus through two stops, then inspect one quiet street at night.
+
+## 6. Give places a story
+
+Use [facts and cards](MUNICIPAL.md#facts-and-cards) after geometry IDs stabilise. Work outwards from a building to its address and neighbour, street, nearby stop, district and city. Try a local library, street naming record, oral history collection, transport archive and sourced Wikidata leads. Check each historical claim against the underlying record.
+
+Write short, different observations for ordinary houses on the same street. Explain why a shop faces a particular square or how a stop connects two districts. Check that the selected stop actually precedes the destination on the same trip. Straight-line distance does not establish a walking route or sight line. A missing fact is a research gap. Never invent history to fill a card.
+
+## 7. Check and expand
+
+Rebuild from the offline cache, compare the scene hash and verify the tile reconstruction. Compare reference views against the game, including ordinary roofs and a neighbouring block. Review night and day, a narrow viewport and a second district. Check labels, map links, story citations, loading, movement and the browser console. Use the camera and tile tools in [the municipal guide](MUNICIPAL.md) to record repeatable checks.
+
+Report the achieved boundary, comparison views, checked sources, remaining estimates, build commands, performance and the next untested area. Preserve the previous release before [publishing](DEPLOY.md).

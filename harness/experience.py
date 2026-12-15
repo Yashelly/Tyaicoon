@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+
 """Experience block of a scene manifest.
 
 The block tells the game where to open and how far the camera may go: home view, camera bounds, zoom range and
@@ -27,6 +28,8 @@ import unicodedata
 from datetime import date as Date
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+from .context import ROOT, area, write_json
 
 VERSION = 1
 HOUR = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
@@ -427,3 +430,66 @@ def validate(block, scene):
     if extent_m((w, s, e, n)) > 80_000:
         warnings.append("camera bounds wider than 80 km; check the bbox")
     return warnings
+
+
+def config_overrides(name, city=None):
+    """Overrides for a bundle: the city configuration for a merged city bundle, otherwise the area configuration
+    of the same ID (a "-tiles" suffix is ignored). Missing configurations give no overrides."""
+    for candidate in ([city] if city else []) + [re.sub(r"-tiles$", "", name)]:
+        if candidate and (ROOT / "configs" / f"{candidate}.json").is_file():
+            return area(candidate).get("experience") or {}, candidate
+    return {}, None
+
+
+def command(args):
+    """./city municipal experience <area> [--check] [--config ID]: derive, validate and write the block into a version 3
+    manifest in place (a version 1 scene is only checked: its block is written by ./city municipal build)."""
+    path = Path(args.area)
+    if path.is_dir():
+        path = path / "scene.json"
+    if not path.is_file():
+        path = Path(args.builds) / args.area / "scene.json"
+    if not path.is_file():
+        raise ValueError(f"No scene found for {args.area}. Build it first.")
+    scene = json.loads(path.read_text())
+    if scene.get("version") not in (1, 3):
+        raise ValueError(
+            f"Scene version {scene.get('version')} ({scene.get('kind')}) has no 3D experience; "
+            "use its -tiles bundle."
+        )
+    overrides, used = config_overrides(path.parent.name, args.config)
+    derived = derive(scene, overrides, load_districts(path.parent))
+    if args.check:
+        block = scene.get("experience")
+        if block is None:
+            raise ValueError(f"{path} has no experience block (run ./city municipal experience {args.area})")
+        warnings = validate(block, scene)
+        stale = {
+            k for k in ("home", "bounds", "zoom", "default_hour", "places") if block.get(k) != derived.get(k)
+        }
+        if stale:
+            warnings.append("differs from a fresh derivation in: " + ", ".join(sorted(stale)))
+    elif scene.get("version") == 1:
+        # A version 1 scene's hash is recorded in its sources.json; `./city municipal build` embeds the block instead.
+        warnings = validate(derived, scene) + [
+            "version 1 scene left unchanged; ./city build embeds this block"
+        ]
+        block = derived
+    else:
+        warnings = validate(derived, scene)
+        scene["experience"] = derived
+        if scene.get("version") == 3:
+            from .scene_tiles import layer_index
+
+            scene["layers"] = layer_index(scene)
+        write_json(path, scene)
+        block = derived
+    print(
+        json.dumps(
+            dict(scene=str(path), config=used, experience=block, warnings=warnings),
+            indent=2,
+            ensure_ascii=False,
+        ),
+        flush=True,
+    )
+    return block

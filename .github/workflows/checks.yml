@@ -18,7 +18,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python3 -m venv .venv
-      - run: .venv/bin/python -m pip install -r requirements.txt
+      - run: .venv/bin/python -m pip install -r requirements-city.txt
       - run: .venv/bin/python -m unittest discover -s tests
       - name: Check the published example
         run: |
@@ -27,3 +27,40 @@ jobs:
           cmp generated/harbor/preview.svg docs/harbor.svg
           ./city build orchard --tiles
           ./city verify orchard-tiles --against orchard
+      - name: Exercise local research and scheduled transport
+        run: |
+          ./city survey orchard
+          .venv/bin/python examples/harbor/study.py "$RUNNER_TEMP/study"
+          export CITY_CACHE="$RUNNER_TEMP/study/sources"
+          ./city municipal inventory "$RUNNER_TEMP/study/city.json" --offline --output "$RUNNER_TEMP"
+          ./city municipal discover alder Beacon --builds "$RUNNER_TEMP"
+          ./city municipal facts "$RUNNER_TEMP/study/facts.json" --no-pointer
+          ./city municipal facts "$RUNNER_TEMP/study/facts.json" --no-pointer --check
+          ./city municipal cards "$RUNNER_TEMP/study/facts.json"
+          ./city municipal cards "$RUNNER_TEMP/study/facts.json" --check
+
+  engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: python3 -m venv .venv
+      - run: .venv/bin/python -m pip install -r requirements.txt
+      - run: npm --prefix game ci
+      - run: npm --prefix game test
+      - name: Check both offline districts and compile the browser engine
+        run: |
+          ./city build orchard --tiles
+          ./city build harbor --tiles --preview
+          ./city package harbor-tiles --engine --out "$RUNNER_TEMP/game"
+          ./city verify "$RUNNER_TEMP/game/generated/harbor-tiles" --against harbor
+      - name: Check camera, traffic, shuttle and story in Chrome
+        run: node game/scripts/smoke.mjs "$RUNNER_TEMP/game" "$RUNNER_TEMP/screenshots" --harbor --traffic

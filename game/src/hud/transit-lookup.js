@@ -1,0 +1,92 @@
+// What the timetable says about one stop, for the details of a stop and of a bus (game/README.md, section 4, "Details").
+// Pure functions over the transit service data (`stops` {id: [name, lon, lat]}, `patterns` [{shape, stops}], `trips`
+// [[id, route, mode, destination, patternIndex, times]], `shapes`), so they run in node tests. The indexes are built on first use
+// and kept: a pattern list of a few hundred entries, not the thousands of trips.
+
+export const metresBetween = (lon0, lat0, lon1, lat1) => Math.hypot((lon1 - lon0) * 111320 * Math.cos((lat0 + lat1) / 2 * Math.PI / 180), (lat1 - lat0) * 110574);
+export const clockText = seconds => { const s = Math.floor(((seconds % 86400) + 86400) % 86400 / 60); return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
+const byRoute = (a, b) => String(a).localeCompare(String(b), 'en', {numeric: true});
+
+export function createTransitLookup(data) {
+  let patternsByStop = null, tripsByPattern = null;
+  function build() {
+    if (patternsByStop) return;
+    patternsByStop = new Map();
+    data.patterns.forEach((pattern, key) => pattern.stops.forEach((id, index) => {
+      if (!patternsByStop.has(id)) patternsByStop.set(id, []);
+      patternsByStop.get(id).push([key, index]);
+    }));
+    tripsByPattern = new Map();
+    for (const trip of data.trips) {
+      if (!tripsByPattern.has(trip[4])) tripsByPattern.set(trip[4], []);
+      tripsByPattern.get(trip[4]).push(trip);
+    }
+  }
+  // The stops of the timetable that are this stop: the same name within `reach` metres (the two sides of a street have two ids), or,
+  // where the timetable names it differently from the map, the stops standing within `near` metres of it.
+  function idsAt(name, lon, lat, reach = 120, near = 45) {
+    const named = [], close = [];
+    for (const [id, [stopName, x, y]] of Object.entries(data.stops)) {
+      const d = metresBetween(lon, lat, x, y);
+      if (stopName === name && d <= reach) named.push(id);
+      else if (d <= near) close.push(id);
+    }
+    return named.length ? named : close;
+  }
+  // {routes: [{route, mode, shapes: [shape keys], destinations}], next: [{route, time, destination, seconds}]} at `seconds` of the day.
+  function atStop(name, lon, lat, seconds, limit = 4, platformId = null) {
+    build();
+    // The card's route counts refer to one platform. Keep departures and route highlights on that same platform.
+    const ids = platformId != null && Object.hasOwn(data.stops, platformId) ? [String(platformId)] : idsAt(name, lon, lat);
+    const routes = new Map(), departures = [];
+    for (const id of ids) {
+      for (const [key, index] of patternsByStop.get(id) ?? []) {
+        const pattern = data.patterns[key];
+        for (const trip of tripsByPattern.get(key) ?? []) {
+          const line = trip[2] + '/' + trip[1];
+          const entry = routes.get(line) ?? routes.set(line, {route: trip[1], mode: trip[2], shapes: new Set(), destinations: new Set()}).get(line);
+          entry.shapes.add(pattern.shape);
+          entry.destinations.add(trip[3]);
+          if (index < pattern.stops.length - 1) {
+            const at = trip[5][index * 2 + 1];
+            if (at >= seconds) departures.push({
+              route: trip[1], mode: trip[2], seconds: at, destination: trip[3],
+              platform: id, index, shape: pattern.shape, tripId: trip[0],
+            });
+          }
+        }
+      }
+    }
+    departures.sort((a, b) => a.seconds - b.seconds);
+    const seen = new Set();
+    const next = [];
+    for (const d of departures) {
+      if (next.length >= limit) break;
+      const key = [d.mode, d.route, d.seconds, d.destination].join('/');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      next.push({...d, time: clockText(d.seconds)});
+    }
+    return {
+      ids,
+      routes: [...routes.values()].sort((a, b) => byRoute(a.route, b.route)).map(r => ({...r, shapes: [...r.shapes], destinations: [...r.destinations]})),
+      next,
+    };
+  }
+  return {idsAt, atStop, stop: id => data.stops[id] ?? null, shape: key => data.shapes?.[key] ?? null};
+}
+
+// The mapped platform that is a timetable stop: the nearest of `features` (platform features with point coordinates) with the same
+// name within `reach` metres, or null.
+export function matchPlatform(stop, features, reach = 150, near = 45) {
+  if (!stop) return null;
+  const [name, lon, lat] = stop;
+  let best = null, bestDistance = Infinity;
+  for (const feature of features) {
+    if (feature.geometry?.type !== 'Point') continue;
+    const [x, y] = feature.geometry.coordinates, d = metresBetween(lon, lat, x, y);
+    const limit = feature.properties?.name === name ? reach : near;
+    if (d <= limit && d < bestDistance) { best = feature; bestDistance = d; }
+  }
+  return best;
+}

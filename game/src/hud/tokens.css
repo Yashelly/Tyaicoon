@@ -1,0 +1,73 @@
+/* Design tokens of the interface: type and figures drawn straight on the city, one accent from the city's lamps.
+
+   Direction A "Bare" (chosen 2026-12-09, docs/evidence/ux-explore/REPORT.md): no panels, no boxes, no borders. Text and
+   thin line icons sit on the map and stay legible through a tight shadow that hugs their own strokes, with no
+   patch, pool or vignette behind them. Colour is the city's: the sodium amber of the street lamps. The sky
+   strip and the sun are painted from the sun model (hud/day-model.js), not from these tokens.
+
+   The visual-language session's final tokens replace this file; hud.css reads only these variables. */
+
+/* Barlow Semi Condensed (SIL OFL 1.1, fonts/OFL-Barlow.txt), self-hosted: the face of road and rail signage, made
+   to be read at a glance over a busy background, narrow enough for long street names. */
+@font-face {
+  font-family: 'Barlow Semi Condensed';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 500;
+  src: url(./fonts/barlow-semi-condensed-latin-ext-500-normal.woff2) format('woff2');
+  unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF;
+}
+@font-face {
+  font-family: 'Barlow Semi Condensed';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 500;
+  src: url(./fonts/barlow-semi-condensed-latin-500-normal.woff2) format('woff2');
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+@font-face {
+  font-family: 'Barlow Semi Condensed';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 600;
+  src: url(./fonts/barlow-semi-condensed-latin-ext-600-normal.woff2) format('woff2');
+  unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF;
+}
+@font-face {
+  font-family: 'Barlow Semi Condensed';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 600;
+  src: url(./fonts/barlow-semi-condensed-latin-600-normal.woff2) format('woff2');
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+
+:root {
+  --ui-ink: #f6f3ec;
+  --ui-ink-soft: #d9dcda;
+  --ui-ink-faint: #aeb6b6;
+  --ui-accent: #e9c88a;                       /* sodium street lamps */
+  --ui-accent-glow: rgba(233, 200, 138, .9);
+  --ui-accent-halo: rgba(233, 200, 138, .26);
+
+  /* What keeps type and icons readable over the brightest roofs and the palest ground, with no patch under them: each
+     glyph and each icon stroke carries its own tight shadow. A hairline dark edge (a 4.2 px stroke painted behind the
+     fill, half of it hidden) and two close glows hug the letterforms; a wider, fainter one lifts them off busy ground.
+     The icons get the same from a stack of drop-shadows, the first two of them hairline. */
+  --ui-text-edge: 4.2px rgba(0, 0, 0, .9);
+  --ui-text-shadow: 0 0 1px #000, 0 0 2px #000, 0 0 2.6px #000, 0 0 3.6px #000, 0 0 4.8px #000, 0 0 6.5px rgba(0, 0, 0, .94), 0 0 10px rgba(0, 0, 0, .76), 0 0 15px rgba(0, 0, 0, .5);
+  /* How far the glyph shadow and edge paint beyond a glyph (the widest blur, 15 px, plus half the 4.2 px edge). A box that clips (a
+     scrolling list, a faded column) keeps this much room inside its edge with a matching negative margin, so no shadow is cut. */
+  --ui-shadow-room: 18px;
+  --ui-icon-shadow: drop-shadow(0 0 .6px #000) drop-shadow(0 0 1.1px #000) drop-shadow(0 0 2.4px rgba(0, 0, 0, .95)) drop-shadow(0 0 6px rgba(0, 0, 0, .75)) drop-shadow(0 0 12px rgba(0, 0, 0, .45));
+  --ui-stroke: 1.9;                           /* line icons */
+  --ui-line: rgba(246, 243, 236, .9);
+
+  --ui-motion: 190ms;
+  --ui-motion-quick: 160ms;
+  --ui-ease: cubic-bezier(.22, .8, .26, 1);
+
+  --ui-font: 'Barlow Semi Condensed', 'Barlow', 'Arial Narrow', 'Helvetica Neue', Arial, sans-serif;
+  --ui-text: 17px;
+  --ui-text-small: 14px;
+}
