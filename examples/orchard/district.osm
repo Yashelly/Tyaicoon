@@ -1,0 +1,336 @@
+<?xml version='1.0' encoding='utf-8'?>
+<osm version="0.6" generator="Tyaicoon synthetic example">
+  <node id="1" lon="-2.00109811" lat="39.000009" />
+  <node id="2" lon="-2.00003468" lat="39.000009" />
+  <node id="3" lon="-1.99890189" lat="39.000009" />
+  <node id="4" lon="-2.00003468" lat="39.00069287" />
+  <node id="5" lon="-2.00003468" lat="38.99930713" />
+  <node id="6" lon="-2.00104032" lat="39.00062088" />
+  <node id="7" lon="-2.00015027" lat="39.00062088" />
+  <node id="8" lon="-2.00015027" lat="39.00011698" />
+  <node id="9" lon="-2.00104032" lat="39.00011698" />
+  <node id="10" lon="-2.00095941" lat="39.0005579">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="10" />
+    <tag k="diameter_crown" v="7" />
+    <tag k="genus" v="Tilia" />
+  </node>
+  <node id="11" lon="-2.00095941" lat="39.00044992">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="9" />
+    <tag k="diameter_crown" v="6" />
+    <tag k="genus" v="Tilia" />
+  </node>
+  <node id="12" lon="-2.00095941" lat="39.00034194">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="10" />
+    <tag k="diameter_crown" v="8" />
+    <tag k="genus" v="Platanus" />
+  </node>
+  <node id="13" lon="-2.00095941" lat="39.00023396">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="9" />
+    <tag k="diameter_crown" v="6" />
+    <tag k="genus" v="Platanus" />
+  </node>
+  <node id="14" lon="-2.00083226" lat="39.0005579">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="6" />
+    <tag k="diameter_crown" v="7" />
+    <tag k="genus" v="Tilia" />
+  </node>
+  <node id="15" lon="-2.00083226" lat="39.00044992">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="13" />
+    <tag k="diameter_crown" v="6" />
+    <tag k="genus" v="Tilia" />
+  </node>
+  <node id="16" lon="-2.00083226" lat="39.00034194">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="12" />
+    <tag k="diameter_crown" v="6" />
+    <tag k="genus" v="Betula" />
+  </node>
+  <node id="17" lon="-2.00083226" lat="39.00023396">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="11" />
+    <tag k="diameter_crown" v="5" />
+    <tag k="genus" v="Tilia" />
+  </node>
+  <node id="18" lon="-2.00070511" lat="39.0005579">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="10" />
+    <tag k="diameter_crown" v="8" />
+    <tag k="genus" v="Tilia" />
+  </node>
+  <node id="19" lon="-2.00070511" lat="39.00044992">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="9" />
+    <tag k="diameter_crown" v="6" />
+    <tag k="genus" v="Tilia" />
+  </node>
+  <node id="20" lon="-2.00070511" lat="39.00034194">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="7" />
+    <tag k="diameter_crown" v="6" />
+    <tag k="genus" v="Platanus" />
+  </node>
+  <node id="21" lon="-2.00070511" lat="39.00023396">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="13" />
+    <tag k="diameter_crown" v="5" />
+    <tag k="genus" v="Tilia" />
+  </node>
+  <node id="22" lon="-2.00057796" lat="39.0005579">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="9" />
+    <tag k="diameter_crown" v="7" />
+    <tag k="genus" v="Tilia" />
+  </node>
+  <node id="23" lon="-2.00057796" lat="39.00044992">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="7" />
+    <tag k="diameter_crown" v="8" />
+    <tag k="genus" v="Tilia" />
+  </node>
+  <node id="24" lon="-2.00057796" lat="39.00034194">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="7" />
+    <tag k="diameter_crown" v="7" />
+    <tag k="genus" v="Betula" />
+  </node>
+  <node id="25" lon="-2.00057796" lat="39.00023396">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="7" />
+    <tag k="diameter_crown" v="7" />
+    <tag k="genus" v="Platanus" />
+  </node>
+  <node id="26" lon="-2.00045081" lat="39.0005579">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="6" />
+    <tag k="diameter_crown" v="8" />
+    <tag k="genus" v="Platanus" />
+  </node>
+  <node id="27" lon="-2.00045081" lat="39.00044992">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="9" />
+    <tag k="diameter_crown" v="6" />
+    <tag k="genus" v="Platanus" />
+  </node>
+  <node id="28" lon="-2.00045081" lat="39.00034194">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="13" />
+    <tag k="diameter_crown" v="8" />
+    <tag k="genus" v="Platanus" />
+  </node>
+  <node id="29" lon="-2.00045081" lat="39.00023396">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="8" />
+    <tag k="diameter_crown" v="8" />
+    <tag k="genus" v="Tilia" />
+  </node>
+  <node id="30" lon="-2.00032365" lat="39.0005579">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="6" />
+    <tag k="diameter_crown" v="5" />
+    <tag k="genus" v="Betula" />
+  </node>
+  <node id="31" lon="-2.00032365" lat="39.00044992">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="6" />
+    <tag k="diameter_crown" v="7" />
+    <tag k="genus" v="Betula" />
+  </node>
+  <node id="32" lon="-2.00032365" lat="39.00034194">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="7" />
+    <tag k="diameter_crown" v="7" />
+    <tag k="genus" v="Platanus" />
+  </node>
+  <node id="33" lon="-2.00032365" lat="39.00023396">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="13" />
+    <tag k="diameter_crown" v="5" />
+    <tag k="genus" v="Platanus" />
+  </node>
+  <node id="34" lon="-2.0001965" lat="39.0005579">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="13" />
+    <tag k="diameter_crown" v="5" />
+    <tag k="genus" v="Tilia" />
+  </node>
+  <node id="35" lon="-2.0001965" lat="39.00044992">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="10" />
+    <tag k="diameter_crown" v="5" />
+    <tag k="genus" v="Tilia" />
+  </node>
+  <node id="36" lon="-2.0001965" lat="39.00034194">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="13" />
+    <tag k="diameter_crown" v="7" />
+    <tag k="genus" v="Betula" />
+  </node>
+  <node id="37" lon="-2.0001965" lat="39.00023396">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="6" />
+    <tag k="diameter_crown" v="5" />
+    <tag k="genus" v="Betula" />
+  </node>
+  <node id="38" lon="-2.00095941" lat="38.99985603" />
+  <node id="39" lon="-2.00077446" lat="38.99985603" />
+  <node id="40" lon="-2.00077446" lat="38.99961307" />
+  <node id="41" lon="-2.00095941" lat="38.99961307" />
+  <node id="42" lon="-2.00089005" lat="38.99949609">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="8" />
+    <tag k="diameter_crown" v="5" />
+    <tag k="genus" v="Platanus" />
+  </node>
+  <node id="43" lon="-2.00065887" lat="38.99985603" />
+  <node id="44" lon="-2.00047392" lat="38.99985603" />
+  <node id="45" lon="-2.00047392" lat="38.99961307" />
+  <node id="46" lon="-2.00065887" lat="38.99961307" />
+  <node id="47" lon="-2.00058951" lat="38.99949609">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="6" />
+    <tag k="diameter_crown" v="6" />
+    <tag k="genus" v="Tilia" />
+  </node>
+  <node id="48" lon="-2.00035833" lat="38.99985603" />
+  <node id="49" lon="-2.00017339" lat="38.99985603" />
+  <node id="50" lon="-2.00017339" lat="38.99961307" />
+  <node id="51" lon="-2.00035833" lat="38.99961307" />
+  <node id="52" lon="-2.00028898" lat="38.99949609">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="13" />
+    <tag k="diameter_crown" v="5" />
+    <tag k="genus" v="Betula" />
+  </node>
+  <node id="53" lon="-1.99987285" lat="38.99985603" />
+  <node id="54" lon="-1.9996879" lat="38.99985603" />
+  <node id="55" lon="-1.9996879" lat="38.99961307" />
+  <node id="56" lon="-1.99987285" lat="38.99961307" />
+  <node id="57" lon="-1.9998035" lat="38.99949609">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="13" />
+    <tag k="diameter_crown" v="5" />
+    <tag k="genus" v="Tilia" />
+  </node>
+  <node id="58" lon="-1.99953764" lat="38.99985603" />
+  <node id="59" lon="-1.99935269" lat="38.99985603" />
+  <node id="60" lon="-1.99935269" lat="38.99961307" />
+  <node id="61" lon="-1.99953764" lat="38.99961307" />
+  <node id="62" lon="-1.99946828" lat="38.99949609">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="9" />
+    <tag k="diameter_crown" v="7" />
+    <tag k="genus" v="Tilia" />
+  </node>
+  <node id="63" lon="-1.9992371" lat="38.99985603" />
+  <node id="64" lon="-1.99905215" lat="38.99985603" />
+  <node id="65" lon="-1.99905215" lat="38.99961307" />
+  <node id="66" lon="-1.9992371" lat="38.99961307" />
+  <node id="67" lon="-1.99916774" lat="38.99949609">
+    <tag k="natural" v="tree" />
+    <tag k="height" v="7" />
+    <tag k="diameter_crown" v="6" />
+    <tag k="genus" v="Tilia" />
+  </node>
+  <node id="68" lon="-1.99982661" lat="39.00049491" />
+  <node id="69" lon="-1.99931801" lat="39.00049491" />
+  <node id="70" lon="-1.99931801" lat="39.00021596" />
+  <node id="71" lon="-1.99982661" lat="39.00021596" />
+  <way id="100">
+    <nd ref="1" />
+    <nd ref="2" />
+    <nd ref="3" />
+    <tag k="highway" v="tertiary" />
+    <tag k="name" v="Plum Lane" />
+  </way>
+  <way id="101">
+    <nd ref="4" />
+    <nd ref="2" />
+    <nd ref="5" />
+    <tag k="highway" v="residential" />
+    <tag k="name" v="Pine Road" />
+  </way>
+  <way id="102">
+    <nd ref="6" />
+    <nd ref="7" />
+    <nd ref="8" />
+    <nd ref="9" />
+    <nd ref="6" />
+    <tag k="landuse" v="meadow" />
+  </way>
+  <way id="103">
+    <nd ref="38" />
+    <nd ref="39" />
+    <nd ref="40" />
+    <nd ref="41" />
+    <nd ref="38" />
+    <tag k="building" v="house" />
+    <tag k="height" v="8" />
+    <tag k="roof:shape" v="hipped" />
+  </way>
+  <way id="104">
+    <nd ref="43" />
+    <nd ref="44" />
+    <nd ref="45" />
+    <nd ref="46" />
+    <nd ref="43" />
+    <tag k="building" v="house" />
+    <tag k="height" v="8" />
+    <tag k="roof:shape" v="hipped" />
+  </way>
+  <way id="105">
+    <nd ref="48" />
+    <nd ref="49" />
+    <nd ref="50" />
+    <nd ref="51" />
+    <nd ref="48" />
+    <tag k="building" v="house" />
+    <tag k="height" v="8" />
+    <tag k="roof:shape" v="hipped" />
+  </way>
+  <way id="106">
+    <nd ref="53" />
+    <nd ref="54" />
+    <nd ref="55" />
+    <nd ref="56" />
+    <nd ref="53" />
+    <tag k="building" v="house" />
+    <tag k="height" v="8" />
+    <tag k="roof:shape" v="hipped" />
+  </way>
+  <way id="107">
+    <nd ref="58" />
+    <nd ref="59" />
+    <nd ref="60" />
+    <nd ref="61" />
+    <nd ref="58" />
+    <tag k="building" v="house" />
+    <tag k="height" v="8" />
+    <tag k="roof:shape" v="hipped" />
+  </way>
+  <way id="108">
+    <nd ref="63" />
+    <nd ref="64" />
+    <nd ref="65" />
+    <nd ref="66" />
+    <nd ref="63" />
+    <tag k="building" v="house" />
+    <tag k="height" v="8" />
+    <tag k="roof:shape" v="hipped" />
+  </way>
+  <way id="109">
+    <nd ref="68" />
+    <nd ref="69" />
+    <nd ref="70" />
+    <nd ref="71" />
+    <nd ref="68" />
+    <tag k="building" v="school" />
+    <tag k="building:levels" v="3" />
+    <tag k="name" v="Orchard School" />
+  </way>
+</osm>

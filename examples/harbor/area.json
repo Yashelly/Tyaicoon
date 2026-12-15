@@ -1,0 +1,25 @@
+{
+  "id": "harbor",
+  "title": "Alder Harbor",
+  "bbox": [
+    -0.00185052,
+    -0.00113379,
+    0.00185052,
+    0.00113379
+  ],
+  "osm_file": "district.osm",
+  "source": {
+    "name": "Tyaicoon sample district",
+    "url": "urn:tyaicoon:example:harbor",
+    "license": "GPL-3.0-or-later",
+    "date": "2026-12-16",
+    "status": "Synthetic"
+  },
+  "traffic": true,
+  "clock": {
+    "date": "2026-06-21",
+    "timeZone": "UTC"
+  },
+  "tile_size_m": 125,
+  "architecture_file": "architecture.json"
+}

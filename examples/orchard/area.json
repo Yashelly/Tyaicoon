@@ -1,0 +1,24 @@
+{
+  "id": "orchard",
+  "title": "Orchard Grove",
+  "bbox": [
+    -2.00109811,
+    38.99930713,
+    -1.99890189,
+    39.00069287
+  ],
+  "osm_file": "district.osm",
+  "source": {
+    "name": "Tyaicoon sample district",
+    "url": "urn:tyaicoon:example:orchard",
+    "license": "GPL-3.0-or-later",
+    "date": "2026-12-16",
+    "status": "Synthetic"
+  },
+  "traffic": true,
+  "clock": {
+    "date": "2026-06-21",
+    "timeZone": "UTC"
+  },
+  "tile_size_m": 125
+}

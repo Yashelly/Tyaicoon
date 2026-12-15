@@ -1,0 +1,25 @@
+# Contributing to Tyaicoon
+
+Start with the [quick start](README.md#build-your-first-district). For a bug report, include your operating system, Python version, command, expected result and the smallest synthetic input that reproduces the problem. Remove tokens, local paths and private data from logs.
+
+## Change the harness
+
+1. Choose a stage in [area_pipeline.py](harness/area_pipeline.py). Keep geographic choices and measurements in an area profile or a source adapter.
+2. Declare the slots the stage reads and writes. Keep cached state JSON-compatible. A stage may run with a cold cache or reuse a previous result.
+3. Add a test with a small synthetic example. For a schema change, check the feature split in [scene_tiles.py](harness/scene_tiles.py) and update the [format guide](docs/SCENES.md).
+4. Submit a pull request describing the visible output or changed data and how you checked it.
+
+## Check the result
+
+```sh
+.venv/bin/python -m unittest discover -s tests
+./city build harbor --tiles --preview
+./city build harbor --tiles --preview
+./city verify harbor-tiles --against harbor
+./city build orchard --tiles --no-stage-cache
+./city verify orchard-tiles --against orchard
+```
+
+Inspect the preview and compare scene hashes across the repeated harbor builds. When you intentionally change the example or drawing, update `docs/harbor.svg` with the newly generated preview. Explain any change in appearance. For roofs, compare the ordinary blocks, waterfront warehouses and the tower at the same scale.
+
+Keep real downloads and caches outside Git. Only contribute code and examples you have the right to distribute under the [project license](LICENSE).

@@ -1,0 +1,42 @@
+[
+  {
+    "target": "building-osm-way-1",
+    "recipe": "tiered_tower",
+    "name": "Beacon",
+    "params": {
+      "towers": [
+        {
+          "tiers": [
+            {
+              "plan": "square",
+              "width_m": 14,
+              "height_m": 23,
+              "color": "#eed8a6"
+            },
+            {
+              "plan": "octagon",
+              "width_m": 12,
+              "height_m": 9,
+              "color": "#faeacd"
+            }
+          ],
+          "cap": {
+            "kind": "spire",
+            "height_m": 13,
+            "color": "#306360"
+          }
+        }
+      ]
+    },
+    "evidence": "Illustrative tower on the square",
+    "sources": [
+      {
+        "name": "Tyaicoon sample district",
+        "url": "urn:tyaicoon:example:harbor",
+        "license": "GPL-3.0-or-later",
+        "date": "2026-12-16",
+        "status": "Synthetic"
+      }
+    ]
+  }
+]

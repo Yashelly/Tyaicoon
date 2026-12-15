@@ -1,0 +1,108 @@
+# Build a district
+
+[Home](../README.md) · [Scene format](SCENES.md)
+
+## 1. Put the area beside its source
+
+Create a directory outside the checkout for your input. Save a small, uncompressed OpenStreetMap XML extract there as `district.osm`. Include the referenced nodes, ways and multipolygon members, even when they fall beyond the boundary. The district builder reads this XML locally. It does not import a PBF or fetch a missing street.
+
+Save an `area.json` in that directory. The numbers below are an example window. Replace them with your extract's bounds and record its actual snapshot date.
+
+```json
+{
+  "id": "my-district",
+  "title": "My district",
+  "bbox": [-2.001, 38.999, -1.999, 39.001],
+  "osm_file": "district.osm",
+  "source": {
+    "name": "OpenStreetMap contributors",
+    "url": "https://www.openstreetmap.org/copyright",
+    "license": "ODbL 1.0",
+    "date": "2026-01-01",
+    "status": "Observed"
+  },
+  "traffic": true,
+  "tile_size_m": 125
+}
+```
+
+- Give each area a unique lowercase ID with letters, digits and hyphens. Builds with the same ID share an output directory.
+- Coordinates are WGS84 decimal degrees in **west, south, east, north** order. Keep the window small and on one side of the antimeridian. Distances use a local approximation centred on the area.
+- Paths in the profile resolve from the profile's directory. The `city` launcher resolves command-line paths from the repository root. Absolute paths work everywhere.
+- `Observed` describes the origin of the map. A tagged height can still be estimated. For invented maps, use `Synthetic` and your own source details as in [Orchard Grove](../examples/orchard/area.json).
+
+## 2. Compile and check
+
+Run these commands from the repository root, substituting your actual path.
+
+```sh
+./city build /path/to/area.json --tiles --preview
+./city verify my-district
+./city verify my-district-tiles --against my-district
+```
+
+The first build writes both outputs under `generated/`. To use another directory, pass `--output /path/to/builds`. For subsequent commands, give the path to the specific scene directory. Use a dedicated output folder for each bundle. Re-exporting replaces its manifest and prunes superseded tile files.
+
+### What changes when you edit a file?
+
+The stages track configuration values, code, files and upstream results. Changing the tree positions invalidates the XML-dependent work. Changing a tower cap only affects stages that use the architecture catalogue. Compare the `hits`, `runs` and `stages` entries of `stages.json` after two builds. Timing data and the local cache path can vary. Compare the scene hash in `sources.json` for content identity.
+
+Use `--no-stage-cache` to run all stages, or set `CITY_CACHE` to an external directory you own. The defaults are `~/Library/Application Support/Tyaicoon/sources` on macOS and `$XDG_DATA_HOME/tyaicoon/sources` on Linux, falling back to `~/.local/share/tyaicoon/sources`. Intermediate data lives under `.stages/`. Keep the cache local and separate from any files you publish.
+
+## 3. Add detail when you have evidence
+
+### Terrain
+
+Ground defaults to a flat synthetic surface at zero metres. Set `elevation_m` for another constant height, or supply `terrain_file` with a grid that matches the exact area bounds. The file takes this form.
+
+```json
+{
+  "bbox": [-2.001, 38.999, -1.999, 39.001],
+  "columns": 3,
+  "rows": 2,
+  "elevations": [8, 8, 9, 7, 7, 8],
+  "source": "Illustrative slope",
+  "datum": "Local metres"
+}
+```
+
+Rows run north to south and samples within a row run west to east. All values must be finite. Record credits and terms for a real grid in the area's `sources` array. The SVG draws a flat diagram even when the JSON contains relief.
+
+### Buildings
+
+The harness retains a whole building polygon when it intersects the window. It uses a supported `height` tag first, then `building:levels` times 3.2 m, then a size-based fallback. To supply a documented local height, put a `building_overrides` object in your area and key it by an ID from the scene. Each height needs `height_m`, `height_status`, `height_method` and a reference `url`. Include the source terms in `sources`.
+
+For a procedural landmark, start with the [harbor tower](../examples/harbor/architecture.json). The target identifies a mapped feature. The recipe receives its footprint in metres, with the origin at its centroid. Dimensions, colours and anchors stay in the catalogue. The available recipes include tiered towers, domes, heritage blocks, measured volumes, construction sites, street hotels, retail stores and ribbon blocks.
+
+### Time and transport
+
+The optional `clock` object takes an ISO `date` and an IANA `timeZone`. The centre of the district provides the default solar coordinates. The `traffic` option builds a directed lane network and turn movements from mapped roads. It does not predict actual congestion.
+
+For scheduled service, add this object to the area. Use a GTFS ZIP with the text files at its root. Set a service day included in the feed and provide its source and terms.
+
+```json
+{
+  "transit": {
+    "file": "timetable.zip",
+    "date": "2026-06-22",
+    "url": "https://example.org/transit",
+    "terms": "Replace with the publisher's terms"
+  }
+}
+```
+
+Use feeds with routes, trips, stops, explicit arrival and departure times, and calendar or calendar exceptions. Shapes are optional. Without a usable shape, the exported call stays unmatched. The schedule covers the supplied feed for the service date. Use a local subset when the feed is large.
+
+## Optional Python helpers
+
+The commands above use only the packages in `requirements.txt`. The lower-level `municipal_water` and `margin_streets` helpers read prepared PBF extracts and additionally need `osmium`. Install it with `.venv/bin/python -m pip install osmium` if you call these helpers directly.
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| Stage registry needs a newer Python | Create the virtual environment with Python 3.12 or newer. |
+| Missing node or relation | Export the area again with complete references. |
+| Empty map | Check coordinate order, the extract extent and the presence of building or highway tags. |
+| Unknown recipe or missing target | Build once without the catalogue and check the IDs in the scene. |
+| Checksum mismatch | Rebuild from the original inputs into a clean output directory. |
