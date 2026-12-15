@@ -168,8 +168,7 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "municipal":
         from . import municipal
 
-        sys.argv.pop(1)
-        return municipal.main()
+        return municipal.main(sys.argv[2:])
     commands.add_parser("municipal", help="Advanced city pipelines. Use ./city municipal --help.")
     survey = commands.add_parser(
         "survey", help="Inventory a district or municipal extract and rank candidates."

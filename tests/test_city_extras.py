@@ -18,6 +18,11 @@ from harness.landmark_generic import massing_proxy
 
 
 class CityExtras(CityCommands):
+    def test_municipal_usage_matches_the_launcher(self):
+        help_text = self.cli("municipal", "camera-path", "--help")
+        self.assertIn("./city municipal camera-path", help_text)
+        self.assertNotIn("municipal municipal", help_text)
+
     def source_grid(self):
         chunk = Chunk(-1, 0, 1000)
         for x, use in [(-800, 1), (-100, 2), (-600, 0)]:

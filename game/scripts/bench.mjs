@@ -1,5 +1,5 @@
 // Run the viewer's scripted benchmark (?bench=1&perf=loop) in Chromium and print the result as JSON.
-// Usually called by `./city bench <area>`, which starts the preview server and adds machine and commit data.
+// Usually called by `./city municipal bench <area>`, which starts the preview server and adds machine and commit data.
 // Usage: node game/scripts/bench.mjs --url <preview url> [--out file.json] [--width 1024 --height 800 --dpr 2]
 //        [--gpu metal|default|swiftshader] [--browser chrome|headless-shell|<path>] [--headed] [--uncapped]
 //        [--query trees=two] [--throttle <Mbit/s> [--latency 40] [--start overview|default] [--runs 3] [--linger 0]

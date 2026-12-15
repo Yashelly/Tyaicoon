@@ -1,6 +1,6 @@
 // L0 base layer (game/README.md, game/README.md): the whole camera area as one terrain mesh
 // with a painted ground texture (water, green areas, land use, roads by class), drawn under and beyond the
-// detailed tiles at every zoom, plus district names. Built by `./city base` (harness/base_layer.py) and referenced
+// detailed tiles at every zoom, plus district names. Built by `./city municipal base` (harness/base_layer.py) and referenced
 // from the manifest as `base`; a scene without one simply has no base layer.
 //
 // - Loaded once at start, decoded and painted in a worker (base-worker.js), so the first recognizable frame

@@ -330,8 +330,8 @@ def preview(args):
         server.serve_forever()
 
 
-def main():
-    parser = argparse.ArgumentParser(prog="./city municipal municipal", description=__doc__)
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="./city municipal", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     builder = commands.add_parser("build", help="Acquire data and generate a versioned scene.")
     builder.add_argument("config", help="Area configuration path or a bundled area ID.")
@@ -730,7 +730,7 @@ def main():
     from .transit_lanes import add_parser as add_transit_lanes
 
     add_transit_lanes(commands)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         if args.command in {"bench", "shots", "shots-compare", "camera-path"}:
             from .bench import dispatch

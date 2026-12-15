@@ -1,5 +1,5 @@
 // Fly the game camera along a path and capture one PNG and the camera state per stop (game/README.md).
-// Usually called by `./city camera-path <area> --out <dir>`, which starts the preview server.
+// Usually called by `./city municipal camera-path <area> --out <dir>`, which starts the preview server.
 // Usage: node game/scripts/camera-path.mjs --url <preview url> --out <dir> [--path stops.json] [--dpr 1]
 //        [--width 1440 --height 900] [--gpu metal|default|swiftshader] [--browser chrome|headless-shell|<path>]
 //

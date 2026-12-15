@@ -1,5 +1,5 @@
 // Places: what the search field lists and finds. The data is the scene's: the experience block's `places`
-// (the curated short list: landmarks and districts, written by ./city experience), every landmark of the scene
+// (the curated short list: landmarks and districts, written by ./city municipal experience), every landmark of the scene
 // and the named views of monuments, schools, fountains, waterways and streets. Nothing here names a place, and
 // the search runs on this local index only (game/README.md, section 4).
 

@@ -1,6 +1,6 @@
 // Capture one PNG per camera preset (?shots=1) at a fixed canvas size, for each requested DPR.
 // Writes <out>/<area>/<dpr>x/<preset>.png and <out>/<area>/<dpr>x/presets.json (labels, kinds, sha256).
-// Usually called by `./city shots <area> --out <dir>`, which starts the preview server.
+// Usually called by `./city municipal shots <area> --out <dir>`, which starts the preview server.
 // Usage: node game/scripts/shots.mjs --url <preview url> --area <id> --out <dir> [--dprs 1,2]
 //        [--width 1024 --height 800] [--gpu metal|default|swiftshader] [--browser chrome|headless-shell|<path>]
 //        [--keep-ui] [--only id1,id2] [--query time=22:00] [--initial]
