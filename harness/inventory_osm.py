@@ -66,7 +66,7 @@ def names(tags):
     return sorted(
         {
             part.strip()
-            for key in ("name", "name:local", "name:en", "alt_name", "official_name", "bridge:name")
+            for key in ("name", "name:local", "name:lt", "name:en", "alt_name", "official_name", "bridge:name")
             for part in tags.get(key, "").split(";")
             if part.strip()
         }

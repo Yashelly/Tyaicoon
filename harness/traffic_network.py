@@ -236,9 +236,9 @@ def _classify_control(properties):
     if properties["kind"] == "signal":
         return "signalHead"
     code = properties.get("code", "").lower()
-    if code in {"stop"}:
+    if code in {"stop", "lt:204"}:
         return "stop"
-    if code in {"give_way"}:
+    if code in {"give_way", "lt:203"}:
         return "yield"
     return None
 
@@ -692,7 +692,7 @@ def area_network(context, features):
     for f in features:
         props = f["properties"]
         if (
-            props.get("code", "").lower() in {"no_entry"}
+            props.get("code", "").lower() in {"no_entry", "lt:301"}
             and props.get("direction") in {"forward", "backward"}
             and props.get("osmId") in vertices
         ):

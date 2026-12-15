@@ -11,6 +11,10 @@ Work from the root containing `city`, `harness/` and `game/`. Follow [setup](../
 
 Infer the place, period and intended use. Research coordinates, aliases and providers yourself. Ask briefly only if a real choice changes the outcome. For a whole city plan municipal coverage and start with a recognisable walkable district. Respect any explicit boundary. Reuse an existing study outside Git.
 
+## Fill gaps as you go
+
+Some cities need modules that do not exist yet. Follow [the missing-module workflow](../../../AGENTS.md#when-a-module-is-missing) at the step where the need appears. Implement the reusable part, connect it to the usual commands and game, test it with and without the new input and document the new step. With permission, send a [pull request](../../../CONTRIBUTING.md#bring-a-fix-back-from-your-project). Otherwise leave a patch and a short PR description. Never include a user's private data.
+
 ## Follow through to a playable scene
 
 1. Use [the research guide](../../../docs/RESEARCH.md) and [field checklist](../../../docs/FIELDWORK.md). Run `./city research start` for a new study. Record the brief, date, boundaries, viewpoints and open questions. Search all 15 topics in the local language and English with available web tools. Record each source, snapshot, terms, CRS, evidence and gaps. Separate references from permitted build inputs. If offline, use available files and identify missing evidence.

@@ -47,6 +47,14 @@ Restart the dev server after rebuilding a district. It stages a snapshot of the 
 | Bus movement and selection | [timetable](src/transit-service.js), [lane paths](src/transit-lane-path.js), [follow camera](src/transit-follow.js), [fleet geometry](src/vehicle-fleet.js) | Stops, vehicle body, trip direction and continuity |
 | Search, selection, sharing and facts | [HUD](src/hud/hud.js), [selection](src/hud/selectable.js), [facts](src/hud/facts.js), [story lines](src/hud/discovery.js), [credits](src/hud/credits.js) | Click two neighbouring buildings and inspect their different sources |
 
+## Share the engine with a city project
+
+Keep one source for reusable code. Pin a Tyaicoon commit in your city project and use the same checkout for development. Keep the city's entry HTML, data, local artwork and profiles in its own repository. A city can use the engine directly through `./city play PROFILE` or link its source files into the application's tree.
+
+For a linked application, keep the same directory layout and supply a local [city-settings.js](src/city-settings.js). It sets the title, opening scene, near-ground default, storage key and source labels. Optionally supply `walk` as a list of camera stops or `start({surveyMode, sceneUrl})` to initialise the host page. Keep browser side effects inside the function. Workers and Node tests may import the settings too.
+
+With file links, set Vite `resolve.preserveSymlinks` and esbuild `preserveSymlinks` to true. Use `node --preserve-symlinks` for direct Node imports. That keeps scene profiles, local addresses, workers and dependencies relative to the application. Test a clean checkout before updating the pin. Contribute reusable changes [in the shared source](../AGENTS.md#when-a-module-is-missing).
+
 ## Camera and links
 
 Drag the ground or use WASD and arrow keys. Scroll or pinch to zoom. Alt+drag or the middle mouse button rotates and tilts. Q and E rotate, R and F tilt, N points north and Home returns to the opening view. Double-click to fly to a point.

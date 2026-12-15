@@ -108,7 +108,7 @@ Install the extra survey, point cloud and city-scale tools with `.venv/bin/pytho
 
 Start with district-sized extracts. The [build guide](docs/BUILD.md) covers local OpenStreetMap XML, terrain grids, architecture and GTFS. Use `./city stages` to inspect the pipeline and `./city --help` for all commands. See the [scene format](docs/SCENES.md) for version 1 districts and version 3 tiles.
 
-Fixed a bug or built something other cities could use? [Send us a pull request](CONTRIBUTING.md#bring-a-fix-back-from-your-project). Small changes are welcome, including fixes you made with a [coding agent](AGENTS.md).
+Your city might need a module nobody has built yet. Ask your agent to [add the missing part](AGENTS.md#when-a-module-is-missing), connect it to the regular build and game, and show it working. With your permission it can [send us a pull request](CONTRIBUTING.md#bring-a-fix-back-from-your-project). Small fixes are welcome too.
 
 [Report a problem or suggest a feature](https://github.com/shalenchanka/Tyaicoon/issues). A small example and the command you ran make it easier to reproduce a problem.
 

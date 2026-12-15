@@ -2,6 +2,7 @@
 import {about, dateText, metres, sourceLine} from './fact-text.js';
 import {clockText} from './transit-lookup.js';
 
+import {citySettings} from '../city-settings.js';
 const compass = ['north', 'northeast', 'east', 'southeast', 'south', 'southwest', 'west', 'northwest'];
 const fly = (lon, lat, distance = 160) => ({do: 'visit', lon, lat, distance});
 const rideName = (mode, ref) => (mode === 'trolleybus' ? 'Trolleybus ' : 'Bus ') + ref;
@@ -24,7 +25,7 @@ export function rideRows(c) {
   const stop = c.thing?.nearest_stop?.value;
   if (!c.card?.ride || !c.cardStop || !stop) return [];
   const [route, mode] = c.card.ride, [name, lon, lat] = c.cardStop;
-  const source = 'Transit timetable · ' + dateText(c.serviceDate);
+  const source = citySettings.timetable + ' · ' + dateText(c.serviceDate);
   return [
     row('from', 'Nearby', `${stop.name} · ${about(stop.distance_m)}`, source,
       {method:'Straight line from the building centre to the platform.', destination:stop.name, range:stop.distance_m, action:c.fromAction}),
@@ -71,13 +72,13 @@ function building(c, facts, extras) {
     const terrain = Number.isFinite(c.card.groundChange);
     const counts = c.card.buildingCounts;
     const citation = counts ? 'Mapped buildings in the city scene' : terrain ? 'City terrain model'
-      : c.card.reference ? 'Local reference' : source;
+      : c.card.reference ? citySettings.reference : source;
     lead.push(row('clue', c.card.compare ? 'Compare' : 'Look for', c.card.clue, citation, {
       destination:c.card.compareName, action:c.card.compare ? fly(...c.card.compare,210) : null,
       url:c.card.reference, method:counts
         ? 'Main building centres within 100 m of each pin. Outbuildings are excluded.'
         : terrain ? 'Ground elevation at the second point compared with the first, rounded to the nearest 5 m.'
-          : 'Editorial note on the mapped place or a translation of its local name.'
+          : 'Editorial note on the mapped place or a translation of its ' + citySettings.language + ' name.'
     }));
     return lead;
   }
@@ -125,7 +126,7 @@ function transport(c, facts) {
   const meta = c.city.cards.transit;
   const trip = c.journey;
   if (!trip?.length || meta.date !== c.serviceDate) return [];
-  const source = 'Transit timetable · ' + dateText(c.serviceDate);
+  const source = citySettings.timetable + ' · ' + dateText(c.serviceDate);
   const districtSource = source + ' and municipal district boundaries';
   const zones = trip.map(s => meta.districts[s.id]);
   const lead = [];

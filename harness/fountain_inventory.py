@@ -57,7 +57,7 @@ def _inactive(tags):
 
 
 def _raw_name(tags):
-    return tags.get("name") or tags.get("name:local") or tags.get("name:local")
+    return tags.get("name") or tags.get("name:local") or tags.get("name:lt")
 
 
 def _family(tags, geom):

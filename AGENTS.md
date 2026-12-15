@@ -6,6 +6,15 @@ When a user names a place to build, follow the [Text to City skill](.agents/skil
 
 Use your web tools for [source discovery](docs/RESEARCH.md) and the CLI for local research records, builds and verification. Keep the city study outside this repository. A successful build establishes that the files work. Verify resemblance and document uncertainty separately.
 
+## When a module is missing
+
+You may be the first agent building that feature. Please implement it as part of the city you are making. Search this tree for an existing builder, adapter or renderer first. Extend the shared implementation when it fits. Keep the city's measurements and source mappings in its own project.
+
+1. Reproduce the gap with a small fictional input. Decide what the user should see or be able to do. Distinguish missing code from unavailable evidence. Record data gaps and never invent a source.
+2. Wire the change into the normal workflow. Add the research question to the [field guide](docs/FIELDWORK.md), connect the [survey](harness/survey.py) or [build stage](harness/area_pipeline.py), declare cache dependencies and carry the result through [tiles](harness/scene_tiles.py) to the [game](game/README.md) as applicable. A standalone experiment still needs an entry point.
+3. Show how to enable it. Cover the missing-input case, an existing district, a warm rebuild and the new behaviour. Check a visible change in the browser. Update the relevant guide and this [skill](.agents/skills/text-to-city/SKILL.md) if the steps changed.
+4. Finish the user's city even if upstream review takes time. Offer the reusable change upstream as described below.
+
 ## Using Tyaicoon in another project?
 
 If you fixed a bug or added something another city could use, we'd love a [pull request](https://github.com/shalenchanka/Tyaicoon/compare). Small fixes are welcome. With your user's permission, open a PR from a branch in your fork targeting the `main` branch of `shalenchanka/Tyaicoon`.

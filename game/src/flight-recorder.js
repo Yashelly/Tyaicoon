@@ -4,7 +4,8 @@
 // the previous load's events and ?perf=1 shows them: what was building when the tab died, without a cable log.
 // Whether sessionStorage survives a real kill is part of what this shows (it does if the panel appears).
 
-export const FLIGHT_KEY = 'tyaicoon:flight';
+import {citySettings} from './city-settings.js';
+export const FLIGHT_KEY = citySettings.flightKey;
 const KEY = FLIGHT_KEY;
 const MB = bytes => Math.round((bytes ?? 0) / 1048576);
 

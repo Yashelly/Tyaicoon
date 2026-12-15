@@ -1,5 +1,8 @@
 // Soak across the active district rather than fixed geographic waypoints.
-export function route([west,south,east,north]) {
+import {citySettings} from './city-settings.js';
+export function route(bounds) {
+  if (citySettings.walk) return citySettings.walk;
+  const [west,south,east,north] = bounds;
   const scale = Math.max(100, Math.min(1400, (north-south)*95000));
   return [[.5,.5,1.3],[.2,.3,.75],[.7,.25,.5],[.8,.8,1],[.3,.7,.7],[.5,.5,1.9]]
     .map(([u,v,f],i) => ['view '+i, west+(east-west)*u, south+(north-south)*v, scale*f, 5000])

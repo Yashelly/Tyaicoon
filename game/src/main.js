@@ -60,10 +60,11 @@ import { setLeanTiles, workerCount } from './tile-build.js';
 import { fadePartner } from './hlod-fade.js';
 import { deferCreatives } from './outdoor-advertising.js';
 import './style.css';
+import {citySettings} from './city-settings.js';
 
 const element = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
-const sceneUrl = params.get('scene') || import.meta.env.VITE_DEFAULT_SCENE || '/generated/harbor-tiles/scene.json';
+const sceneUrl = params.get('scene') || import.meta.env.VITE_DEFAULT_SCENE || citySettings.scene;
 const mapStatus = element('scene-status');
 const statusStep = element('scene-status-step');
 // Loading steps (M2a review): the status names what the viewer is waiting for, and the steps with their times
@@ -96,9 +97,10 @@ let selectMesh = () => {};
 // ?survey=1 asks for it explicitly and ?survey=0 forces the game view. The ` key switches modes.
 // The page's inline start script (start-page.js) lays the page out with the same rule before this module runs.
 let surveyMode = surveyRequested(params);
+citySettings.start?.({surveyMode, sceneUrl});
 document.body.classList.toggle('game-view', !surveyMode);
 // The tab names what the game view is: a city to look around. Survey mode keeps its research title.
-const pageTitle = () => surveyMode ? 'Tyaicoon · City survey' : 'Tyaicoon · Explore the city';
+const pageTitle = () => citySettings.title + (surveyMode ? ' · City survey' : ' · Explore the city');
 document.title = pageTitle();
 // A shared link carries the camera (cam=lon,lat,distance,heading,tilt; hud/share.js). The game opens there instead of
 // at the home view; Home still goes home.
@@ -156,7 +158,8 @@ window.__deviceProfile = profile;
 // noBvh. Measurement only; nothing reads it unless the parameter is given.
 // Near-ground class detail on the tile ground (docs/FIELDWORK.md), on by default; ?ground=1 draws the previous
 // production ground for comparison. A scene without near-ground/index.json draws the previous ground as well.
-const nearGround = params.get('ground') !== '2' ? null : createNearGround({sceneUrl, profile});
+const nearGround = (params.get('ground') ?? (citySettings.nearGround ? '2' : '1')) === '2'
+  ? createNearGround({sceneUrl, profile}) : null;
 setNearGround(nearGround);
 globalThis.__bisect = new Set((params.get('bisect') ?? '').split(',').filter(Boolean));
 // Debug, for profiling the opening sequence only (intro.js, massing.js): ?introProf=overlay,ground,gate switches parts off.
@@ -315,8 +318,8 @@ function sourceNode(value) {
 }
 function creditsFor(data) {
   const credits = element('credits');
-  credits.replaceChildren();
-  element('map-credits').replaceChildren();
+  const mapCredits = element('map-credits');
+  if (!citySettings.staticAttribution) mapCredits.replaceChildren();
   const sources = [...(data.sources ?? [])];
   const imagery = data.base?.ground_imagery?.source;
   if (imagery) {
@@ -327,13 +330,14 @@ function creditsFor(data) {
   }
   for (const source of sources) {
     if (/openstreetmap/i.test(`${source.name} ${source.url}`)) {
-      for (const target of [credits, element('map-credits')]) {
+      for (const target of [credits, mapCredits]) {
+        if (target.querySelector('a[href="https://www.openstreetmap.org/copyright"]')) continue;
         target.append(sourceNode({name:'© OpenStreetMap contributors',url:'https://www.openstreetmap.org/copyright'}));
       }
       continue;
     }
     if (source.status === 'Synthetic' && !element('map-credits').textContent)
-      element('map-credits').textContent = 'Fictional district · Tyaicoon';
+      mapCredits.textContent = 'Fictional district · ' + citySettings.title;
     const line = document.createElement('p');
     line.append(sourceNode(source));
     if (source.attribution) line.append(` · ${source.attribution}`);
@@ -2561,7 +2565,7 @@ async function loadViewer(data, baseUrl) {
   element('street-test').addEventListener('click', () => toggleMode('streets'));
   element('road-test').addEventListener('click', () => toggleMode('roads'));
   element('road-compare').addEventListener('click', () => toggleMode('corridors'));
-  element('scene-title').textContent = data.title || 'Tyaicoon';
+  element('scene-title').textContent = data.title || citySettings.title;
   const terrain = data.terrain;
   if (data.has_architecture) element('scene-subtitle').textContent = 'Architectural colors mark reconstructed buildings. Other colors show height evidence.';
   if (fabricMeshes.length) element('scene-subtitle').textContent = 'Select a building to inspect its facade, roof and height evidence.';

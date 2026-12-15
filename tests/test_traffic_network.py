@@ -5,10 +5,15 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock
 
-from harness.traffic_network import apply_signal_plans, compile_network
+from harness.traffic_network import _classify_control, apply_signal_plans, compile_network
 
 
 class NetworkTest(unittest.TestCase):
+    def test_external_sign_codes_have_the_same_meaning_as_generic_tags(self):
+        for code, tag, result in [("LT:204", "stop", "stop"), ("LT:203", "give_way", "yield")]:
+            for value in (code, tag):
+                self.assertEqual(_classify_control({"kind": "sign", "code": value}), result)
+
     def setUp(self):
         self.bbox = [5.0, 53.0, 5.1, 53.1]
         self.vertices = {
