@@ -1,6 +1,6 @@
 # Read a Tyaicoon scene
 
-[Home](../README.md) · [Build guide](BUILD.md)
+[Home](../README.md) · [Build guide](BUILD.md) · [Package and deploy](DEPLOY.md)
 
 ## Start with the manifest
 
@@ -51,5 +51,7 @@ for tile in manifest["tiles"]:
 Tile indices increase east and south from the manifest's `origin`. Read `tile_size_m` from the manifest. The default is 500 m. The examples use 125 m. An object's owner tile can contain geometry crossing its borders. Nearby roads may also be copied as context. Count owned records when calculating totals.
 
 For a lossless join of the supported feature collections, use `harness.scene_tiles.reassemble(folder)`. It returns the manifest, collections indexed by feature ID, and architecture indexed by target. Geometry and descriptive records can contain nested attributes, so a shallow dictionary update is insufficient.
+
+The collection check covers `buildings`, `geography`, `vegetation`, `land_cover`, `street_lighting`, `outdoor_advertising` and `business_signs`. Check other layers such as fountains separately in your application.
 
 `./city verify harbor-tiles` checks referenced tile and sidecar hashes. Adding `--against harbor` also compares the reconstructed feature collections and architecture with the original scene. This check covers the feature split. It does not certify external measurements, legal rights, rendering quality or byte equality of the two scene formats.

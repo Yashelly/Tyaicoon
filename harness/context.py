@@ -32,15 +32,14 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def write_json(path, value):
+def write_json(path, value, *, pretty=False):
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False, encoding="utf-8") as stream:
         temp = Path(stream.name)
     try:
         with temp.open("w", encoding="utf-8") as stream:
-            json.dump(
-                value, stream, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")
-            )
+            formatting = {"indent": 2} if pretty else {"sort_keys": True, "separators": (",", ":")}
+            json.dump(value, stream, ensure_ascii=False, allow_nan=False, **formatting)
             stream.write("\n")
         temp.replace(path)
     finally:

@@ -89,6 +89,8 @@ def draw(scene):
     for feature in scene["geography"]["features"]:
         props = feature["properties"]
         kind = props["kind"]
+        if kind == "water" and props.get("underground"):
+            continue
         for part in pieces(shape(feature["geometry"])):
             if kind == "water" and part.geom_type == "Polygon":
                 layers.append(surface(part, cover["water"]))

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Build, tile, inspect and verify offline district scenes."""
+"""Plan research, build offline districts and package scenes for a viewer."""
 
 import argparse
 import json
@@ -10,10 +10,11 @@ from pathlib import Path
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
-from . import experience, scene_tiles, stages
+from . import experience, research, scene_tiles, stages
 from .area_pipeline import AREA, scene_of
 from .context import DEFAULT_CACHE, ROOT, BuildContext, area, digest, write_json
 from .geography_osm import OSM_SOURCE
+from .package import package
 from .street_atlas import store
 from .validation import validate_scene, verify
 
@@ -133,6 +134,7 @@ def preview(path):
 def main():
     parser = argparse.ArgumentParser(prog="./city", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    research.register(commands)
     builder = commands.add_parser("build", help="Compile a district from a local XML extract.")
     builder.add_argument("config", help="Example name or path to an area JSON file.")
     builder.add_argument("--tiles", action="store_true", help="Write and verify a version 3 bundle too.")
@@ -146,17 +148,26 @@ def main():
         ("export-tiles", "Tile a version 1 scene and verify the feature round trip."),
         ("verify", "Check a scene or bundle and its file hashes."),
         ("preview", "Draw a static SVG map of a version 1 scene."),
+        ("package", "Stage a local preview site and a verified version 3 bundle for a viewer."),
     ]:
         sub = commands.add_parser(command, help=help_text)
         sub.add_argument("scene", help="Built area name, folder or scene.json path.")
-        if command == "export-tiles":
+        if command in {"export-tiles", "package"}:
             sub.add_argument("--out", type=Path, required=True)
+        if command == "export-tiles":
             sub.add_argument("--city", help="Optional area configuration for tile size and shared origin.")
         if command == "verify":
             sub.add_argument("--against", help="Compare tiles with the original version 1 scene.")
     args = parser.parse_args()
     try:
-        if args.command == "build":
+        if args.command == "research":
+            if args.action == "start":
+                research.start(args)
+            elif args.action == "query":
+                print(research.map_query(args.bbox))
+            else:
+                research.review(args.folder, load_area(args.area) if args.area else None)
+        elif args.command == "build":
             build(args)
         elif args.command == "stages":
             for stage in AREA.stages:
@@ -168,6 +179,8 @@ def main():
             path = scene_tiles.resolve_scene(args.scene)
             if args.command == "export-tiles":
                 export(path, args.out, args.city)
+            elif args.command == "package":
+                package(path, args.out)
             elif args.command == "preview":
                 preview(path)
             else:

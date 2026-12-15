@@ -70,8 +70,17 @@ def public_art_candidate(tags):
     return tags.get("historic") in {"monument", "memorial"} or tags.get("tourism") == "artwork"
 
 
-def _document(path, include_points=False):
+def read_extract(path):
     root = ET.parse(path).getroot()
+    if root.tag != "osm":
+        raise ValueError("Expected an OSM XML extract")
+    if root.find("remark") is not None:
+        raise ValueError("OSM response includes a remark and may be incomplete. Check the original extract.")
+    return root
+
+
+def _document(path, include_points=False):
+    root = read_extract(path)
     nodes = {
         node.get("id"): (float(node.get("lon")), float(node.get("lat"))) for node in root.findall("node")
     }

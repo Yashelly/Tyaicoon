@@ -1,0 +1,4 @@
+interface:
+  display_name: "Text to City"
+  short_description: "Research a real place and build a verified district"
+  default_prompt: "Use $text-to-city to build a district around Praça da Ribeira in Porto and show me the first preview."

@@ -17,7 +17,7 @@ from test_live_transit_blocks import TABLES
 from harness.context import ROOT
 
 
-class LocalBuild(unittest.TestCase):
+class CityCommands(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -37,6 +37,8 @@ class LocalBuild(unittest.TestCase):
     def build(self, area, *args, success=True):
         return self.cli("build", area, "--output", self.output, *args, success=success)
 
+
+class LocalBuild(CityCommands):
     def test_examples_are_reproducible_in_all_cache_modes(self):
         for name, buildings, trees in (("harbor", 41, 72), ("orchard", 7, 34)):
             folder = self.output / name
@@ -117,6 +119,31 @@ class LocalBuild(unittest.TestCase):
         folder = self.output / "orchard-tiles"
         service = json.loads((folder / "scene.json").read_text())["liveTransit"]
         self.assertEqual(len(json.loads((folder / service["file"]).read_text())["trips"]), 4)
+        site = self.root / "site"
+        self.cli("package", folder, "--out", site)
+        installed = site / "generated" / "orchard-tiles" / service["file"]
+        self.assertEqual(installed.read_bytes(), (folder / service["file"]).read_bytes())
+
+    def test_package_copies_only_verified_runtime_files(self):
+        self.build("harbor", "--tiles")
+        tiles = self.output / "harbor-tiles"
+        site = self.root / "site"
+        for stale in ("private.osm", ".env", "stages.json", "props-0-0-0123456789abcdef.json"):
+            (tiles / stale).write_text("private")
+        self.cli("package", tiles, "--out", site)
+        staged = site / "generated" / tiles.name
+        self.cli("verify", staged, "--against", self.output / "harbor")
+        self.assertEqual({p.name for p in site.iterdir()}, {"index.html", "preview.svg", "generated"})
+        self.assertIn("generated/harbor-tiles/scene.json", (site / "index.html").read_text())
+        self.assertIn("Synthetic", (site / "index.html").read_text())
+        self.assertGreater(len(ElementTree.parse(site / "preview.svg").getroot()), 5)
+        self.assertTrue(all(p.read_bytes() != b"private" for p in staged.iterdir()))
+        self.assertIn("already exists", self.cli("package", tiles, "--out", site, success=False))
+        damaged = json.loads((tiles / "scene.json").read_text())["tiles"][0]["file"]
+        (tiles / damaged).write_text("broken")
+        other = self.root / "second"
+        self.assertIn("Checksum mismatch", self.cli("package", tiles, "--out", other, success=False))
+        self.assertFalse(other.exists())
 
     def test_reject_bad_config_and_target_collision(self):
         config = self.root / "area.json"
