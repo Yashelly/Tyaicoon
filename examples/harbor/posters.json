@@ -1,0 +1,25 @@
+{
+  "creatives": [
+    {
+      "id": "pier-market",
+      "kinds": [
+        "poster-column",
+        "billboard",
+        "panel",
+        "banner"
+      ],
+      "palette": [
+        "#FFEEB7",
+        "#12382E",
+        "#EF914B"
+      ],
+      "motif": "market",
+      "eyebrow": "ALDER HARBOR",
+      "title": [
+        "Pier",
+        "Market"
+      ],
+      "caption": "West Pier · Saturdays"
+    }
+  ]
+}

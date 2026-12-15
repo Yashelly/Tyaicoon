@@ -449,6 +449,8 @@ def _trip_ends(net, config, activity=None):
                     external[nodes[end]] = max(external[nodes[end]], link["lanes"])
     home, work = street.copy(), street.copy()
     if activity:
+        if "origin" in net and activity.get("origin") != net["origin"]:
+            raise ValueError("Activity grid and traffic network must use the same origin")
         from scipy.spatial import cKDTree
 
         size = activity["cell_m"]

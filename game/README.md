@@ -61,7 +61,7 @@ A district with `traffic: true` supplies the lane network. To run cars, add an a
 2. [Fleet](../examples/harbor/fleet.json) defines vehicle body types, length, width and height in metres, paint and a palette. The traffic profile resolves `fleet` relative to itself. For the scheduled fleet, `live_transit_fleet` resolves from the area. Set `estimatedRoutes` only with a documented reason. The route's display colour is independent of the vehicle paint.
 3. [Shuttle generator](../examples/harbor/timetable.py) reproduces the checked-in fictional GTFS ZIP. The `transit` object supplies `file`, `url`, `terms` and `date`. Match the clock date to the service date. A schedule is a planned trip. Record actual positions separately if you build a live adapter.
 
-For another city, follow [fleet research](../docs/FIELDWORK.md#5-research-the-vehicles) before assigning models. If there are no dependable counts, label the traffic scenario as an estimate. Without schedule data leave scheduled service off.
+At city scale, [estimate trip origins and destinations](../docs/MUNICIPAL.md#where-trips-start-and-end) for the distant traffic layer. For another city, follow [fleet research](../docs/FIELDWORK.md#5-research-the-vehicles) before assigning models. If there are no dependable counts, label the traffic scenario as an estimate. Without schedule data leave scheduled service off.
 
 ## Check a change
 

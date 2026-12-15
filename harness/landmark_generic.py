@@ -14,6 +14,7 @@ from math import asin, atan2, cos, hypot, pi, sin
 from shapely.geometry import Polygon
 from shapely.geometry.polygon import orient
 
+from .gabled_hall import hall_recipe
 from .landmark_next import _Surfaces
 
 SINK_M = 1.5  # walls and towers that start at ground level reach this far below it, as other recipes do
@@ -760,6 +761,7 @@ from .landmark_measured import measured_massing  # noqa: E402  (generic, declare
 from .landmark_retail import retail_store  # noqa: E402  (generic, declares its own massing)
 
 GENERIC = {
+    "gabled_hall": hall_recipe,
     "tiered_tower": tiered_tower,
     "domed_drum": domed_drum,
     "heritage_block": heritage_block,

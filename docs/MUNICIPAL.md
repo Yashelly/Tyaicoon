@@ -77,6 +77,28 @@ After building the game, capture a reproducible flight from the normal home view
 ./city municipal camera-path harbor-tiles --dist ../harbor-game --out output/cameras --query time=13:30
 ```
 
+## Where trips start and end
+
+The [distant traffic model](../harness/far_traffic.py) can use floor area to estimate travel demand. After building municipal massing, point the [grid tool](../harness/activity_grid.py) at its directory. It reads `massing.json` and checks the index and M1 building chunks against their hashes. With `requirements-city.txt` installed, run the following from the repository root, replacing the paths with your own.
+
+```sh
+.venv/bin/python -m harness.activity_grid ../study/massing ../study/activity.json 500
+```
+
+Set `"activityGrid": "activity.json"` in the file selected by `far_traffic_file`. The grid path resolves against the city profile directory. Its origin must match the road network. Run `.venv/bin/python -m harness.far_traffic ../study/atlas ../study/traffic.bin ../study/city.json` after building the street atlas. The [bundle](../harness/city_bundle.py) uses the same step. Keep the grid with your study and rebuild it when the source buildings change.
+
+Each 500 m cell assigns homes and workplaces to nearby road vertices. Floor area uses the outer footprint and an estimated storey count from eave height. Check `totals_m2` for unknown uses and large courtyards. These weights are estimates. Measured counts and the [local vehicle simulation](../game/README.md#traffic-and-public-transport) serve different purposes.
+
+## Street posters
+
+Use the [fictional market](../examples/harbor/posters.json) to try the [poster renderer](../game/scripts/build-ad-creatives.mjs) in Chrome. Run this after staging a [game release](DEPLOY.md) and before uploading it.
+
+```sh
+node game/scripts/build-ad-creatives.mjs --config examples/harbor/posters.json --output ../harbor-game/ad-creatives
+```
+
+Inspect `pier-market-wide.png`, `pier-market-portrait.png` and `pier-market-banner.png`. To show artwork on a mapped sign or shelter, set `creatives` in your `outdoor_advertising_file` to the catalogue path relative to the area. Rebuild the scene and render the same catalogue into that release. The [assignment step](../harness/outdoor_advertising.py) chooses from the allowed kinds and records synthetic artwork. The [game](../game/src/outdoor-advertising.js) selects a format by aspect ratio. Rendering alone adds no signs to the demo. Check rights and credit any original material before you publish.
+
 ## Building beyond a district
 
 1. **Prepare the inventory.** Start with a current regional PBF, WGS84 GeoJSON districts and a dated GTFS ZIP. For the standard boundary adapter give district properties a unique nonzero `id` and `name`. Check the coverage profile's `metric_crs` before measuring distances. Retain the source keys and receipt dates.

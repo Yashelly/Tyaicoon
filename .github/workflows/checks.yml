@@ -62,6 +62,7 @@ jobs:
           ./city build orchard --tiles
           ./city build harbor --tiles --preview
           ./city package harbor-tiles --engine --out "$RUNNER_TEMP/game"
+          node game/scripts/build-ad-creatives.mjs --config examples/harbor/posters.json --output "$RUNNER_TEMP/game/ad-creatives"
           ./city verify "$RUNNER_TEMP/game/generated/harbor-tiles" --against harbor
       - name: Check camera, traffic, shuttle and story in Chrome
         run: node game/scripts/smoke.mjs "$RUNNER_TEMP/game" "$RUNNER_TEMP/screenshots" --harbor --traffic
