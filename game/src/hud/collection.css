@@ -1,0 +1,90 @@
+/* Counter trades places with the final hint without introducing another panel. */
+.game-view .hud .secret-count {
+  position:absolute; top:7px; left:50%; transform:translateX(-50%); height:44px;
+  min-width:90px; display:flex; gap:9px; align-items:center; justify-content:center;
+  letter-spacing:.09em; font-weight:600; font-variant-numeric:tabular-nums; cursor:pointer;
+}
+.secret-count svg,.secrets-cell svg {
+  display:block; width:100%; height:100%; fill:none; stroke:currentColor; stroke-width:1.75;
+  stroke-linejoin:round; stroke-linecap:round;
+}
+.secret-count svg { width:20px; height:24px; color:var(--ui-accent); filter:var(--ui-icon-shadow); }
+.game-view .hud .secret-count:hover { color:var(--ui-accent); }
+.game-view .hud:has(#details[data-on="true"]) .secret-count,
+.game-view .hud:has(.entry-hint:not([hidden]),.hud-toast:not([hidden]),.hud-search[data-open="true"],.time[data-open="true"],.secret-reveal:not([hidden]),.ride-button:not([hidden])) .secret-count,
+.game-view .hud:has(.secret-reveal:not([hidden])) .entry-hint,
+.game-view .secret-reveal[hidden] { display:none; }
+.game-view .hud .secret-reveal {
+  position:absolute; top:max(6vh,52px); left:50%; translate:-50% 0; width:min(80%,470px); z-index:6;
+  text-align:center; font-size:clamp(17px,2.4vh,24px); pointer-events:none; line-height:1.22;
+  animation:secret-rise .34s cubic-bezier(.15,.83,.4,1);
+}
+.secret-reveal::before {
+  content:''; position:absolute; inset:-45px -18%; z-index:-1;
+  background:radial-gradient(ellipse,#06101fc9,transparent 71%);
+}
+.secrets-kicker { font:600 14px/1.3 var(--ui-font); letter-spacing:.22em; text-transform:uppercase; color:#ffda93; }
+.secret-reveal strong,.secrets-book h2 {
+  display:block; font:800 clamp(40px,7vw,72px)/1 'Big Shoulders Display',var(--ui-font);
+  text-transform:uppercase; letter-spacing:.018em; margin:9px 0;
+}
+.secret-reveal b { display:block; font-size:16px; letter-spacing:.17em; color:#ffda93; margin-top:10px; }
+@keyframes secret-rise { from {opacity:0; transform:translateY(-8px) scale(.93)} }
+body:has(.secrets-book[open]) :is(.hud,.map-tools,.sel,.map-labels,.map-bottom) { visibility:hidden; }
+dialog.secrets-book {
+  box-sizing:border-box; position:fixed; inset:0; margin:0; width:100%; max-width:none;
+  height:100dvh; max-height:100dvh; border:0; overflow:auto; overscroll-behavior:contain;
+  padding:max(18px,env(safe-area-inset-top)) 16px max(16px,env(safe-area-inset-bottom));
+  color:#fff7e7; font:500 18px/1.22 var(--ui-font); text-align:center;
+  background:linear-gradient(180deg,#061522e8,#071425c9 42%,#04101bec);
+}
+.secrets-book::backdrop { background:#04152b44; }
+.secrets-book[open] { display:flex; }
+.secrets-page { position:relative; margin:auto; width:min(100%,560px); }
+.secrets-book h2 { font-size:clamp(36px,min(10vw,8dvh),72px); margin:0 27px 9px; text-wrap:balance; }
+.secrets-book button,.secrets-book a {
+  font:inherit; border:0; cursor:pointer; padding:0; color:inherit; background:none;
+  text-decoration:none; touch-action:manipulation;
+}
+.secrets-book :focus-visible { outline:2px solid #ffda93; outline-offset:3px; }
+.secrets-book .secrets-exit { position:absolute; top:-8px; right:-8px; width:44px; height:44px; font-size:34px; }
+.secrets-grid {
+  display:grid; grid-template-columns:repeat(5,1fr); gap:clamp(4px,1dvh,12px);
+  width:min(100%,58dvh); min-width:min(100%,260px); margin:clamp(14px,3dvh,32px) auto 15px;
+}
+.secrets-book .secrets-cell {
+  box-sizing:border-box; display:grid; place-items:center; aspect-ratio:1; border-radius:50%;
+  color:#ffda93; background:radial-gradient(ellipse,#ffd58624,#ffd58608);
+  border:1px solid #f8d49277; transition:transform .18s ease;
+}
+.secrets-book .secrets-cell:disabled { color:#b9cddd72; cursor:default; border-color:transparent; background:#bdd4ff08; }
+.secrets-cell svg { width:66%; height:66%; }
+.secrets-cell:disabled svg { width:40%; height:40%; stroke-width:1.4; }
+.secrets-book .secrets-cell:is([aria-pressed=true],:enabled:hover) { color:#162131; background:#ffda93; transform:scale(1.05); }
+.secrets-detail { min-height:96px; display:grid; align-content:center; margin:0 auto 12px; max-width:410px; text-wrap:balance; }
+.secrets-detail strong { color:#ffda93; font-size:24px; }
+.secrets-detail p { margin:5px 0 0; }
+.secrets-book .secrets-share,.secrets-book .secrets-save {
+  display:inline-flex; align-items:center; justify-content:center; padding:0 20px;
+  min-height:46px; border:1px solid #eac685aa; border-radius:28px; color:#ffe3ac; font-weight:600;
+}
+.secrets-book .secrets-share:hover { background:#ffe3ac; color:#102031; }
+.secrets-local { display:block; font-size:14px; opacity:.72; margin-top:10px; }
+.secrets-card canvas { display:block; width:100%; height:auto; margin:24px auto; border-radius:10px; }
+.secrets-card button,.secrets-card a { margin:5px; }
+.secrets-card .secrets-back { display:block; margin:10px auto; min-height:44px; }
+.secrets-card textarea { width:90%; min-height:88px; font:inherit; }
+@media (max-width:620px) {
+  .game-view .hud .secret-count { top:49px; }
+  .secrets-grid { grid-template-columns:repeat(4,1fr); width:min(100%,41dvh); }
+  .secrets-kicker {font-size:12px}
+  .secrets-detail {font-size:16px}
+}
+@media (max-height:530px) and (orientation:landscape) {
+  .secrets-grid {grid-template-columns:repeat(10,1fr);width:100%;margin:12px auto}
+  .secrets-detail {min-height:0;font-size:15px}
+}
+@media (prefers-reduced-motion:reduce) {
+  .game-view .hud .secret-reveal {animation:none}
+  .secrets-book .secrets-cell {transition:none}
+}

@@ -95,3 +95,31 @@ The first visit teaches a pan, zoom and object selection in that order. One prom
 Drag the marker or the bottom track horizontally to scrub the day. Taps, clicks and vertical gestures leave the time alone. The hour above the line opens the arc with quick moments, keyboard controls and Now. The strip changes the thumb immediately and batches lighting updates by frame.
 
 A touch-first device can open the system share sheet. Cancelling leaves the clipboard unchanged. Desktop and unsupported devices copy a link with confirmation. Hosts can use citySettings.prepareShare(url, night) to choose a static preview page and refreshShare(url, night) to keep an existing shared path in sync with camera changes. Keep the camera and selected time in the query. Use a document base for assets when serving the same game at nested URLs.
+
+## Hidden discoveries
+
+A city can opt into a collectible set in its own game/src/city-settings.js. The hook receives the scene pathname. Return null for other scenes, or return a promise for a module exporting profile. A profile owns the display text and stable IDs. Keep city names, stories, geographic anchors, custom shapes and the challenge URL in the host. A tiny fictional example follows.
+
+```js
+// In citySettings
+discoveries: path => path === '/generated/harbor-tiles/scene.json' ? import('./harbor-finds.js') : null,
+
+// In harbor-finds.js, use an existing clear spot inside a detailed tile.
+export const profile = {
+  city:'Harbor', heading:'Harbor Secrets', award:'Honorary Pilot', finish:'Every buoy accounted for.',
+  storageKey:'harbor:secrets:v1', home:'/',
+  items:[{
+    id:'buoy', title:'Dry Dock', line:'That tide is very late.', fact:'The old quay used to be under water.',
+    site:[0,0,20,0,1], icon:'M16 4v24M6 22q10 9 20 0',
+    load:async()=>p=>p.part(0,1,0,g=>g.ball(0,0,0,1,1,1,'#da7951'),(group,t)=>{
+      group.position.y=1+Math.sin(t*Math.PI);
+    })
+  }]
+};
+```
+
+Replace the placeholder longitude and latitude with WGS84 coordinates. The other site values are yaw in degrees, height above local ground in metres and uniform scale. Set range in metres if a design needs a different camera distance from the 480 m default, up to 760 m. Draw local Y-up metre geometry facing +Z with box, ball, cyl, ring, rod and optional text from [miniature.js](src/hud/miniature.js). Shape rotations are radians. The part callback receives an absolute local pivot and normalized animation progress, with 0 for idle. Provide an identifiable idle state for reduced motion. Keep the 32 × 34 badge path legible as a small single-colour outline.
+
+Only displayed detail tiles near the game camera get geometry. Static primitives share one vertex-coloured mesh per part. Resources are disposed on departure. The normal pointer classifier rejects drags, long presses and multiple fingers. Only deliberate taps on visible geometry should count. Review obstacles from both directions, the day/night appearance at ordinary zoom, carrier tile unload, touch reach and other clickable neighbours. No changes to the scene format or upstream GIS build are needed.
+
+The counter follows the last onboarding step. A separate local record holds stable discovery IDs and an optional repeated delay. Locked slots reveal no clues in the collection. Unavailable storage falls back to one visit. Offline client code remains inspectable. A challenge shares the score with a clean home URL. Check native dismissal, manual copy and the downloadable card before release. See [progress tests](tests/secret-progress.test.js).
