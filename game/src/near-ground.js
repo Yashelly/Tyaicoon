@@ -164,6 +164,15 @@ const SHADER_COLOUR = `
         w *= min(1.0, total);
       }
       if (total > 0.0) {
+        // Paint on runways and taxiways stays on top: in a texel marked as paint (land-cover.js groundPaint) the
+        // production colour wins where it is lighter (white paint) or more saturated (yellow paint, also on pale
+        // concrete) than the detail, i.e. where the line actually lies; the rest of the marked texel keeps the
+        // detail, so the line gets no dark rim of flat pavement.
+        vec3 prodColour = diffuseColor.rgb;
+        float prodChroma = max(prodColour.r, max(prodColour.g, prodColour.b)) - min(prodColour.r, min(prodColour.g, prodColour.b));
+        float nearChroma = max(colour.r, max(colour.g, colour.b)) - min(colour.r, min(colour.g, colour.b));
+        float paintLift = max(dot(prodColour - colour, vec3(0.2126, 0.7152, 0.0722)), prodChroma - nearChroma - 0.03);
+        w *= 1.0 - groundPaint * smoothstep(-0.02, 0.02, paintLift);
         diffuseColor.rgb = mix(diffuseColor.rgb, colour, w);
         nearWeight = w; nearRough = rough; nearSlopeXZ = slope;
         ${NEAR_DEBUG === 1 ? 'nearDebugColour = colour;' : NEAR_DEBUG === 2 ? 'nearDebugColour = ratio * 0.5;' : NEAR_DEBUG === 3 ? 'nearDebugColour = vec3(w, total, 0.0);' : NEAR_DEBUG === 6 ? 'nearDebugColour = vec3(slope * 0.5 + 0.5, 0.0);' : NEAR_DEBUG === 7 ? 'if (w > 0.5) nearClassId = float(dominant);' : ''}
@@ -230,7 +239,7 @@ export function createNearGround({sceneUrl, profile}) {
           : NEAR_DEBUG ? 'if (nearDebugColour.r >= 0.0) gl_FragColor = vec4(pow(nearDebugColour, vec3(1.0/2.2)), 1.0);' : ''))
         .replace('if (groundSource > 0.0)', 'if (nearWeight > 0.5) groundSource = 20.0;\nif (groundSource > 0.0)');
     };
-    material.customProgramCacheKey = () => previousKey + '|near-ground-v1' + (NEAR_DEBUG ? `|debug${NEAR_DEBUG}` : '');
+    material.customProgramCacheKey = () => previousKey + '|near-ground-v3' + (NEAR_DEBUG ? `|debug${NEAR_DEBUG}` : '');
     stats.tiles++;
     const controller = new AbortController();
     // The compressed file stays in memory (about 25 kB); the GPU texture (about 0.25 MB) exists from the tile's first
