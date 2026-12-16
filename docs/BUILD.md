@@ -124,6 +124,25 @@ For scheduled service, add this object to the area. Use a GTFS ZIP with the text
 
 Use feeds with routes, trips, stops, explicit arrival and departure times, and calendar or calendar exceptions. Shapes are optional. Without a usable shape, the exported call stays unmatched. The schedule covers the supplied feed for the service date. Use a local subset when the feed is large.
 
+## Check a building height
+
+How tall is the school in the second example? After [setup](../README.md#build-your-first-district), run these commands from the repository root.
+
+```sh
+./city build orchard
+.venv/bin/python - <<'PY'
+import json
+from pathlib import Path
+
+scene = json.loads(Path("generated/orchard/scene.json").read_text())
+for building in scene["buildings"]["features"]:
+    p = building["properties"]
+    print(p["name"] or building["id"], f'{p["height_m"]:.1f} m', p["height_method"])
+PY
+```
+
+Three storeys at 3.2 metres each give **9.6 metres**. [Orchard Grove](../examples/orchard/area.json) is synthetic. With real map data, that calculation is marked as an estimate.
+
 ## Optional Python helpers
 
 The commands above use only the packages in `requirements.txt`. The lower-level `municipal_water` and `margin_streets` helpers read prepared PBF extracts and additionally need `osmium`. Install it with `.venv/bin/python -m pip install osmium` if you call these helpers directly.
