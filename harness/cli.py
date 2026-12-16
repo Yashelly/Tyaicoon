@@ -228,8 +228,19 @@ def main():
                                  help=f"Require a non-buried {role} of this type. Repeat for more types.")
         if command == "verify":
             sub.add_argument("--against", help="Compare tiles with the original version 1 scene.")
+    from . import quality
+
+    quality.register(commands)
+    from . import visible_city
+
+    visible_city.register(commands.add_parser("refine", help="Apply reviewed changes to a joined atlas and its tiles."))
     args = parser.parse_args()
     try:
+        if args.command == "refine":
+            visible_city.assemble(args.profile, args.base, args.output, args.passes)
+            return
+        if args.command == "qa":
+            parser.exit(quality.command(args))
         if args.command in {"intro", "credits"}:
             presentation.create(args)
         elif args.command == "track":

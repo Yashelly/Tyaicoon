@@ -5,7 +5,8 @@ import json
 import math
 from pathlib import Path
 
-from shapely.geometry import Point, shape
+from shapely.geometry import Point, Polygon, shape
+from shapely.geometry.polygon import orient
 
 from .architecture import Model
 
@@ -27,7 +28,46 @@ def station_id(row):
     return "fuel-" + row["osm"].replace("/", "-")
 
 
-def forecourt(row, profile, snapshot, *, apron=False):
+def _canopy(row, profile, host):
+    """Use a sparse single outline in east/south metres. Leave compound sites for review."""
+    if not profile.get("outline_canopies") or row["placement"] != "fuel-building":
+        return None
+    ring = row.get("outline")
+    if host:
+        geometry = host["geometry"]
+        if geometry["type"] != "Polygon" or len(geometry["coordinates"]) != 1:
+            return None
+        ring = geometry["coordinates"][0]
+    if not ring:
+        return None
+    lon, lat = row["origin"]
+    sx = 111320 * math.cos(math.radians(lat))
+    polygon = Polygon([((x - lon) * sx, (lat - y) * 111132) for x, y in ring])
+    if not polygon.is_valid or polygon.is_empty:
+        raise ValueError(f"Invalid canopy outline for {row['osm']}")
+    if polygon.area < .60 * row["length"] * row["width"]:
+        return orient(polygon, sign=1)
+
+
+def _slab(model, polygon, colors, network, roof):
+    from .landmark_next import _Surfaces
+
+    surface = _Surfaces()
+    ring = list(polygon.exterior.coords)[:-1]
+    surface.prism(ring, roof - .46, roof - .29, colors["stripe"], colors["stripe"])
+    surface.prism(ring, roof - .29, roof + .41, colors["fascia"], colors["cap"])
+    surface.finish(model)
+    if colors.get("source"):
+        # The outward normal of the longest edge of the oriented footprint.
+        a, b = max(zip(ring, ring[1:] + ring[:1]), key=lambda edge: math.dist(*edge))
+        d = math.dist(a, b)
+        nx, nz = (b[1] - a[1]) / d, (a[0] - b[0]) / d
+        center = [(a[0] + b[0])/2 + nx*.43, roof+.04, (a[1] + b[1])/2 + nz*.43]
+        model.parts.append(dict(kind="fascia-letters", text=network.upper(), height=.59,
+                                color="#ffffff", center=center, yaw=math.atan2(nx, nz)))
+
+
+def forecourt(row, profile, snapshot, *, apron=False, host=None):
     colors = profile["networks"].get(row["network"]) or profile["neutral"]
     model = Model()
     l, w = row["length"], row["width"]
@@ -43,26 +83,30 @@ def forecourt(row, profile, snapshot, *, apron=False):
     if apron:
         block(0, -0.12, 0, l + 4, 0.45, w + 4, "#878987")
     # A mapped fuel building can combine the shop and the filling lanes in one roof outline.
-    shop = row["placement"] == "fuel-building" and w >= 11
+    outline = _canopy(row, profile, host)
+    shop = outline is None and row["placement"] == "fuel-building" and w >= 11
     back = w * 0.32 if shop else 0
     lane_z = -back / 2
     roof = 4.9
-    block(0, roof, 0, l, 0.82, w, colors["fascia"])
-    block(0, roof - 0.38, 0, l + 0.06, 0.17, w + 0.06, colors["stripe"])
-    block(0, roof + 0.43, 0, l - 0.1, 0.10, w - 0.1, colors["cap"])
-    if colors.get("source"):
-        label = row["network"].upper()
-        for side in (-1, 1):
-            model.parts.append(
-                dict(
-                    kind="fascia-letters",
-                    text=label,
-                    height=0.59,
-                    color="#ffffff",
-                    center=[round(v, 4) for v in position(0, roof + 0.04, side * (w / 2 + 0.012))],
-                    yaw=round(yaw + (math.pi if side == -1 else 0), 5),
+    if outline is not None:
+        _slab(model, outline, colors, row["network"], roof)
+    else:
+        block(0, roof, 0, l, 0.82, w, colors["fascia"])
+        block(0, roof - 0.38, 0, l + 0.06, 0.17, w + 0.06, colors["stripe"])
+        block(0, roof + 0.43, 0, l - 0.1, 0.10, w - 0.1, colors["cap"])
+        if colors.get("source"):
+            label = row["network"].upper()
+            for side in (-1, 1):
+                model.parts.append(
+                    dict(
+                        kind="fascia-letters",
+                        text=label,
+                        height=0.59,
+                        color="#ffffff",
+                        center=[round(v, 4) for v in position(0, roof + 0.04, side * (w / 2 + 0.012))],
+                        yaw=round(yaw + (math.pi if side == -1 else 0), 5),
+                    )
                 )
-            )
     if shop:
         shop_z = (w - back) / 2
         block(0, 2.26, shop_z, l * 0.91, 4.52, back, "#d6d1c7")
@@ -70,6 +114,16 @@ def forecourt(row, profile, snapshot, *, apron=False):
     count = 3 if l >= 27 else 2 if l >= 11 else 1
     for i in range(count):
         x = l * ((i + 0.5) / count - 0.5)
+        if outline is not None:
+            # Fit the island and support together inside the mapped roof.
+            def fits(z):
+                corners = [position(x+dx, 0, z+dz)[::2] for dx, dz in
+                           ((-1,-2.5), (1,-2.5), (1,2.5), (-1,2.5))]
+                return outline.covers(Polygon(corners))
+
+            lane_z = next((z for n in range(math.ceil(w/2)+1) for z in (n,-n) if fits(z)), None)
+            if lane_z is None:
+                continue
         block(x, 0.18, lane_z, 1.8, 0.36, min(5, w * 0.52), "#adafa8")
         block(x, 2.45, lane_z + 0.7, 0.45, 4.6, 0.48, "#ced4d2")
         block(x, 1.27, lane_z - 0.65, 1.02, 1.88, 0.70, colors["fascia"])
@@ -110,7 +164,8 @@ def forecourt(row, profile, snapshot, *, apron=False):
         parts=model.parts,
         sources=refs,
         evidence=f"OSM {snapshot}. {row['placement']}. Estimated clearance, pumps and pylon; synthetic colours.",
-        fuel_station=dict(network=row["network"], address=row["address"], placement=row["placement"]),
+        fuel_station=dict(network=row["network"], address=row["address"], placement=row["placement"],
+                          **({"canopy": "mapped-outline"} if outline is not None else {})),
     )
 
 
@@ -125,9 +180,9 @@ def compile_stations(scene, profile, inventory, architecture):
     reserved = {s["target"] for s in architecture}
     views, conflicts = [], []
     for row in stations:
-        spec = forecourt(row, profile, inventory["osm_snapshot"])
         key = station_id(row)
         host = by_url.get("https://www.openstreetmap.org/" + row.get("host", ""))
+        spec = forecourt(row, profile, inventory["osm_snapshot"], host=host)
         if host:
             if host["id"] in reserved:
                 conflicts.append(key)

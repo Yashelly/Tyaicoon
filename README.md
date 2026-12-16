@@ -117,6 +117,8 @@ Install the extra survey, point cloud and city-scale tools with `.venv/bin/pytho
 | Resume a project and review the backlog | [Tracker commands](docs/TRACKING.md) |
 | Host my own interactive build | [Package and deploy](docs/DEPLOY.md) |
 
+Run [the shared quality checks](docs/QUALITY.md) with `./city qa harbor-tiles --against harbor --transport --expect-surface harbour`. Add the preview URL to check the camera, roofs and moving vehicles on desktop and phone. For a joined city, [update a reviewed building or mural](docs/REFINE.md) without replacing the original atlas.
+
 For a Python-only preview, run `./city build harbor --tiles --preview` and `./city verify harbor-tiles --against harbor`. Open `generated/harbor/preview.svg`. Use `./city stages` to inspect the pipeline and `./city --help` for all commands.
 
 [Report a problem or suggest a feature](https://github.com/shalenchanka/Tyaicoon/issues). A small example and the command you ran make it easier to reproduce a problem.

@@ -124,6 +124,8 @@ def discover(path, boundary, profile):
             used.add(roof_id)
         elif tags.get("building") and geom.geom_type != "Point":
             entry.update(envelope(geom), host=osm, placement="fuel-building")
+            if profile.get("outline_canopies") and geom.geom_type == "Polygon" and not geom.interiors:
+                entry["outline"] = [[round(x, 7), round(y, 7)] for x, y in geom.exterior.coords]
         else:
             entry.update(origin=entry["location"], length=18, width=10, yaw=0, placement="estimated-island")
         result.append(entry)
