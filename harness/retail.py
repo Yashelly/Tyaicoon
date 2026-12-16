@@ -15,6 +15,7 @@ retail_signs() expands the same palette for downstream lettering.
 """
 
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -39,8 +40,31 @@ def _resolve(value, palette, where):
     return value
 
 
+def _wall_length(a, b):
+    """Metres between two lon/lat anchors: WGS84 degree lengths at their mean latitude (millimetres over a wall)."""
+    phi = math.radians((a[1] + b[1]) / 2)
+    per_lat = 111132.954 - 559.822 * math.cos(2 * phi) + 1.175 * math.cos(4 * phi)
+    per_lon = 111412.84 * math.cos(phi) - 93.5 * math.cos(3 * phi) + 0.118 * math.cos(5 * phi)
+    return math.hypot((b[0] - a[0]) * per_lon, (b[1] - a[1]) * per_lat)
+
+
+def front_problems(site):
+    """Front items that leave their wall: every `s` must lie on the wall from edge[0] to edge[1]."""
+    problems = []
+    for front in site["params"].get("fronts", []):
+        length = _wall_length(*(site["anchors"][n] for n in front["edge"]))
+        for item in front["items"]:
+            lo, hi = (item["s"], item["s"]) if isinstance(item["s"], (int, float)) else item["s"]
+            if lo < -0.05 or hi > length + 0.05:
+                problems.append(f"{site['name']}: {item['kind']} at s={item['s']} on a {length:.2f} m wall {front['edge']}")
+    return problems
+
+
 def architecture(profile):
     """One retail_store model per site, values resolved from the chain and its format."""
+    problems = [p for site in profile["sites"] for p in front_problems(site)]
+    if problems:
+        raise ValueError("front items off their walls:\n  " + "\n  ".join(problems))
     out = []
     for site in profile["sites"]:
         palette = _palette(profile, site["chain"], site.get("format"))

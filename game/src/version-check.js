@@ -48,7 +48,7 @@ export function reloadUrl(href, latest) {
   return url.toString();
 }
 
-export async function fetchLatest(fetchImpl = globalThis.fetch, base = globalThis.location?.href) {
+export async function fetchLatest(fetchImpl = globalThis.fetch, base = globalThis.document?.baseURI ?? globalThis.location?.href) {
   try {
     const response = await fetchImpl(new URL('version.json', base), {cache: 'no-store'});
     return response.ok ? await response.json() : null;

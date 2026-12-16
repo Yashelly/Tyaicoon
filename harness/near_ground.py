@@ -65,6 +65,7 @@ COURT_MARGIN_M = 120.0  # enclosure is judged this far around a tile
 COURT_GATE_CELLS = (
     2  # gaps between footprints up to 8 m (a gate, a passage) are closed when judging enclosure
 )
+AIRFIELD_PAINT_RATIO = 1.5  # photo luminance over the class reference above which an airfield cell is paint (estimate)
 MIN_PATCH_CELLS = (
     10  # smallest derived patch kept: 40 m2 (estimate; smaller ones take their neighbours' class)
 )
@@ -564,8 +565,11 @@ def tile_class_map(
     # 4. Mapped land-cover parcels (disjoint in the scene; drawn in their export order).
     mapping = config["mapped_cover"]
     mapped = np.zeros((n, n), bool)
+    airfield = np.zeros_like(mapped)
     for feature in sorted(tile.get("land_cover") or [], key=lambda f: (f.get("order", 0), f.get("id", ""))):
         cover = feature["properties"].get("cover")
+        if feature.get("id", "").startswith("airfield-"):
+            airfield |= fill_polygons(grid, frame, [feature["geometry"]]).astype(bool)
         if cover not in mapping:
             continue
         name, evidence = mapping[cover]
@@ -575,6 +579,13 @@ def tile_class_map(
         cls[mask] = ids[name]
         status[mask] = OBSERVED if evidence == "observed" else ESTIMATED
         mapped |= mask
+    # Cells under airfield paint (cut out of the pavement, no class of their own) take the pavement around them, not
+    # the photo's bright paint read as paving.
+    holes = airfield & ~mapped
+    if holes.any() and mapped.any():
+        cls[holes] = nearest_fill(cls, mapped)[holes]
+        status[holes] = ESTIMATED
+        mapped |= holes
     # Reserved: buildings, carriageways, paths, platforms, rails (their own geometry draws there).
     lines, widths, polys = [], [], []
     for f in geography:
@@ -739,6 +750,11 @@ def tile_class_map(
     lin = srgb_to_linear(np.clip(rgba[..., :3], 0, 1))
     ratio = lin / np.maximum(refs[cls], 1e-4)
     use = ground & (status != ESTIMATED) & (rgba[..., 3] >= 0.5) & ~shadow & (heights <= 0)
+    # Painted lines in the photograph of an airfield (far brighter than the pavement's reference) are left out of
+    # the tone: the scene draws its own paint, and an 8 m mean over a photographed line reads as a pale blob.
+    if airfield.any():
+        luminance = ratio @ np.array([0.2126, 0.7152, 0.0722])
+        use &= ~(airfield & (luminance > AIRFIELD_PAINT_RATIO))
     k = tint_cell // cell
     tint_n = (n * cell) // tint_cell
     usable = use[: tint_n * k, : tint_n * k].reshape(tint_n, k, tint_n, k)

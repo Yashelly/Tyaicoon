@@ -202,6 +202,23 @@ def _field_bands(parcel):
     return _as_polygon(parcel.buffer(-5).intersection(unary_union(bands)))
 
 
+def disjoint_cover(candidates, masks):
+    """[(candidate, visible metric polygon)] for candidates sorted by (priority, area, id): occupied masks and every
+    earlier candidate cut each one; slivers under 0.04 m2 are dropped."""
+    mask_index = STRtree(masks)
+    polygons = [row[-1] for row in candidates]
+    polygon_index = STRtree(polygons)
+    out = []
+    for index, row in enumerate(candidates):
+        polygon = row[-1]
+        cuts = [masks[i] for i in mask_index.query(polygon, predicate='intersects')]
+        cuts.extend(polygons[i] for i in polygon_index.query(polygon, predicate='intersects') if i < index)
+        visible = _as_polygon(polygon.difference(unary_union(cuts))) if cuts else polygon
+        if visible is not None and visible.area >= 0.04:
+            out.append((row, visible))
+    return out
+
+
 def build_land_cover(context, buildings, geography):
     """Return disjoint WGS84 surfaces and an exclusive metric area budget."""
     bounds = box(*context.bbox)
@@ -236,18 +253,17 @@ def build_land_cover(context, buildings, geography):
             fields[feature_id] = projected
             properties["fieldPattern"] = "Synthetic summer tones. Crop and cultivation direction unknown."
         candidates.append((priority, projected.area, feature_id, properties, clipped))
+    if context.config.get('airfield'):
+        # Airfield surfaces and markings from OSM aeroway features (harness/airfield.py), ahead of every other cover.
+        from .airfield import airfield_surfaces
+        for feature_id, properties, projected, priority in airfield_surfaces(context, area_document(context), metres):
+            clipped = _as_polygon(projected.intersection(window))
+            if clipped is not None:
+                candidates.append((priority - 3, projected.area, feature_id, properties, clipped))
     candidates.sort(key=lambda c: c[:3])
     masks = _occupied(buildings, geography, window, metres)
-    mask_index = STRtree(masks)
-    polygons = [row[-1] for row in candidates]
-    polygon_index = STRtree(polygons)
     features, areas, source_areas = [], Counter(), Counter()
-    for index, (_, _, feature_id, properties, polygon) in enumerate(candidates):
-        cuts = [masks[i] for i in mask_index.query(polygon, predicate="intersects")]
-        cuts.extend(polygons[i] for i in polygon_index.query(polygon, predicate="intersects") if i < index)
-        visible = _as_polygon(polygon.difference(unary_union(cuts))) if cuts else polygon
-        if visible is None or visible.area < 0.04:
-            continue
+    for (_, _, feature_id, properties, _), visible in disjoint_cover(candidates, masks):
         pieces = [(feature_id, properties, visible)]
         if feature_id in fields:
             mask = _field_bands(fields[feature_id])

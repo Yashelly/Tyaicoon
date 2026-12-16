@@ -974,6 +974,7 @@ async function loadViewer(data, baseUrl) {
   nearGround?.setRender(render);
   let nameLabel = null;  // game view only: the selected thing's name on the map, created with the picking code below
   let detailsView = null;   // game view only: the details block at the selected thing (hud/details.js), placed per frame after the name
+  let secrets = null;
   let hud = null;  // game view only, created once the views exist (below)
   const goalsApi = !surveyMode && params.get('hud') !== '0' ? installEntryHint({
     rig: controls, element: element('control-goals'), fade: reducedMotion ? 0 : 320,
@@ -1361,6 +1362,7 @@ async function loadViewer(data, baseUrl) {
     if (farTraffic?.group.visible && farTraffic.frame(camera, clock?.seconds() ?? 43200, sunVector, renderer.domElement.height, time,
       clock?.speed ?? 0) && time - lastFarFrame >= 40) { lastFarFrame = time; dirty = true; }
     // Let a stationary view shed hidden tiles after their grace period, even with the clock stopped.
+    if (secrets?.animate(time)) dirty=true;
     if (!dirty && !continuous && (yard || !streaming.manager.releaseDue())) return;
     if (!yard) {
       // The opening sequence serves the tile loader its home view (intro.js streamView); the shot camera reaches
@@ -1379,6 +1381,7 @@ async function loadViewer(data, baseUrl) {
       model.updateVegetation(camera);
       cascades.update(camera);
     }
+    secrets?.update(controls.target, yard || introRun?.active() || !showBuildings.checked);
     if (!globalThis.__bisect.has('noDraw')) drawGame(yard);
     framesDrawn++;
     firstFrame();
@@ -1588,6 +1591,14 @@ async function loadViewer(data, baseUrl) {
   if (!surveyMode && params.get('hud') !== '0') {
     hud = createHud({data, params, element, controls, camera, canvas: renderer.domElement, model, streaming, clock,
       goTo: goToPlace, sceneUrl, requestRender: () => render(), reducedMotion: reducedMotion || perfFlags.shots || perfFlags.bench});
+  }
+  if (hud && streaming.sceneFrame?.tileSize && citySettings.discoveries) {
+    const load=citySettings.discoveries(new URL(sceneUrl,location.href).pathname);
+    if (load) Promise.all([load,import('./hud/secrets.js')]).then(([{profile},{installSecrets}])=>{
+      secrets=installSecrets({profile, model, scene, camera, canvas:renderer.domElement, streaming,
+        hud:element('hud'), reducedMotion, render});
+      render();
+    }).catch(error=>console.warn('Collection unavailable',error));
   }
   const ray = new THREE.Raycaster();
   ray.layers.enable(cascades.layer);
@@ -2058,6 +2069,11 @@ async function loadViewer(data, baseUrl) {
     const revision = ++pickRevision;
     if (!refined) pickStats.clicks++;
     let chosen = gameCandidate(position, true, false, refined);
+    if (!refined && secrets?.pick(position,padding,chosen)) {
+      if (selectedFeature) selectMesh(null);
+      goalsApi?.complete('select');
+      return;
+    }
     chosen = assistedPick(position, padding, chosen) ?? chosen;
     const leaf = chosen?.refine || chosen?.feature?.inspectionLeaf;
     if (leaf && !refined) {

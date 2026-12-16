@@ -33,7 +33,18 @@ const materials = {
   lawn: [surface.lawn, 2], meadow: [surface.meadow, 3], woodland: [surface.woodland, 3],
   scrub: [surface.scrub, 3], turf: [surface.turf, 2],
   paving: [surface.paving, 4], setts: [surface.setts, 5],
+  // Airfield markings (harness/airfield.py): flat paint on runways and taxiways, no surface detail.
+  marking: [surface.marking, 0], marking_yellow: [surface.markingYellow, 0],
 };
+
+// Airfield paint (harness/airfield.py) carries its own value in the class channel: PAINT_CLASS reads as detail class 0
+// (flat pavement), and its parcels are drawn last in the class pass, widened by PAINT_STROKE_PX, so every texel a
+// line touches is marked even where the 0.6-0.9 m line covers only part of it. The near-ground detail never covers
+// a marked texel (near-ground.js), so the production pavement with its antialiased paint shows there.
+export const PAINT_COVERS = new Set(['marking', 'marking_yellow']);
+export const PAINT_CLASS = 10, PAINT_STROKE_PX = 2;
+export const isPaintClass = alphaByte => Math.abs(alphaByte - PAINT_CLASS) < 4.5;
+const PAINT_GLSL = `abs(classAlpha * 255.0 - ${PAINT_CLASS.toFixed(1)}) < 4.5 ? 1.0 : 0.0`;
 
 // Texel density of the parcel map: at most 1.6 px/m and 2048 px across the ground it covers, unless a
 // scale is given (version 3 tiles: tile-build.js tileInfo).
@@ -68,16 +79,26 @@ export function rasterParcels(features, bbox, width, height, makeCanvas = defaul
         });
         path.closePath();
       }
-      paths.push([path, style]);
+      paths.push([path, style, PAINT_COVERS.has(feature.properties.cover)]);
     }
   }
   function draw(styleIndex) {
     const color = (style) => styleIndex === 0 ? style[0] : 'rgb(' + Math.min(255, style[1] * 40) + ',0,0)';
     paint.fillStyle = color(materials.unknown);
     paint.fillRect(0, 0, canvas.width, canvas.height);
-    for (const [path, style] of paths) {
-      paint.fillStyle = color(style);
+    for (const [path, style, painted] of paths) {
+      paint.fillStyle = styleIndex === 1 && painted ? `rgb(${PAINT_CLASS},0,0)` : color(style);
       paint.fill(path, 'evenodd');
+    }
+    if (styleIndex === 1 && paths.some(([, , painted]) => painted)) {
+      // Paint last and widened in the class pass only: the colour pass keeps the line's true width.
+      paint.fillStyle = paint.strokeStyle = `rgb(${PAINT_CLASS},0,0)`;
+      paint.lineWidth = PAINT_STROKE_PX;
+      for (const [path, , painted] of paths) {
+        if (!painted) continue;
+        paint.fill(path, 'evenodd');
+        paint.stroke(path);
+      }
     }
     return paint.getImageData(0, 0, canvas.width, canvas.height).data;
   }
@@ -237,7 +258,7 @@ function makeLandCoverMaterial(cover, bbox, width, depth, {raster = null, grain 
   const measured = measuredRelief(relief, frame, center);
   const photo = localOverlay(frame, center, tileBounds);
   material.userData.extraUnits = Boolean(measured || photo);
-  material.customProgramCacheKey = () => `${measured ? 'terrain-measured-normal-v1' : 'terrain-parcel-v1'}${photo ? '|photo' : ''}${GROUND_DEBUG ? '|ground-debug' : ''}`;
+  material.customProgramCacheKey = () => `${measured ? 'terrain-measured-normal-v2' : 'terrain-parcel-v2'}${photo ? '|photo' : ''}${GROUND_DEBUG ? '|ground-debug' : ''}`;
   // Keep only dimensions in the material's long-lived shader callback, not the
   // potentially large worker raster whose pixels are released after GPU upload.
   const rasterSize = new THREE.Vector2(raster.width, raster.height);
@@ -281,6 +302,8 @@ function makeLandCoverMaterial(cover, bbox, width, depth, {raster = null, grain 
         // Canvas antialiasing can interpolate unknown (255) and a mapped class
         // through 240. Only discard pixels whose colour also identifies water.
         if (surfaceId == 6.0 && classSample.b > classSample.r * 1.35 && classSample.b > classSample.g * 1.25) discard;
+        // Airfield paint (harness/airfield.py) keeps its own colour over the near-ground detail (near-ground.js).
+        float groundPaint = ${PAINT_GLSL};
         ${GROUND_DEBUG ? 'groundSource = surfaceId == 7.0 ? 1.0 : 10.0 + surfaceId;' : ''}
         diffuseColor.rgb = groundBaseColor(groundMetres, diffuseColor.rgb, surfaceId != 7.0);
         ${photo ? `float localPhotoRegion = 0.0;

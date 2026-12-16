@@ -37,3 +37,19 @@ export function shareUrl(href, {camera, time, names}) {
   else if (names === false) url.searchParams.delete('names');
   return url;
 }
+
+// Preserve the native share sheet on touch-first devices. Dismissal is a decision to stop.
+export async function shareView({device, touch, title, url, copy}) {
+  const data = {title, url};
+  if (touch && typeof device.share === 'function') {
+    try {
+      if (!device.canShare || device.canShare(data)) {
+        await device.share(data);
+        return 'shared';
+      }
+    } catch (error) {
+      if (error?.name === 'AbortError') return 'cancelled';
+    }
+  }
+  return await copy(url) ? 'copied' : 'manual';
+}

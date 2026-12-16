@@ -48,7 +48,7 @@
             <button type="button" class="ride-button" id="ride-button" hidden aria-pressed="false"></button>
             <button type="button" class="walk-back" id="walk-back" hidden></button>
             <div class="address-pin" id="address-pin" role="status" hidden></div>
-            <p class="entry-hint" id="control-goals" hidden></p>
+            <p class="entry-hint" id="control-goals" aria-live="polite" aria-atomic="true" hidden></p>
             <div class="hud-toast" id="hud-toast" role="status" aria-live="polite" hidden></div>
             <aside class="det" id="details" aria-label="Details" data-open="false" hidden>
               <div class="det-head"><span class="det-kind"></span><button type="button" class="det-close" aria-label="Close details" title="Close (Esc)"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
@@ -80,8 +80,8 @@
                   <button type="button" class="time-reset" id="time-now" title="Back to the live time in the city"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.6-5.9"/><path d="M4 4v4.2h4.2"/></svg><span>Now</span></button>
                 </div>
               </div>
-              <button type="button" class="time-label" id="time-toggle" aria-expanded="false" aria-controls="time-arc" title="Change the hour"><b id="time-hour">--:--</b><span id="time-light"></span></button>
-              <div class="time-line" id="time-line"><i class="time-mark" id="time-mark"></i></div>
+              <button type="button" class="time-label" id="time-toggle" aria-expanded="false" aria-controls="time-arc" title="Open time presets and live time"><b id="time-hour">--:--</b><span id="time-light"></span></button>
+              <div class="time-line" id="time-line" aria-hidden="true"><i class="time-mark" id="time-mark"></i></div>
             </section>
             <div class="colophon" id="colophon">
               <button id="credits-open" type="button" aria-haspopup="dialog">Who made it?</button>

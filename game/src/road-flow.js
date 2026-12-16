@@ -182,7 +182,7 @@ export function* buildTrafficLanes(features,project,settings,bindDensity) {
   }
   if(bindDensity)for(const path of paths){
     if(++batch%64===0)yield;
-    path.density=bindDensity(path.parts);
+    path.density=bindDensity(path.parts,path.speed);
   }
   return paths;
 }
@@ -258,6 +258,8 @@ function movingGap(speed) {
 // include(x, z): whether a car at that point is wanted in the result (its queue is computed either way).
 export function localTraffic(paths,time,x,z,radius,limit,options={}) {
   const {profile,history,bodies=[],elevation,skip,include}=options;
+  const day=Math.floor(time.seconds/86400), local=time.seconds-day*86400;
+  const hour=Math.floor(local/3600), elapsed=local-hour*3600;
   const dt=time.seconds-(history?.time??-Infinity);
   const previous=dt>=0 && dt<=90 ? history?.lanes : null;
   // Cars that merged from a dropped lane, by host path key, nearest the path end first (see `merge` below).
@@ -271,8 +273,17 @@ export function localTraffic(paths,time,x,z,radius,limit,options={}) {
   for(const lane of paths){
     if(x+radius<lane.x0 || x-radius>lane.x1 || z+radius<lane.z0 || z-radius>lane.z1)continue;
     if(skip?.(lane))continue;
-    const travelled=lane.speed*(time.seconds-lane.load*time.area)+lane.phase;
-    const speedLimit=lane.speed*(1-lane.load*time.delay), pressure=Math.min(.48,lane.load*time.delay);
+    const pressure=Math.min(.48,lane.load*time.delay);
+    let speedLimit,travelled;
+    if(lane.density?.speeds){
+      const {speeds,metres}=lane.density;
+      const start=speeds[hour];
+      speedLimit=start+(speeds[(hour+1)%24]-start)*elapsed/3600;
+      travelled=day*metres[24]+metres[hour]+elapsed*(start+speedLimit)/2+lane.phase;
+    }else{
+      speedLimit=lane.speed*(1-lane.load*time.delay);
+      travelled=lane.speed*(time.seconds-lane.load*time.area)+lane.phase;
+    }
     const spacing=lane.density?.spacing??23,minimumFactor=.67;
     const newest=Math.floor(travelled/spacing)+1;
     const oldest=Math.floor((travelled-lane.length/minimumFactor-25)/spacing);

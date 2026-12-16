@@ -1,5 +1,5 @@
 // The time of day. Closed it is a thin line along the bottom edge, painted with the sky the sun model gives for each
-// minute of the day, with an amber sun at the present hour and the hour above it. Opened (a tap on the line or the
+// minute of the day, with an amber sun at the present hour and the hour above it. Opened (a tap on the
 // hour) it is an arc across the upper part of the view: the sun, or the moon at night, slides along it, with marks for
 // dawn, noon, dusk and night and Now, the way back to the city's live time. The game starts live; the hour reads
 // 'Now · 21:30' while it is, and plain '21:30' once an hour has been chosen. The arc is there on demand and leaves with
@@ -46,9 +46,9 @@ export function createTimeControl({clock, elements, reducedMotion = false, onUse
   function placeLine() {
     const x = minuteToFraction(shownFor) * lineWidth;
     mark.style.transform = `translate3d(${x.toFixed(1)}px,0,0)`;
-    const half = 110;
-    const label = Math.min(Math.max(x - half, 0), Math.max(0, lineWidth - 2 * half));
-    toggle.style.transform = `translate3d(${label.toFixed(1)}px,0,0)`;
+    const half = isLive() ? 106 : 82;
+    const label = Math.max(half, Math.min(x, lineWidth - half));
+    toggle.style.transform = `translate3d(calc(${label.toFixed(1)}px - 50%),0,0)`;
   }
   // The marks (Dawn, Noon, Dusk, Night) stand above the curve, each clear of the sun wherever the sun is under it, of the
   // line, of the other marks and of the corner icons. Each mark starts above its own minute; where that is taken it moves
@@ -176,6 +176,51 @@ export function createTimeControl({clock, elements, reducedMotion = false, onUse
     onToggle(next);
   }
 
+  // The bottom strip is drag-only. A stationary press must never leave live time.
+  // Capture the pointer immediately, then wait for a deliberate horizontal movement.
+  let press = null;
+  line.addEventListener('pointerdown', event => {
+    if (press || dragging || event.isPrimary === false || event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const rect = line.getBoundingClientRect();
+    if (!rect.width) return;
+    const x = event.clientX - rect.left;
+    const thumb = minuteToFraction(shownFor) * rect.width;
+    const finger = event.pointerType !== 'mouse';
+    press = {id: event.pointerId, x: event.clientX, y: event.clientY,
+      threshold: finger ? 9 : 5, width: rect.width, left: rect.left,
+      offset: Math.abs(x - thumb) <= (finger ? 24 : 14) ? x - thumb : 0, active: false};
+    line.setPointerCapture(event.pointerId);
+  });
+  line.addEventListener('pointermove', event => {
+    if (!press || event.pointerId !== press.id) return;
+    if (!press.active) {
+      const dx = Math.abs(event.clientX - press.x), dy = Math.abs(event.clientY - press.y);
+      if (dy >= press.threshold && dy >= dx) { finishLine(event); return; }
+      if (dx < press.threshold) return;
+      press.active = dragging = true;
+      line.dataset.dragging = '1';
+      choose();
+      onUse();
+    }
+    const m = fractionToMinute((event.clientX - press.left - press.offset) / press.width);
+    shownFor = m;
+    place();
+    driver.setTarget(m, {direct: true});
+  });
+  function finishLine(event) {
+    if (!press || event.pointerId !== press.id) return;
+    if (press.active) {
+      dragging = false;
+      delete line.dataset.dragging;
+      driver.jump(shownFor);
+    }
+    press = null;
+    if (line.hasPointerCapture(event.pointerId)) line.releasePointerCapture(event.pointerId);
+  }
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) line.addEventListener(type, finishLine);
+
   // --- dragging the sun along the arc
   function move(clientX) {
     const target = minuteAtX(clientX);
@@ -185,7 +230,7 @@ export function createTimeControl({clock, elements, reducedMotion = false, onUse
   }
   for (const target of [sun, hit]) {
     target.addEventListener('pointerdown', event => {
-      if (event.button !== 0 && event.pointerType === 'mouse') return;
+      if (press || dragging || event.isPrimary === false || event.button !== 0) return;
       event.preventDefault();
       event.stopPropagation();
       target.setPointerCapture(event.pointerId);
@@ -247,7 +292,6 @@ export function createTimeControl({clock, elements, reducedMotion = false, onUse
   });
 
   toggle.addEventListener('click', () => setOpen(!open));
-  line.addEventListener('click', () => setOpen(!open));
   window.addEventListener('keydown', event => {
     if (event.key === 'Escape' && open && !event.defaultPrevented) setOpen(false);
   });
@@ -271,6 +315,8 @@ export function createTimeControl({clock, elements, reducedMotion = false, onUse
     placeLine();
   });
   prepare();
+  line.title = 'Drag to change the time';
+  toggle.title = 'Open time presets and live time';
   panel.hidden = false;
   arc.hidden = true;
   lineWidth = line.getBoundingClientRect().width;

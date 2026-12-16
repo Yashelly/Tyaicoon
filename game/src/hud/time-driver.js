@@ -18,6 +18,7 @@ export function createTimeDriver({apply, show = () => {}, now = () => performanc
   tau = 70, budgetShare = 0.5}) {
   let shown = null, target = null, applied = null, shownMinute = null, glide = null, id = 0, last = null, lastStart = -Infinity, watch = 0, longest = 0;
   const stats = {steps: 0, skipped: 0, costMs: 0, worstMs: 0, frames: 0};
+  let direct = false;
   let averageCost = 0, frameCost = 0;
 
   const clamp = minutes => Math.min(1439, Math.max(0, minutes));
@@ -50,7 +51,7 @@ export function createTimeDriver({apply, show = () => {}, now = () => performanc
     if (minute !== shownMinute) { shownMinute = minute; show(minute); }
     if (minute !== applied) {
       const gap = Math.max(averageCost, frameCost) / budgetShare;
-      if (time - lastStart >= gap || shown === target && !glide) {
+      if (time - lastStart >= gap || shown === target && !glide && !direct) {
         const started = now();
         apply(minute);
         const cost = now() - started;
@@ -75,13 +76,15 @@ export function createTimeDriver({apply, show = () => {}, now = () => performanc
       shown = target = clamp(minutes);
       applied = shownMinute = Math.round(shown);
     },
-    setTarget(minutes) {
+    setTarget(minutes, options = {}) {
+      direct = Boolean(options.direct);
       glide = null;
       target = clamp(minutes);
-      if (shown == null) shown = target;
+      if (direct || shown == null) shown = target;
       schedule();
     },
     glideTo(minutes, duration = 900) {
+      direct = false;
       const to = clamp(minutes);
       if (shown == null) shown = to;
       glide = {from: shown, to, start: null, duration};
@@ -91,6 +94,7 @@ export function createTimeDriver({apply, show = () => {}, now = () => performanc
     // Stop wherever the driver is and take `minutes` as both the shown and the applied time, without applying it (the
     // caller has just set the clock itself).
     halt(minutes) {
+      direct = false;
       glide = null;
       if (id) { cancel(id); id = 0; }
       last = null;
@@ -99,6 +103,7 @@ export function createTimeDriver({apply, show = () => {}, now = () => performanc
     },
     // Jump (reduced motion, tests): applies at once.
     jump(minutes) {
+      direct = false;
       glide = null;
       shown = target = clamp(minutes);
       if (id) { cancel(id); id = 0; }

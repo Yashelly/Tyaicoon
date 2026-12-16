@@ -464,6 +464,21 @@ def cut_across(pieces, clean, cum, ratio=2.0, min_path_m=5.0):
     return out, marks
 
 
+def handover_projection(line, point, metre, boundary):
+    """Project locally, allowing one more window into the adjacent timetable gap if clipped."""
+    lo, hi = max(0.0, metre - 150.0), min(line.length, metre + 150.0)
+    projected = lo + substring(line, lo, hi).project(point)
+    # Retiming a cut across a long ramp can move a lane end beyond the local search.
+    # Stay inside this gap and never search the whole shape (it may double back).
+    if abs(projected - hi) < 1e-6 and boundary > hi:
+        hi = min(boundary, line.length, hi + 150.0)
+    elif abs(projected - lo) < 1e-6 and boundary < lo:
+        lo = max(boundary, 0.0, lo - 150.0)
+    else:
+        return projected
+    return lo + substring(line, lo, hi).project(point)
+
+
 def shape_pieces(ctx, key, pts, patterns, rules, connectors, paved):
     """Pieces (local metres) and stops of one shape, or (None, reason)."""
     network, frame = ctx["network"], ctx["frame"]
@@ -734,13 +749,13 @@ def shape_pieces(ctx, key, pts, patterns, rules, connectors, paved):
         w0, w1 = max(0.0, m - 150.0), min(line.length, m + 150.0)
         return w0 + substring(line, w0, w1).project(point)
 
-    def true_at(q, end):
+    def true_at(q, end, boundary=None):
         if q[0] == "lane":
-            return true_m(q, end)
-        pts_c = connectors[q[1]]["points"]
-        m = q[4] if end == 0 else q[5]
-        w0, w1 = max(0.0, m - 150.0), min(line.length, m + 150.0)
-        return w0 + substring(line, w0, w1).project(Point(pts_c[0] if end == 0 else pts_c[-1]))
+            point = LineString(network.line(q[1])).interpolate(q[2 + end])
+        else:
+            point = Point(connectors[q[1]]["points"][-end])
+        m = q[4 + end]
+        return handover_projection(line, point, m, m if boundary is None else boundary)
 
     for st in (
         linked
@@ -810,9 +825,9 @@ def shape_pieces(ctx, key, pts, patterns, rules, connectors, paved):
     for k, q in enumerate(pieces):
         if q[0] != "off":
             continue
-        a = true_at(pieces[k - 1], 1) if k > 0 and pieces[k - 1][0] in ("lane", "conn") else q[1]
+        a = true_at(pieces[k - 1], 1, q[2]) if k > 0 and pieces[k - 1][0] in ("lane", "conn") else q[1]
         b = (
-            true_at(pieces[k + 1], 0)
+            true_at(pieces[k + 1], 0, q[1])
             if k + 1 < len(pieces) and pieces[k + 1][0] in ("lane", "conn")
             else q[2]
         )
