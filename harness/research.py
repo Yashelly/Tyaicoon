@@ -17,11 +17,15 @@ from .hydrography import CHANNELS, area_water, attributes
 TOPICS = {
     "map": ("Municipal GIS and OpenStreetMap", "open data building footprints streets district boundary"),
     "terrain": ("National mapping agency", "bare earth DTM lidar elevation vertical datum"),
+    "water": (
+        "Water authority, local catchment register, navigation office and ferry operator",
+        "river shoreline stream culvert lake pond reservoir canal flow direction pier seasonal ferry GTFS",
+    ),
     "buildings": ("Planning office and heritage register", "building heights floors roof plan architecture"),
     "mobility": ("Road authority and transit operator", "cycleways bridges traffic counts GTFS timetable"),
     "landscape": (
-        "Parks department and water authority",
-        "tree inventory land cover river shoreline fountains",
+        "Parks department and public works",
+        "tree inventory land cover parks fountains",
     ),
     "lighting": (
         "Lighting operator and city engineering office",
@@ -92,6 +96,9 @@ def register(commands):
     query.add_argument(
         "--bbox", nargs=4, type=float, required=True, metavar=("WEST", "SOUTH", "EAST", "NORTH")
     )
+    query.add_argument(
+        "--water", action="store_true", help="Include water multipolygons and ferry stops for a small area."
+    )
     review = actions.add_parser(
         "review", help="Check source records and optionally inventory an area extract."
     )
@@ -99,19 +106,24 @@ def register(commands):
     review.add_argument("--area", help="Area profile path or bundled example name.")
 
 
-def map_query(bounds):
+def map_query(bounds, *, water=False):
     """Translate a profile's WGS84 bounds into a selective Overpass XML request."""
     west, south, east, north = bounds
     if not (-180 <= west < east <= 180 and -90 <= south < north <= 90):
         raise ValueError("Invalid WGS84 bounds (west, south, east, north).")
     # Keep the query small. Regional water relations can include thousands of distant members.
+    extra = """
+  relation[type=multipolygon][natural=water];
+  relation[type=multipolygon][waterway=riverbank];
+  relation[type=multipolygon][landuse=reservoir];
+  nwr[amenity=ferry_terminal]; nwr[man_made=pier];""" if water else ""
     return f"""[out:xml][timeout:25][bbox:{south},{west},{north},{east}];
 (
   node[amenity]; node[natural]; node[highway]; node[public_transport];
   node[historic]; node[tourism=artwork]; node[shop];
   way[building]; way[highway]; way[landuse]; way[leisure]; way[amenity];
   way[natural=water]; way[waterway]; way[public_transport]; way[shop];
-  relation[type=multipolygon][building];
+  relation[type=multipolygon][building];{extra}
 );
 (._;>;);
 out;"""
@@ -144,8 +156,9 @@ Read PROGRESS.md before resuming. Use ./city track STUDY to check the latest sta
 2. Keep raw downloads outside Git. Separate permitted build inputs from visual references. Treat unclear terms as unresolved. Keep the original URL, dates, CRS, units, gaps and changes.
 3. Prepare the first area profile following docs/BUILD.md. Run the research review with --area and inspect the missing tags and unresolved sources.
 4. Run ./city survey. Rank significant buildings, check ordinary roofs and review fountains, schools, fuel stations, artwork and lighting. Use ./city lidar for a classified point cloud when available.
-5. Link fleet and timetable evidence separately. Attach sourced place stories. Use docs/FIELDWORK.md and docs/MUNICIPAL.md for the full sequence and fallbacks.
-6. Build and verify the district. Open ./city play, compare two camera angles and record conflicts, estimates, unsupported layers and the next checks.
+5. Check waterways separately using docs/WATER.md. Confirm open surfaces, flow, shorelines, buried reaches and seasonal services. Test expected water with ./city water and log gaps.
+6. Link fleet and timetable evidence separately. Attach sourced place stories. Use docs/FIELDWORK.md and docs/MUNICIPAL.md for the full sequence and fallbacks.
+7. Build and verify the district. Open ./city play, compare two camera angles and record conflicts, estimates, unsupported layers and the next checks.
 """
     )
     rows = [dict(topic=key, use="lead", **dict.fromkeys(FIELDS, "")) for key in TOPICS]
@@ -235,6 +248,9 @@ def inventory(config):
             counts[f"building_{building}"] += 1
         if area_water(tags):
             counts["water_area_tags"] += 1
+            counts["water_type_" + attributes(tags)["waterType"]] += 1
+        if amenity == "ferry_terminal" or tags.get("man_made") == "pier":
+            counts["ferry_terminal_or_pier"] += 1
         if tags.get("waterway") in CHANNELS:
             counts["underground_channel" if attributes(tags)["underground"] else "surface_channel"] += 1
         if tags.get("shop") not in {None, "no", "vacant"}:

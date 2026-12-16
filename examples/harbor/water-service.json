@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "id": "sound-shuttle",
+  "name": "Sound Shuttle",
+  "scenarioDate": "2026-06-21",
+  "source": {
+    "name": "Alder Harbor ferry example",
+    "url": "urn:tyaicoon:example:harbor-ferry",
+    "license": "GPL-3.0-or-later",
+    "date": "2026-12-16",
+    "status": "Synthetic"
+  },
+  "evidence": "Fictional track south of the quay for a summer demonstration.",
+  "track": [
+    [
+      -0.0015,
+      -0.00089
+    ],
+    [
+      -0.0005,
+      -0.00097
+    ],
+    [
+      0.0005,
+      -0.00098
+    ],
+    [
+      0.0015,
+      -0.00089
+    ]
+  ],
+  "piers": [
+    {
+      "id": "west",
+      "name": "West Landing",
+      "at": [
+        -0.0015,
+        -0.0008
+      ],
+      "evidence": "Synthetic pontoon beside the western end of the track."
+    },
+    {
+      "id": "east",
+      "name": "East Landing",
+      "at": [
+        0.0015,
+        -0.0008
+      ],
+      "evidence": "Synthetic pontoon beside the eastern end of the track."
+    }
+  ]
+}

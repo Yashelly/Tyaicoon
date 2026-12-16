@@ -15,6 +15,10 @@
     "date": "2026-12-16",
     "status": "Synthetic"
   },
+  "water_service_file": "water-service.json",
+  "water_checks": [
+    {"role": "surface", "type": "harbour", "at": [0, -0.001]}
+  ],
   "traffic": true,
   "intro_file": "intro.json",
   "credits_file": "credits.json",

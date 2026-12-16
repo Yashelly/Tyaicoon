@@ -110,6 +110,37 @@ try {
   await page.setViewportSize({width:390,height:780});
   await page.waitForTimeout(650);
   await shot('mobile');
+  if (options.includes('--harbor')) {
+    await page.setViewportSize({width:1050,height:690});
+    await page.keyboard.press('Escape');
+    const locateFerry = () => {
+      let position = null;
+      window.__viewer.debug.scene.traverseVisible(node => {
+        if (node.userData.feature?.properties?.role === 'route' && node.parent?.userData.inspectMoving) {
+          const {x,z} = node.parent.position;
+          position = {x,z};
+        }
+      });
+      return position;
+    };
+    const first = await page.evaluate(locateFerry);
+    assert(first, 'Expected the summer ferry');
+    await page.evaluate(async ({x,z}) => {
+      const cam = window.__viewer.camera;
+      await cam.flyTo({target:{x,z,y:cam.elevation(x,z)+1},distance:40,azimuth:0,polar:1.18},{instant:true});
+      await cam.settle();
+    }, first);
+    await page.waitForTimeout(600);
+    const second = await page.evaluate(locateFerry);
+    assert(second && Math.hypot(second.x-first.x,second.z-first.z)>0.1, 'Expected ferry movement');
+    await page.addStyleTag({content:'body * {visibility:hidden!important} #viewport canvas {visibility:visible!important}'});
+    await shot('ferry');
+    await page.goto(origin+'/?intro=0&perf=1&time=13:30'+query,{waitUntil:'domcontentloaded'});
+    await page.waitForFunction(()=>!!window.__viewer?.camera);
+    await page.evaluate(()=>window.__sceneReady);
+    assert.equal(await page.evaluate(locateFerry),null,'Unexpected ferry outside summer');
+    console.log('Verified seasonal ferry movement and absence outside summer');
+  }
   assert(loaded.some(url=>url.includes('-tiles/tile-')));
   assert.deepEqual(errors,[]);
   console.log('Rendered',loaded.length,'requests on loopback.');

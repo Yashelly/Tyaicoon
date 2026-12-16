@@ -81,13 +81,11 @@ def buildings(context, slots, args):
 
 @stage(
     "surfaces",
-    version=1,
+    version=2,
     reads=("terrain", "geography", "_geo_metrics", "buildings"),
-    writes=("terrain", "geography", "_geo_metrics", "hydrography"),
+    writes=("terrain", "geography", "_geo_metrics"),
 )
 def surfaces(context, slots, args):
-    from .hydrography import surface_levels, water_layer
-
     features = slots["geography"]["features"]
     if context.config.get("terrain_crossings"):
         from .terrain_crossings import correct
@@ -102,7 +100,15 @@ def surfaces(context, slots, args):
     from .layers import transit_sweep
 
     transit_sweep(context, slots, args)
+
+
+@stage("water", version=1, reads=("terrain", "geography"), writes=("geography", "hydrography"))
+def water_stage(context, slots, args):
+    from .hydrography import check_water, surface_levels, water_layer
+
+    features = slots["geography"]["features"]
     water = water_layer(features)
+    check_water(water, context.config.get("water_checks", []))
     if water["features"]:
         surface_levels(water, slots["terrain"])
         for f in features:
@@ -120,19 +126,22 @@ def land_cover(context, slots, args):
     )
 
 
-@stage("vegetation", version=1, reads=("geography",), writes=("geography", "vegetation"))
+@stage("vegetation", version=2, reads=("geography", "buildings", "land_cover"),
+       writes=("geography", "vegetation", "_tree_review"))
 def vegetation(context, slots, args):
-    from .vegetation import trees
+    from .vegetation import review_trees, trees
 
     features = slots["geography"]["features"]
-    slots["vegetation"] = dict(type="FeatureCollection", features=list(trees(features)))
+    rendered, slots["_tree_review"] = review_trees(
+        context.config, list(trees(features)), slots["geography"], slots["buildings"], slots["land_cover"])
+    slots["vegetation"] = dict(type="FeatureCollection", features=rendered)
     slots["geography"]["features"] = [f for f in features if f["properties"]["kind"] != "tree"]
 
 
 @stage(
     "assemble",
     version=1,
-    reads=("_geo_metrics", "_building_metrics", "_cover_metrics", "vegetation"),
+    reads=("_geo_metrics", "_building_metrics", "_cover_metrics", "vegetation", "_tree_review"),
     writes=("version", "title", "bbox", "metrics", "sources", "landmarks", "clock"),
 )
 def assemble(context, slots, args):
@@ -147,7 +156,7 @@ def assemble(context, slots, args):
         buildings=metrics,
         geography=slots["_geo_metrics"],
         land_cover=slots["_cover_metrics"],
-        vegetation=dict(count=len(slots["vegetation"]["features"])),
+        vegetation=dict(count=len(slots["vegetation"]["features"]), **slots["_tree_review"]),
     )
     if clock := cfg.get("clock"):
         from datetime import date

@@ -57,14 +57,14 @@ Run `./city municipal NAME --help` for each command's arguments. These are tools
 
 ## Where the district stages run
 
-The original pipeline used 27 named stages. The public district builder caches nine groups and runs validation, selected adapters and packaging around them. A stage name in this table identifies an operation. It does not imply that a survey with missing inputs has run.
+The original pipeline used 27 named stages. The public district builder caches ten groups and runs validation, selected adapters and packaging around them. A stage name in this table identifies an operation. It does not imply that a survey with missing inputs has run.
 
 | Original operations | Public implementation and check |
 | --- | --- |
 | `cover-fallback`, `surface` | [Regional relation helpers](../harness/refresh_land_cover.py), [classified point clouds](../harness/geography_lidar.py) and the terrain stage. Supply complete XML members. Review the gap report before adopting elevations. |
 | `geography`, `buildings` | [Map features](../harness/geography_osm.py) and [footprints](../harness/osm_footprints.py). Check clipped streets and whole intersecting footprints. |
 | `trolley-wires`, `transit-sweep`, `signal-supports`, `wire-spans` | [Optional layers](../harness/layers.py). Supply `trolley_wires` and a transit inventory, matched paths, `traffic_controls_file` or a support survey as appropriate. |
-| `terrain-crossings`, `sports`, `hydrography`, `water-scene` | [Surface processing](../harness/area_pipeline.py). Check embankments, sports grounds, underground channels and continuous water. Site-specific water corrections belong in local data. |
+| `terrain-crossings`, `sports`, `hydrography`, `water-scene` | [Surface processing](../harness/area_pipeline.py). Check embankments, sports grounds, underground channels and continuous water. The separate [water stage](WATER.md) follows terrain corrections. Site-specific water corrections belong in local data. |
 | `land-cover`, `vegetation`, `assemble` | Mapped parcels, trees, clock, sources and metrics. Add other vegetation sources through a local adapter. |
 | `fountains`, `architecture`, `fabric`, `education` | The architecture stage calls [specialised builders](BUILD.md#choose-the-builders-for-your-place) and optional [public art](../harness/monuments.py). Keep one treatment per target. |
 | `lighting`, `advertising` | [Lighting inventory](../harness/street_lighting.py), [support reconciliation](../harness/lighting_footprints.py), [advertising](../harness/outdoor_advertising.py) and [business signs](../harness/business_signs.py). Enable reviewed profiles explicitly. |

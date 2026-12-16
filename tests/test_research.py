@@ -38,9 +38,9 @@ class Research(CityCommands):
         self.assertEqual(before, self.ledger.read_bytes())
         self.cli("research", "review", self.study, "--area", "orchard")
         report = json.loads(self.report.read_text())
-        self.assertEqual(report["counts"], {"lead": 15})
+        self.assertEqual(report["counts"], {"lead": 16})
         self.assertTrue(
-            {"lidar", "road_fleet", "transit_fleet", "stories"}
+            {"water", "lidar", "road_fleet", "transit_fleet", "stories"}
             <= set(report["topics_without_input_or_reference"])
         )
         self.assertFalse(report["map_input_recorded"])
@@ -105,6 +105,11 @@ class Research(CityCommands):
         query = self.cli(*cmd, "-8.6", "41.1", "-8.5", "41.2")
         self.assertIn("[bbox:41.1,-8.6,41.2,-8.5]", query)
         self.assertIn("(._;>;);", query)
+        self.assertNotIn("relation[type=multipolygon][natural=water]", query)
+        extended = self.cli(*cmd, "-8.6", "41.1", "-8.5", "41.2", "--water")
+        self.assertIn("relation[type=multipolygon][natural=water]", extended)
+        self.assertIn("nwr[amenity=ferry_terminal]", extended)
+        self.assertIn("(._;>;);", extended)
         self.assertIn("Invalid WGS84", self.cli(*cmd, "2", "1", "1", "3", success=False))
 
     def test_inventory_and_incomplete_overpass_response(self):
@@ -116,6 +121,8 @@ class Research(CityCommands):
         path.write_text("""<osm><meta osm_base="2026-05-01T10:00:00Z"/>
           <node id="1"><tag k="amenity" v="fuel"/><tag k="brand" v="Test Oil"/></node>
           <node id="2"><tag k="amenity" v="fountain"/></node>
+          <node id="4"><tag k="amenity" v="ferry_terminal"/></node>
+          <way id="5"><tag k="natural" v="water"/><tag k="water" v="lake"/></way>
           <way id="3"><tag k="waterway" v="stream"/><tag k="tunnel" v="yes"/></way>
         </osm>""")
         cmd = ("research", "review", self.study, "--area", config)
@@ -124,6 +131,8 @@ class Research(CityCommands):
         self.assertEqual(inventory["fuel_networks"], {"Test Oil": 1})
         self.assertEqual(inventory["counts"]["underground_channel"], 1)
         self.assertEqual(inventory["counts"]["fountain"], 1)
+        self.assertEqual(inventory["counts"]["water_type_lake"], 1)
+        self.assertEqual(inventory["counts"]["ferry_terminal_or_pier"], 1)
         self.assertEqual(inventory["osm_base"], "2026-05-01T10:00:00Z")
         self.assertFalse(json.loads(self.report.read_text())["snapshot_date_matches"])
         path.write_text("<osm><remark>runtime error</remark></osm>")

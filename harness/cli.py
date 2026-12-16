@@ -69,6 +69,10 @@ def build(args):
     from .layers import finish
 
     finish(context, scene, args)
+    if service_file := config.get("water_service_file"):
+        from .hydrography import add_water_service
+
+        add_water_service(scene, json.loads(context.reference(service_file).read_text()))
     scene["experience"] = experience.derive(scene, config.get("experience"))
     experience.validate(scene["experience"], scene)
     if config.get("intro_file") or config.get("credits_file"):
@@ -204,6 +208,7 @@ def main():
     commands.add_parser("stages", help="List stages, versions and their dependencies.")
     for command, help_text in [
         ("export-tiles", "Tile a version 1 scene and verify the feature round trip."),
+        ("water", "Report open and buried water features in a built district or tiled scene."),
         ("verify", "Check a scene or bundle and its file hashes."),
         ("preview", "Draw a static SVG map of a version 1 scene."),
         ("package", "Stage a local preview site and a verified version 3 bundle for a viewer."),
@@ -217,10 +222,25 @@ def main():
             sub.add_argument("--facts", type=Path, help="Use a checked municipal facts or cards folder.")
         if command == "export-tiles":
             sub.add_argument("--city", help="Optional area configuration for tile size and shared origin.")
+        if command == "water":
+            for role in ("surface", "channel"):
+                sub.add_argument(f"--expect-{role}", action="append", default=[], metavar="TYPE",
+                                 help=f"Require a non-buried {role} of this type. Repeat for more types.")
         if command == "verify":
             sub.add_argument("--against", help="Compare tiles with the original version 1 scene.")
+    from . import quality
+
+    quality.register(commands)
+    from . import visible_city
+
+    visible_city.register(commands.add_parser("refine", help="Apply reviewed changes to a joined atlas and its tiles."))
     args = parser.parse_args()
     try:
+        if args.command == "refine":
+            visible_city.assemble(args.profile, args.base, args.output, args.passes)
+            return
+        if args.command == "qa":
+            parser.exit(quality.command(args))
         if args.command in {"intro", "credits"}:
             presentation.create(args)
         elif args.command == "track":
@@ -238,7 +258,7 @@ def main():
             if args.action == "start":
                 research.start(args)
             elif args.action == "query":
-                print(research.map_query(args.bbox))
+                print(research.map_query(args.bbox, water=args.water))
             else:
                 research.review(args.folder, load_area(args.area) if args.area else None)
         elif args.command == "play":
@@ -255,7 +275,18 @@ def main():
                 )
         else:
             path = scene_tiles.resolve_scene(args.scene)
-            if args.command == "export-tiles":
+            if args.command == "water":
+                from .hydrography import check_water
+
+                scene = json.loads(path.read_text())
+                if scene.get("version") not in (1, 3) or "bbox" not in scene:
+                    raise ValueError("Expected a district or tiled scene")
+                checks = [dict(role=role, type=kind)
+                          for role in ("surface", "channel")
+                          for kind in getattr(args, "expect_" + role)]
+                layer = scene.get("hydrography", {"features": []})
+                print(json.dumps(check_water(layer, checks), indent=2))
+            elif args.command == "export-tiles":
                 export(path, args.out, args.city)
             elif args.command == "package":
                 package(path, args.out, engine=args.engine, facts=args.facts)

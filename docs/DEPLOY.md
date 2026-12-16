@@ -2,7 +2,7 @@
 
 [Text to City](../README.md) · [Research](RESEARCH.md) · [Build guide](BUILD.md) · [Scene format](SCENES.md)
 
-Start with a local preview. The [included browser game](../game/README.md) and other compatible applications can read the same district files. The [Vilnius site](https://vilnius-tycoon.vitkash.workers.dev/) uses a separately built viewer and versioned scene assets. This guide follows that pattern with the fictional harbor.
+Start with a local preview. The [included browser game](../game/README.md) and other compatible applications can read the same district files. The [Vilnius site](https://thevilnius.com/) uses a separately built viewer and versioned scene assets. This guide follows that pattern with the fictional harbor.
 
 ## 1. Stage a local release
 

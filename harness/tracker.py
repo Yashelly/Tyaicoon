@@ -14,7 +14,8 @@ STAGES = {
     "brief": "Place, date, boundaries and recognisable views",
     "research": "Source availability, coverage and reuse terms",
     "survey": "Buildings, landmarks, street furniture and local inventories",
-    "terrain": "LiDAR, ground, water and coverage gaps",
+    "terrain": "LiDAR, ground and coverage gaps",
+    "water": "Water surfaces, banks, flow, crossings and seasonal navigation",
     "buildings": "Ordinary roofs, landmarks and courtyards",
     "streets": "Roads, crossings, bridges and signals",
     "details": "Fountains, art, schools, shops, parks and lighting",
@@ -116,6 +117,9 @@ def update(data, key, *, label=None, status=None, progress=None, note=None, next
         if key in tasks:
             raise ValueError(f"{key} already exists. Omit --label when updating it")
         tasks[key] = dict(label=clean(label), status="backlog")
+    if key not in tasks and key in STAGES:
+        # Older studies gain a new stage on its first explicit update, never on a read.
+        tasks[key] = dict(label=STAGES[key], status="todo")
     if key not in tasks:
         raise ValueError(f"Unknown task {key}. Use --label to create it")
     item = tasks[key]

@@ -15,7 +15,7 @@ Use a separate study folder. Run from the repository root after [setup](../READM
   --language Portuguese --out ../porto-study
 ```
 
-`BRIEF.md` contains fifteen starting searches. Add the original request, local names, target date, first extent, reference views and open questions. `sources.json` starts with fifteen unverified leads. Reuse an existing study by editing its files and running `review`. The CLI leaves web searches and decisions to the person or coding agent running it. Use [the complete field checklist](FIELDWORK.md) for all 15 topics, including fleets, local stories and public art.
+`BRIEF.md` contains sixteen starting searches. Add the original request, local names, target date, first extent, reference views and open questions. `sources.json` starts with sixteen unverified leads. Reuse an existing study by editing its files and running `review`. The CLI leaves web searches and decisions to the person or coding agent running it. Use [the complete field checklist](FIELDWORK.md) for all 16 topics, including fleets, local stories and public art.
 
 The same command starts a [local tracker](TRACKING.md). Read `PROGRESS.md` and update it through `./city track ../porto-study`. Keep the log and evidence with the study. A source review reports the fields it checked. The agent records what that review establishes.
 
@@ -29,7 +29,8 @@ Translate queries into the local language. Search the city and district first, t
 | Terrain | National mapping agency, elevation and LiDAR portals | Bare-earth grid, units, horizontal CRS and vertical datum. Surface models can include roofs and trees. |
 | Buildings | Planning office, heritage register, building surveys, recent aerial views | Eaves, ridges, floors, courtyard holes and distinctive silhouettes. Sample ordinary roofs as well as landmarks. |
 | Mobility | Street authority, transit operator, [Mobility Database](https://mobilitydatabase.org/) | Lanes, bridges, stop positions and [GTFS Schedule](https://gtfs.org/documentation/schedule/reference/) for the target service date. Separate schedules from live observations. |
-| Landscape | Parks department, water agency, public works | Tree inventory, riverbanks, channels and ornamental fountains. Check buried streams and both dry and operating fountain views. |
+| [Water](WATER.md) | Catchment and navigation authorities, ferry operators | Look for river surfaces and axes, lakes, ponds, canals, culverts, islands, piers and dated seasonal service. |
+| Landscape | Parks department and public works | Tree inventory, ground cover and ornamental fountains. Check dry and operating views. |
 | Lighting | City lighting operator, bridge drawings, dated street views | Compare supports with bridge outlines and above-ground footprints. Separate poles, attached lights and unresolved positions. |
 | Places | Education registers, operator directories, municipal inventories | Kindergartens, schools, campuses, shops, public art and fuel networks. Retain wings and courts. Check storefronts, canopy, pumps and signs from a typical viewing distance. |
 | Imagery | National orthophotos, local archives, [Wikimedia Commons](https://commons.wikimedia.org/wiki/Commons:Reusing_content_outside_Wikimedia) | Viewpoint, capture date, author, licence and permissible use for each image. Record which details the view actually supports. |
@@ -107,4 +108,4 @@ On the 15 December 2026 [OpenStreetMap](https://www.openstreetmap.org/copyright)
 
 The first preview showed streets down to the quay, yet the Douro surface was missing. The water area in the extract was a fountain. One mapped stream segment ran underground. A count of water features alone would have missed the problem.
 
-Before calling the waterfront complete, obtain the full river polygon, check the slope against a terrain model and compare the ordinary roofs with dated images. Show the user the first preview, flag the estimates and explain what the next pass will change. Repeat the build and compare scene hashes before [connecting a viewer](DEPLOY.md).
+See the [water workflow](WATER.md) for the optional `--water` query and checks on the finished scene. Before calling the waterfront complete, obtain the full river polygon, check the slope against a terrain model and compare the ordinary roofs with dated images. Show the user the first preview, flag the estimates and explain what the next pass will change. Repeat the build and compare scene hashes before [connecting a viewer](DEPLOY.md).
