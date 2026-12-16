@@ -639,15 +639,16 @@ async function loadViewer(data, baseUrl) {
     document.documentElement.style.setProperty('--start-sky', hexColor(opening.background));
   }
   const openingSun = opening ? new THREE.Vector3(opening.sun.vector.x, opening.sun.vector.y, opening.sun.vector.z) : DEFAULT_SUN;
-  // The traffic network and the transit timetable are downloaded and parsed while the first tiles are built
-  // (docs/MUNICIPAL.md R5); they are awaited below, where they were requested before. loadTrafficState
-  // keeps one load per network and date, so the call below receives this same load. Requested just after the
-  // opening view's tile files (openTiles), so those are first in the browser's request queue (R8). `later`: the
-  // timetable, which the playable frame does not need, waits for it (the near tiles and the base layer downloaded).
+  // The interactive map never waits on the fleet on a phone. Keep eager, deterministic
+  // loading for survey, screenshots and scenes without the streaming base layer.
+  const deferFleet = profile.leanTiles && !surveyMode && !perfFlags.shots && !introFlag &&
+    !params.has('trip') && !params.has('stop') && data.version === 3 &&
+    data.base?.version === 1 && params.get('base') !== '0';
+  const hasService = profile.transit && clockData.liveTransit && clockData.liveTransit.date === clockData.clock?.date;
   const startNetworkLoads = (later = null) => {
     if (!clockData.clock) return;
     if (laneTraffic) loadTrafficState(clockData,baseUrl,driverLimits)?.catch(() => {});
-    if (profile.transit && clockData.liveTransit && clockData.liveTransit.date===clockData.clock.date) {
+    if (hasService) {
       if (later) later.then(() => prefetchService(clockData.liveTransit,baseUrl));
       else prefetchService(clockData.liveTransit,baseUrl);
     }
@@ -670,7 +671,7 @@ async function loadViewer(data, baseUrl) {
     // ?arrive=a|b|c: how a building arrives (massing-arrive.js); off by default.
     // Normal flights share one scan between preview and detail. ?directScan=0 restores the previous overlay.
     options: {look: params.get('massingLook') ?? undefined, arrive: params.get('arrive') ?? '1', arriveSlow: params.get('arriveSlow') ?? undefined,
-      intro: introFlag, direct: params.get('directScan') !== '0',
+      focusOpening: deferFleet, intro: introFlag, direct: params.get('directScan') !== '0',
       ...(params.has('canopyFar') ? {canopyFar: Number(params.get('canopyFar'))} : {})}});
   function startPostcard(streaming) {
     const card=window.__postcard;
@@ -836,13 +837,13 @@ async function loadViewer(data, baseUrl) {
     startPostcard(streaming);
     const gate = early ? streaming.builder.prefetchGate?.() : null;
     downloadGate = gate;
-    startNetworkLoads(gate);
+    if (!deferFleet) startNetworkLoads(gate);
     // Advertising images are not needed for the playable frame either.
     if (gate) deferCreatives(gate);
     // With the base layer drawn under the tiles not loaded yet, the viewer opens once the near tiles are built
     // and the HLOD parents beyond them fade in as they arrive (docs/MUNICIPAL.md R8).
-    return Boolean(early);
-  });
+    return early;
+  }, deferFleet);
   // Review aid (docs/evidence/night-look/REPORT.md, start in time): ?holdViewer=<ms> keeps the early base frames
   // on screen that long before the viewer takes over, as on a phone whose tile workers are slower than the base
   // file. No effect without the parameter.
@@ -1192,17 +1193,12 @@ async function loadViewer(data, baseUrl) {
     controls, camera, reducedMotion, button:element('ride-button'),
     getTransit:()=>scheduled, onStart:()=>detailsView?.close()
   }) : null;
-  loadStep('Loading road traffic');
-  // null, not false, without the lane simulation: the estimated flow and transit test it with ?. (road-traffic.js).
-  const loadedTraffic=(clock && laneTraffic && await loadTrafficState(clockData,baseUrl,driverLimits).catch(error=>{
-    if(!localLanes)throw error;
-    console.warn('Using estimated traffic after a lane load failure',error.message);
-    return null;
-  })) || null;
-  const operatingTraffic=localLanes && !loadedTraffic?.bubbleLanePaths ? null : loadedTraffic;
+  let traffic = null, operatingTraffic = null, farTraffic = null, lastFarFrame = 0;
+  let discarded = false, fleetPending = Boolean(deferFleet), awaitingBus = Boolean(clock && hasService);
   // Safari can reuse WebContent on reload. Retire this view's workers and GPU resources before
   // the next view starts. Neither a background tab nor a cached page is leaving permanently.
   if (!surveyMode && profile.leanTiles) onPageDiscard(() => {
+    discarded = true;
     operatingTraffic?.dispose?.();
     base?.stopWorker();
     nearGround?.stopWorkers();
@@ -1211,32 +1207,45 @@ async function loadViewer(data, baseUrl) {
     streaming.manager.dispose();
     renderer.dispose();
   });
-  const traffic=clock && profile.traffic && [1,2].includes(data.roadTraffic?.version) ? streetTraffic({
-    sunVector,simulation:operatingTraffic,vehicleFootprints:()=>[...(scheduled?.trafficObstacles()??[]),...displayBodies.flat()],
-    transitDrawn:()=>clockData.liveTransit?.date!==clockData.clock?.date || Boolean(scheduled?.drawn),
-    profile:data.roadTraffic,date:clockData.clock.date,model,streaming,controls,clock,scene,minPixels:profile.vehicleMinPixels,
-    drawMetres:profile.vehicleDrawMetres,nearCapacity:profile.vehicleNearCapacity,farCapacity:profile.vehicleFarCapacity,
-    repeatable:perfFlags.shots}) : null;
-  // One table for local estimates and distant traffic. Keep the legacy lane comparison
-  // isolated, and retain the profile estimate on scenes without the optional files.
-  let farTraffic = null, lastFarFrame = 0;
-  if (traffic && !surveyMode && data.farTraffic && (params.get('farTraffic') === '1' ||
-      ((!laneTraffic || localLanes) && params.get('farTraffic') !== '0'))) {
-    Promise.all([import('./far-traffic.js'), base?.ready]).then(([{createFarTraffic}]) => createFarTraffic({
-      manifest: data.farTraffic, baseUrl, scene, project: lonLat => model.project(lonLat), origin: data.origin,
-      elevation: (x, z) => base?.elevation(x, z) ?? model.elevation(x, z),
-      target: () => controls.target, capacity: Math.min(4096,profile.vehicleFarCapacity*8),
-      nearMetres: () => traffic?.drawDistance?.() ?? profile.vehicleDrawMetres,
-      depthTest: params.get('farTrafficDepth') !== '0',  // ?farTrafficDepth=0: drawn over everything (a check)
-    })).then(async created => {
-      farTraffic = created;
-      if ((!laneTraffic || localLanes) && params.get('streetDensity') !== '0') {
-        const {streetDensity} = await import('./street-density.js');
-        traffic.setDensity(streetDensity(created.table, model.project));
-      }
-      render();
-    }).catch(error => console.warn('Far traffic unavailable:', error));
+  async function installTraffic() {
+    loadStep('Loading road traffic');
+    // null, not false, without the lane simulation: the estimated flow and transit test it with ?. (road-traffic.js).
+    const loadedTraffic=(clock && laneTraffic && await loadTrafficState(clockData,baseUrl,driverLimits).catch(error=>{
+      if(!localLanes && !deferFleet)throw error;
+      console.warn('Using estimated traffic after a lane load failure',error.message);
+      return null;
+    })) || null;
+    if (discarded) { loadedTraffic?.dispose?.(); return; }
+    operatingTraffic=localLanes && !loadedTraffic?.bubbleLanePaths ? null : loadedTraffic;
+    if (loadedTraffic && !operatingTraffic) loadedTraffic.dispose?.();
+    traffic=clock && profile.traffic && [1,2].includes(data.roadTraffic?.version) ? streetTraffic({
+      sunVector,simulation:operatingTraffic,vehicleFootprints:()=>[...(scheduled?.trafficObstacles()??[]),...displayBodies.flat()],
+      transitDrawn:()=>!awaitingBus || Boolean(scheduled?.drawn),
+      profile:data.roadTraffic,date:clockData.clock.date,model,streaming,controls,clock,scene,minPixels:profile.vehicleMinPixels,
+      drawMetres:profile.vehicleDrawMetres,nearCapacity:profile.vehicleNearCapacity,farCapacity:profile.vehicleFarCapacity,
+      repeatable:perfFlags.shots}) : null;
+    // One table for local estimates and distant traffic. Keep the legacy lane comparison
+    // isolated, and retain the profile estimate on scenes without the optional files.
+    if (traffic && !surveyMode && data.farTraffic && (params.get('farTraffic') === '1' ||
+        ((!laneTraffic || localLanes) && params.get('farTraffic') !== '0'))) {
+      Promise.all([import('./far-traffic.js'), base?.ready]).then(([{createFarTraffic}]) => createFarTraffic({
+        manifest: data.farTraffic, baseUrl, scene, project: lonLat => model.project(lonLat), origin: data.origin,
+        elevation: (x, z) => base?.elevation(x, z) ?? model.elevation(x, z),
+        target: () => controls.target, capacity: Math.min(4096,profile.vehicleFarCapacity*8),
+        nearMetres: () => traffic?.drawDistance?.() ?? profile.vehicleDrawMetres,
+        depthTest: params.get('farTrafficDepth') !== '0',  // ?farTrafficDepth=0: drawn over everything (a check)
+      })).then(async created => {
+        if (discarded) return;
+        farTraffic = created;
+        if ((!laneTraffic || localLanes) && params.get('streetDensity') !== '0') {
+          const {streetDensity} = await import('./street-density.js');
+          traffic.setDensity(streetDensity(created.table, model.project));
+        }
+        render();
+      }).catch(error => console.warn('Far traffic unavailable:', error));
+    }
   }
+  if (!deferFleet) await installTraffic();
   // Shader warm-up (docs/MUNICIPAL.md): the first visible frame waits until the programs of the scene
   // built so far are linked off the main thread; tiles added later are compiled when they arrive, and
   // templates registered by feature modules (warmup.js) at idle.
@@ -1261,13 +1270,15 @@ async function loadViewer(data, baseUrl) {
   // status stays until scene-ready, as before.
   let viewPlaced;
   const placed = new Promise(resolve => { viewPlaced = resolve; });
-  Promise.all([firstCompile, placed]).then(() => requestAnimationFrame(() => requestAnimationFrame(() => {
+  const firstPlayable = Promise.all([firstCompile, placed]).then(() => new Promise(resolve => {
+    requestAnimationFrame(() => requestAnimationFrame(resolve));
+  })).then(() => {
     playable();
     loadSteps.push({step: 'Playable', ms: Math.round(performance.now())});
     if (surveyMode) return;
     mapStatus.hidden = true;
     mapStatus.classList.remove('status-corner');
-  })));
+  });
   // After the other listeners of the same event have added their objects (stops, fleet, lighting).
   if (!streaming.v1Scene) streaming.onChange(event => {
     if (event.type !== 'added') return;
@@ -1555,7 +1566,7 @@ async function loadViewer(data, baseUrl) {
   exposeViewer({views: [...views.values()], ready: async () => { await settleView(); await settleShadows(); },
     setView: async (key, useApproach) => { setView(key, useApproach); await settleView(); await settleShadows(); },
     kindOf: view => groupOf(view)[2],
-    vehiclesSettled: () => (!traffic || traffic.synced?.() !== false) && (!scheduled || scheduled.synced?.() !== false)});
+    vehiclesSettled: () => !fleetPending && (!traffic || traffic.synced?.() !== false) && (!scheduled || scheduled.synced?.() !== false)});
   element('zoom-in').addEventListener('click', () => controls.zoomBy(0.7));
   element('zoom-out').addEventListener('click', () => controls.zoomBy(1 / 0.7));
   // Compass: click turns north up, double-click returns home; the Home key also returns home.
@@ -2531,17 +2542,18 @@ async function loadViewer(data, baseUrl) {
     const stop = [...platforms.values()].find(f => f.properties.platformCode === data.vehicleFleet.demo.platform);
     return Boolean(stop && model.streetSpace.userData.stopFrames.has(stop.id));
   };
+  function syncDisplayBodies(groups) {
+    displayBodies = groups;
+    if (!operatingTraffic) return;
+    operatingTraffic.setDisplayBodies(groups.map(parts => parts.map(rect => {
+      const [x,z] = operatingTraffic.net.project(model.unproject(rect.x,rect.z));
+      return {...rect,x,z};
+    })));
+  }
   const installFleetWhenLoaded = () => {
     if (fleetPreview || data.vehicleFleet?.version !== 1 || !fleetStopLoaded()) return;
     fleetPreview = installFleet({fleet:data.vehicleFleet,scene,model,platforms,roads:sceneFeatures('geography'),camera,controls,render,
-      onDisplayChange(groups){
-        displayBodies=groups;
-        if(!operatingTraffic)return;
-        operatingTraffic.setDisplayBodies(groups.map(parts=>parts.map(rect=>{
-          const [x,z]=operatingTraffic.net.project(model.unproject(rect.x,rect.z));
-          return {...rect,x,z};
-        })));
-      }});
+      onDisplayChange:syncDisplayBodies});
   };
   installFleetWhenLoaded();
   // Version 3: stops of tiles loaded later join the picker; the fleet display follows its stop's tile.
@@ -2558,19 +2570,6 @@ async function loadViewer(data, baseUrl) {
     }
     installFleetWhenLoaded();
   });
-  if (profile.transit && clock && clockData.liveTransit && clockData.liveTransit.date===clockData.clock?.date) {
-    loadStep('Loading the transit timetable');
-    // Not before the near tiles and the base layer have downloaded (R8): the playable frame does not need it.
-    if (downloadGate) await downloadGate;
-    scheduled=await streetTransit({data,baseUrl,scene,model,traffic:operatingTraffic,streaming,
-      drawMetres:profile.vehicleDrawMetres,nearCapacity:profile.transitNearCapacity,repeatable:perfFlags.shots,
-      // transitFollow (on by default; ?transitFollow=0 for the bare timetable): timetable transit follows along its
-      // paths when the lane simulation is off.
-      follow:profile.transitFollow!==false && new URLSearchParams(location.search).get('transitFollow')!=='0',
-      trafficDisplayTime:()=>traffic?.displayTime(clock.seconds()),
-
-      roads:streaming.v1Scene ? sceneFeatures('geography') : () => sceneFeatures('geography'),camera,controls,clock});
-  }
   function toggleMode(mode) {
     changeMode(mode);
     const url = new URL(location.href);
@@ -2601,6 +2600,39 @@ async function loadViewer(data, baseUrl) {
   }
   creditsFor(data);
   resizeCanvas();
+  if (deferFleet) {
+    await firstPlayable;
+    if (discarded) return;
+    // The opening shot can be skipped from this frame. Keep loading in the
+    // background during the optional camera pull-out, with one state for both fleets.
+    if (clock && hasService) prefetchService(clockData.liveTransit,baseUrl);
+    await installTraffic();
+    if (discarded) return;
+    if (displayBodies.length) syncDisplayBodies(displayBodies);
+    render();
+  }
+  if (awaitingBus) {
+    loadStep('Loading the transit timetable');
+    // Not before the near tiles and the base layer have downloaded (R8): the playable frame does not need it.
+    if (!deferFleet && downloadGate) await downloadGate;
+    scheduled=await streetTransit({data,baseUrl,scene,model,traffic:operatingTraffic,streaming,
+      drawMetres:profile.vehicleDrawMetres,nearCapacity:profile.transitNearCapacity,repeatable:perfFlags.shots,
+      // transitFollow (on by default; ?transitFollow=0 for the bare timetable): timetable transit follows along its
+      // paths when the lane simulation is off.
+      follow:profile.transitFollow!==false && new URLSearchParams(location.search).get('transitFollow')!=='0',
+      trafficDisplayTime:()=>traffic?.displayTime(clock.seconds()),
+
+      roads:streaming.v1Scene ? sceneFeatures('geography') : () => sceneFeatures('geography'),camera,controls,clock}).catch(error => {
+        if (!deferFleet) throw error;
+        console.warn('Transit timetable unavailable:', error);
+        return null;
+      });
+    if (discarded) return;
+    awaitingBus = Boolean(scheduled);
+    if (deferFleet && scheduled) document.dispatchEvent(new Event('city-time-change'));
+    render();
+  }
+  fleetPending = false;
   loadStep('Loading the tiles in view');
   await settleView({keepMoved: true});
   await waterInstalled;
@@ -2796,7 +2828,7 @@ async function loadViewer(data, baseUrl) {
 // ?heavyBuilds=, ?heavyMb=, ?startAllowanceMb= and ?minShow= override the phone's tile loading rules (tuning);
 // ?tileCeilingMb= its ceiling (memory measurements: a high ceiling loads every wanted tile, so the tile set does not
 // depend on arrival order).
-async function openTiles(data, baseUrl, scene, primeView = () => null, onStreaming = null) {
+async function openTiles(data, baseUrl, scene, primeView = () => null, onStreaming = null, deferOpening = false) {
   const poolCap = profile.tileWorkersMax < workerCount() ? profile.tileWorkersMax : undefined;
   const workers = params.has('workers') ? Number(params.get('workers')) : poolCap;
   const budgetMb = Number(params.get('tileBudgetMb')) > 0 ? Number(params.get('tileBudgetMb')) : profile.tileBudgetMb;
@@ -2835,9 +2867,15 @@ async function openTiles(data, baseUrl, scene, primeView = () => null, onStreami
     streaming.manager.prioritizeOpening(keys);
     card.stop.signal.addEventListener('abort', () => streaming.manager.prioritizeOpening([]), {once:true});
   }
-  const requested = streaming.startDownloads(aspect(), view);
+  const focusOpening = keys.length > 0 && deferOpening;
+  const requested = streaming.startDownloads(aspect(), view, focusOpening);
   const firstTiles = keys.filter(key => requested.includes(key));
   const standIn = onStreaming?.(streaming);
+  // Only the landmark and camera tiles are needed for the opening shot. Reserve the
+  // other connections for terrain and nearby houses, then finish the same pinned set.
+  if (focusOpening && firstTiles.length && standIn?.base) {
+    streaming.manager.holdLeaves(standIn.base.downloaded);
+  }
   loadStep('Loading the tiles of the opening view');
   await streaming.prime(aspect(), view, {near: Boolean(standIn), firstTiles});
   if (card) streaming.manager.prioritizeOpening([]);

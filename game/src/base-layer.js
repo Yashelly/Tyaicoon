@@ -334,7 +334,8 @@ export function createBaseLayer({manifest, baseUrl, frame, manager, renderer, sc
     const TINTS = {warm: [255, 184, 107], neutral: [242, 230, 209], cool: [179, 209, 255]};
     const lit = nightStructures.points.filter(p => p.kind === 'building')
       .map(p => [...p.point, ...(TINTS[p.tint] ?? TINTS.warm).map(v => Math.round(v * Math.min(1, p.strength ?? .5)))]);
-    worker.postMessage({url, size: maxSize, releaseTextureData, ...(lit.length && {lit})});
+    const overviewFile = releaseTextureData ? entry.ground_imagery?.overview?.file : null;
+    worker.postMessage({url, overviewFile, size: maxSize, releaseTextureData, ...(lit.length && {lit})});
   });
 
   function build(meta, values, map, backdrop) {

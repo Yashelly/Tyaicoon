@@ -130,3 +130,23 @@ python3 deploy/scene_assets.py fetch --source output/rehearsal --lock output/reh
 ```
 
 Substitute the real bundle and a fresh destination. The packer selects runtime assets from the manifest, verifies content hashes and keeps the optional transit junction reference. It can include a facts bundle, far traffic, ground images, near-ground maps and baked parents. The lock records the archive name, SHA-256, byte count and target. Review the build for stale references and redistribution rights before uploading. Keep the release source separate from credentials. A traffic-only update must target the exact base scene. The overlay tool validates the input hashes before installation. The rehearsal never publishes the site.
+
+### Prepare a smaller first load
+
+After restoring a verified tiled scene and installing any traffic overlay, run
+`python3 deploy/scene_assets.py startup output/restored/generated/harbor-tiles`
+on the staged website. Run it before checking or publishing the finished files.
+Keep the original archive for research, coverage calculations and rollback.
+The web manifest carries the aggregate height legend and the references used in
+credits. Per-area build reports stay in the archive. This step also adds an
+optional gzip variant of the distant traffic table. Serve that binary unchanged.
+The viewer shares one download between the simulator and the distant view, and
+can still use the original file if streaming decompression is unavailable.
+
+On a mobile game view with a tiled base, the opening landmark, camera tiles
+and nearby houses have priority. Lane and timetable downloads start after
+`playable`. The `scene-ready` mark still waits for the full initial view.
+Check a new browser session with network throttling. Verify camera movement
+while fleet requests are delayed, then verify both traffic layers and the
+source register. Record the time to the first interactive map separately
+from completion of the opening animation and arrival of the fleet.

@@ -17,6 +17,8 @@ size and hash, and unpacks it; any mismatch or missing archive stops the deploy 
 """
 
 import argparse
+import gzip
+import re
 import hashlib
 import json
 import os
@@ -161,9 +163,67 @@ def pack_folder(folder, archive):
     return archive
 
 
+def startup_assets(folder):
+    """Derive a web manifest after archive validation. Leave the source archive and raw table intact."""
+    folder = Path(folder)
+    path = folder / "scene.json"
+    if path.is_symlink():
+        raise ValueError("Expected an unpacked scene manifest")
+    scene = json.loads(path.read_bytes())
+    if scene.get("version") != 3 or scene.get("kind") != "city-tiles":
+        raise ValueError("Expected a tiled city")
+
+    # Mirror legendCounts and credit-sources.collect. Keep URL order for duplicate attributions.
+    metrics = scene.get("metrics")
+    if isinstance(metrics, dict):
+        counts, urls = {}, {}
+        for record in ([metrics] if "buildings" in metrics else metrics.values()):
+            if not isinstance(record, dict):
+                continue
+            for key, value in (record.get("buildings") or {}).get("height_status_counts", {}).items():
+                counts[key] = counts.get(key, 0) + value
+
+        def collect(value):
+            if isinstance(value, str):
+                for url in re.findall(r'https?://[^\s"<>]+', value):
+                    urls[url] = None
+            elif isinstance(value, dict):
+                for item in value.values():
+                    collect(item)
+            elif isinstance(value, list):
+                for item in value:
+                    collect(item)
+
+        collect(metrics)
+        scene["metrics"] = {"references": list(urls)}
+        if counts:
+            scene["metrics"]["buildings"] = {"height_status_counts": counts}
+
+    table = (scene.get("farTraffic") or {}).get("table")
+    if table:
+        name = table["file"]
+        if not re.fullmatch(r"far-traffic-[0-9a-f]{16}\.bin", name) or (folder / name).is_symlink():
+            raise ValueError("Invalid traffic table filename")
+        raw = (folder / name).read_bytes()
+        if len(raw) != table["bytes"] or hashlib.sha256(raw).hexdigest() != table["sha256"]:
+            raise ValueError("Traffic table failed verification")
+        encoded = gzip.compress(raw, compresslevel=6, mtime=0)
+        digest = hashlib.sha256(encoded).hexdigest()
+        # Opaque content type avoids transparent decoding by a host or browser.
+        target = folder / f"traffic-gzip-{digest[:16]}.bin"
+        if target.is_symlink():
+            raise ValueError("Refusing linked traffic output")
+        target.write_bytes(encoded)
+        table["gzip"] = dict(file=target.name, bytes=len(encoded), sha256=digest)
+    path.write_text(json.dumps(scene, separators=(",", ":"), ensure_ascii=False, allow_nan=False) + "\n",
+                    encoding="utf-8")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
+    startup = commands.add_parser("startup", help="Prepare an unpacked web scene for first load")
+    startup.add_argument("folder", type=Path)
     lock = commands.add_parser("lock")
     lock.add_argument("archive", type=Path)
     lock.add_argument("--target", required=True)
@@ -183,7 +243,9 @@ def main(argv=None):
     check.add_argument("--lock", type=Path, default=LOCK)
     args = parser.parse_args(argv)
     try:
-        if args.command == "lock":
+        if args.command == "startup":
+            startup_assets(args.folder)
+        elif args.command == "lock":
             entry, named = lock_archive(args.archive, args.target, args.release, args.lock)
             print(f"Locked {named.name} ({entry['bytes']} bytes) for {entry['target']}")
         elif args.command == "pack-folder":

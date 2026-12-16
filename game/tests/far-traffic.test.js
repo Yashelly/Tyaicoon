@@ -117,3 +117,35 @@ test('far window caps work and revisits a cell with stable identities',()=>{
   assert.deepEqual(select(100,100),[0,1]);
   assert.deepEqual(select(-15000,100),[]);
 });
+
+test('traffic table uses one transfer and yields independent simulator and renderer buffers', async () => {
+  const {trafficTable,prefetchTable} = await import('../src/traffic-table.js');
+  const {gzipSync} = await import('node:zlib');
+  const bytes = new TextEncoder().encode('VTFT'.repeat(200));
+  const compressed = gzipSync(bytes);
+  const ref = {file:'raw.bin',bytes:bytes.length,gzip:{file:'packed.bin',bytes:compressed.length}};
+  const root = 'https://example.org/city/';
+  const urls = [];
+  const request = async url => {
+    urls.push(url);
+    return new Response(url.endsWith('/packed.bin') ? compressed : bytes);
+  };
+  prefetchTable(ref,root,request);
+  const first = await trafficTable(ref,root,request);
+  structuredClone(first,{transfer:[first]});
+  const second = await trafficTable(ref,root,request);
+  assert.deepEqual(new Uint8Array(second),bytes);
+  assert.deepEqual(urls,[root+'packed.bin']);
+  const plain = await trafficTable({...ref,gzip:null},root,request);
+  assert.deepEqual(new Uint8Array(plain),bytes);
+  assert.equal(urls.at(-1),root+'raw.bin');
+  const fallback = await trafficTable({...ref,gzip:{file:'missing.bin'}},root,
+    url => url.endsWith('/missing.bin') ? new Response(null,{status:404}) : request(url));
+  assert.deepEqual(new Uint8Array(fallback),bytes);
+  const {createHash} = await import('node:crypto');
+  const expected = createHash('sha256').update(bytes).digest('hex');
+  const wrong = gzipSync(new Uint8Array(bytes.length));
+  const recovered = await trafficTable({...ref,sha256:expected,gzip:{file:'wrong.bin',bytes:wrong.length}},root,
+    url => url.endsWith('/wrong.bin') ? new Response(wrong) : request(url));
+  assert.deepEqual(new Uint8Array(recovered),bytes);
+});
