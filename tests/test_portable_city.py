@@ -120,6 +120,25 @@ class PortableCity(CityCommands):
         built = json.loads((self.output / "orchard/scene.json").read_text())
         self.assertEqual(set(built["terrain"]["elevations"]), {70})
         self.assertEqual(built["buildings"]["features"][0]["properties"]["height_m"], 12)
+        data["lidar"]["surface_crs"] = "EPSG:32630"
+        data["terrain_detail_normal"] = dict(bbox=scene["bbox"], width=32, height=32, fade_m=10)
+        profile.write_text(json.dumps(data))
+        detailed = self.root / "surface"
+        self.cli("lidar", profile, "--out", detailed)
+        self.build(detailed / "area.json", "--tiles", "--preview")
+        district = json.loads((self.output / "orchard/scene.json").read_text())
+        self.assertEqual(set(district["terrain"]["elevations"]), {70})
+        self.assertEqual(district["terrain_detail_height"]["origin_m"], 70)
+        bundle = self.output / "orchard-tiles"
+        manifest = json.loads((bundle / "scene.json").read_text())
+        leaves = [json.loads((bundle / t["file"]).read_text()) for t in manifest["tiles"]]
+        self.assertTrue(any("terrain_detail_normal" in leaf and "terrain_detail_height" in leaf
+                            for leaf in leaves))
+        self.cli("verify", bundle, "--against", self.output / "orchard")
+        data["lidar"].update(cell_m=1, max_gap_m=2)
+        profile.write_text(json.dumps(data))
+        self.assertIn("max_gap_m", self.cli("lidar", profile, "--out", self.root / "holes", success=False))
+        data["lidar"].update(cell_m=6, max_gap_m=15)
         data["lidar"]["crs"] = "EPSG:3857"
         profile.write_text(json.dumps(data))
         self.assertIn(

@@ -43,7 +43,7 @@ ALL = "*"
 MANIFEST_VERSION = 1
 DEFAULT_CAP_BYTES = 2 * 1024**3
 KEEP_RUNS = 2
-HARNESS = Path(__file__).resolve().parent
+HARNESS = Path(__file__).absolute().parent
 
 
 class StageError(ValueError):
@@ -633,7 +633,7 @@ def _safe_hash(value):
 
 
 class StageStore:
-    """Content-addressed stage intermediates: <root>/<area>/<stage>/<static>/<entry>.{deps.json,pkl.gz}.
+    """Content-addressed stage intermediates: <root>/<area>/<stage>/<static>/<entry>.{deps.json,json.gz}.
 
     Scene slots must be JSON values. Keep this data separate from source downloads.
     """
@@ -661,6 +661,13 @@ class StageStore:
                 continue
             with gzip.open(data, "rb") as stream:
                 entry = json.load(stream)
+                if geometries := entry.get("relation_wkb"):
+                    from shapely import from_wkb
+                    entry["context"]["cover_fallback_relations"] = {
+                        k: from_wkb(bytes.fromhex(value)) for k, value in geometries.items()
+                    }
+                for key in entry.get("path_slots", []):
+                    entry["slots"][key] = Path(entry["slots"][key])
                 for key in entry.get("context_sets", []):
                     entry["context"][key] = set(entry["context"][key])
             os.utime(data)
@@ -680,6 +687,18 @@ class StageStore:
             for key in sets:
                 fields[key] = sorted(fields[key])
             entry = dict(entry, context=fields, context_sets=sets)
+        # A land-cover preflight may resolve OSM relations into polygons.
+        # Keep their geometry outside the JSON context, just like set-valued fields.
+        if relations := entry["context"].get("cover_fallback_relations"):
+            fields = dict(entry["context"])
+            fields.pop("cover_fallback_relations")
+            entry = dict(entry, context=fields, relation_wkb={k: g.wkb_hex for k, g in relations.items()})
+        paths = [key for key, value in entry.get("slots", {}).items() if isinstance(value, Path)]
+        if paths:
+            values = dict(entry["slots"])
+            for key in paths:
+                values[key] = str(values[key])
+            entry = dict(entry, slots=values, path_slots=paths)
         payload = json.dumps(entry, ensure_ascii=False, allow_nan=False).encode()
         with tempfile.NamedTemporaryFile(dir=directory, delete=False) as stream:
             stream.write(gzip.compress(payload, compresslevel=3))
@@ -747,7 +766,9 @@ class StageStore:
 
 
 def default_root(source_cache):
-    return Path(source_cache).expanduser().resolve() / ".stages"
+    from .city_defaults import STAGE_DIRECTORY
+    cache = Path(source_cache).expanduser().resolve()
+    return cache.parent / STAGE_DIRECTORY if STAGE_DIRECTORY else cache / ".stages"
 
 
 def write_manifest(path, pipeline, area, rows, store):

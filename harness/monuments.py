@@ -94,7 +94,11 @@ def compile_monuments(config, geography, buildings=None):
             detail["monument"]["support"] = spec["wall_target"]
         elif recipe == "wall_plaque":
             detail["monument"]["support"] = spec["wall_target"]
-        if recipe in FORMS:
+        from .city_defaults import MONUMENT
+        if MONUMENT:
+            if deck_id := MONUMENT(model, spec, features, lon, lat):
+                view["monument_deck"] = detail["monument_deck"] = deck_id
+        elif recipe in FORMS:
             FORMS[recipe](model, spec)
         else:
             raise ValueError(f"Unknown monument recipe for {key}: {recipe}")

@@ -72,7 +72,8 @@ def build(args):
     if service_file := config.get("water_service_file"):
         from .hydrography import add_water_service
 
-        add_water_service(scene, json.loads(context.reference(service_file).read_text()))
+        profile_path = context.reference(service_file)
+        add_water_service(scene, json.loads(profile_path.read_text()), folder=profile_path.parent)
     scene["experience"] = experience.derive(scene, config.get("experience"))
     experience.validate(scene["experience"], scene)
     if config.get("intro_file") or config.get("credits_file"):

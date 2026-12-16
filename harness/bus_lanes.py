@@ -12,6 +12,7 @@ A way is one of:
 usage: python -m harness.bus_lanes <scene dir> [--osm <extract.osm.pbf>] [--out <json>]
 """
 
+from . import city_defaults as defaults
 import argparse
 import json
 import re
@@ -84,7 +85,7 @@ def report(scene_dir, osm):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("scene", type=Path)
-    parser.add_argument("--osm", type=Path, required=True)
+    parser.add_argument("--osm", type=Path, default=defaults.BUS_OSM, required=defaults.BUS_OSM is None)
     parser.add_argument("--out", type=Path)
     args = parser.parse_args(argv)
     result = report(args.scene, args.osm)

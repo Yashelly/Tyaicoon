@@ -70,5 +70,11 @@ jobs:
       - name: Run the shared district quality checks
         run: |
           ./city qa harbor-tiles --against harbor \
-            --transport --expect-surface harbour --require geometry --require signals --require transit \
+            --transport --expect-surface harbour --require terrain --require geometry --require signals --require transit \
             --out "$RUNNER_TEMP/quality"
+
+      - name: Pack and check the restored offline scene
+        run: |
+          python3 deploy/pack_scene.py "generated/harbor-tiles" "$RUNNER_TEMP/district.zip" --lock "$RUNNER_TEMP/district.lock.json"
+          python3 deploy/scene_assets.py fetch --source "$RUNNER_TEMP" --lock "$RUNNER_TEMP/district.lock.json" --dest "$RUNNER_TEMP/extracted"
+          ./city qa "$RUNNER_TEMP/extracted/generated/harbor-tiles" --require terrain --require geometry --out "$RUNNER_TEMP/restored-review"

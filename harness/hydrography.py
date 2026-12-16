@@ -183,7 +183,7 @@ def coverage(layer):
     )
 
 
-def add_water_service(scene, profile):
+def add_water_service(scene, profile, *, folder=None):
     """Compile a reviewed seasonal track and floating pontoons in WGS84."""
     from datetime import date
     from urllib.parse import urlsplit
@@ -208,6 +208,23 @@ def add_water_service(scene, profile):
     fountain_date = scene.get("fountains", {}).get("scenarioDate")
     if fountain_date and season != fountain_date:
         raise ValueError("Use the same summer date for the ferry and fountains")
+    if profile.get("gtfs_file"):
+        from pathlib import Path
+        from shapely import transform
+        from .footprint_geometry import projection
+        from .river_service import ferry_trip, add_reach
+
+        trip = ferry_trip(Path(folder or ".") / profile["gtfs_file"], profile["route_id"], season,
+                          direction=str(profile.get("direction", "0")), trip_id=profile.get("trip_id"))
+        project, unproject = projection(scene["bbox"])
+        spec = dict(profile, service_date=season, operator=source["url"])
+        if not add_reach(layer, box(*scene["bbox"]), spec, trip,
+                         lambda g: transform(g, project, interleaved=False),
+                         lambda g: transform(g, unproject, interleaved=False)):
+            raise ValueError("No navigable reach on the mapped river")
+        layer["scenarioDate"] = season
+        scene.setdefault("sources", []).append(source)
+        return
     features = layer["features"]
     wet = union_all([shape(f["geometry"]) for f in features
                      if f["properties"]["role"] == "surface" and not f["properties"].get("underground")])

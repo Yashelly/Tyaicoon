@@ -67,3 +67,9 @@ Set `"water_service_file": "water-service.json"` in the district profile. Start 
 3. Save views and record the coverage separately from recognition. For example, `./city track STUDY water --status active --progress 2/3 --note "Both banks reviewed" --next "Check the northern bridge from below"`. Close the task with evidence, or mark it skipped with a reason if the scope has no relevant water.
 
 The [browser smoke test](../game/scripts/smoke.mjs) with `--harbor` checks movement and the seasonal switch in the packaged example. The local operator, survey registry, source adapters and any artwork remain with the host city.
+
+## Import one dated ferry from GTFS
+
+An alternative to drawing a track in the version 1 service profile is `gtfs_file` relative to that profile. Keep `source` and `scenarioDate`. Supply a ferry `route_id`, the mapped `river` name, a `navigation_map` reference and a `start_near` point in longitude and latitude. Supply `direction` (default `0`) and `trip_id` when several shapes run that day. Verify the calendar, source date and terms before use.
+
+The [river importer](../harness/river_service.py) uses the active service and ordered boarding points. It clips the shape to the mapped river and separates disconnected reaches around land. It stores original boarding coordinates separately from estimated piers. Check the default `clearance_m` of 4.5 and `stop_distance_m` of 85 against the local vessel and banks. Inspect both directions, islands, each stop and bridges before accepting the model. The resulting track is a seasonal visual simulation. It does not model timed calls, passengers or observed vessel locations.

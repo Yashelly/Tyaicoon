@@ -11,7 +11,7 @@ AREA = Pipeline("area")
 stage = AREA.stage
 
 
-@stage("terrain", version=1, writes=("terrain",))
+@stage("terrain", version=2, writes=("terrain", "terrain_detail_normal", "terrain_detail_height"))
 def terrain(context, slots, args):
     """North-to-south rows. Heights are metres relative to the named datum."""
     path = context.config.get("terrain_file")
@@ -40,6 +40,11 @@ def terrain(context, slots, args):
             source="Synthetic flat ground",
             datum="Local metres",
         )
+    if bool(grid.get("detail_normal")) != bool(grid.get("detail_height")):
+        raise ValueError("Terrain detail needs paired normal and height patches")
+    for key in ("detail_normal", "detail_height"):
+        if key in grid:
+            slots["terrain_" + key] = grid.pop(key)
     slots["terrain"] = grid
 
 

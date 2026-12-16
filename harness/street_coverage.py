@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Compare the street network in built scenes with a cached citywide OSM snapshot."""
 
+from . import city_defaults as defaults
 import json
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -268,7 +269,9 @@ def build_coverage(args):
     boundary = unary_union(polygons)
     if not polygons or boundary.is_empty or not boundary.is_valid:
         raise ValueError("Missing or unusable municipal boundary.")
-    metric_crs = config["metric_crs"]
+    metric_crs = config.get("metric_crs") or defaults.METRIC_CRS
+    if not metric_crs:
+        raise ValueError("Provide metric_crs for street coverage")
     project = Transformer.from_crs(4326, metric_crs, always_xy=True).transform
     configurations = list(city_areas(config_path.parent, boundary))
     builds = [read_build(item, Path(args.builds), project) for item in configurations]

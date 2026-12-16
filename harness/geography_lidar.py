@@ -39,6 +39,10 @@ def prepare(config, out, cache):
     step = float(spec.get("cell_m", 3))
     if not (0 < step <= radius < 1000):
         raise ValueError("Choose 0 < cell_m <= max_gap_m < 1000")
+    if spec.get("surface_crs"):
+        return _projected(ctx, config, spec, out, step, radius)
+    if config.get("terrain_detail_normal"):
+        raise ValueError("Set lidar.surface_crs for a detailed terrain patch")
     columns = 1 + int(np.ceil((e - w) * kx / step))
     rows = 1 + int(np.ceil((n - s) * 111132 / step))
     if rows * columns > 4000000:
@@ -126,6 +130,23 @@ def prepare(config, out, cache):
             url=source["url"],
         )
         reviewed[key] = dict(samples=len(values), height_m=estimate)
+    report = dict(
+        source=source,
+        files=receipts,
+        datum=spec["datum"],
+        ground_points=len(ground),
+        building_points=len(roofs),
+        max_nearest_ground_m=round(float(gap.max()), 3),
+        method="Inverse distance squared, up to four ground returns",
+        estimates=reviewed,
+        remaining_buildings=len(collection["features"]) - len(reviewed),
+    )
+    _write(ctx, config, out, grid, overrides, report)
+
+
+def _write(ctx, config, out, grid, overrides, report):
+    source = config["lidar"]["source"]
+    columns, rows, reviewed = grid["columns"], grid["rows"], report["estimates"]
     result = {k: v for k, v in config.items() if not k.startswith("_") and k != "lidar"}
     for key, value in list(result.items()):
         if (
@@ -139,18 +160,45 @@ def prepare(config, out, cache):
         building_overrides=overrides,
         sources=[*result.get("sources", []), source],
     )
-    report = dict(
-        source=source,
-        files=receipts,
-        datum=spec["datum"],
-        ground_points=len(ground),
-        building_points=len(roofs),
-        max_nearest_ground_m=round(float(gap.max()), 3),
-        method="Inverse distance squared, up to four ground returns",
-        estimates=reviewed,
-        remaining_buildings=len(collection["features"]) - len(reviewed),
-    )
     out.mkdir(parents=True)
     for name, value in [("terrain", grid), ("area", result), ("coverage", report)]:
         write_json(out / (name + ".json"), value, pretty=name != "terrain")
     print(f"{columns} × {rows} ground samples, {len(reviewed)} height estimates. Build {out / 'area.json'}")
+
+def _projected(ctx, config, spec, out, spacing, radius):
+    """Compile the same raster, detail patches and roof evidence used by a municipal adapter."""
+    from tempfile import TemporaryDirectory
+    from pathlib import Path
+    from .lidar_surface import metric_frame, rasterize, sample_terrain
+
+    project = metric_frame(spec["surface_crs"])
+    source = spec["source"]
+    files = [ctx.reference(name) for name in spec["files"]]
+    if len({p.resolve() for p in files}) != len(files):
+        raise ValueError("Duplicate LiDAR input")
+    paths = {str(i): p for i, p in enumerate(files)}
+    checksums = {i: digest(p) for i, p in paths.items()}
+    with TemporaryDirectory() as temp:
+        path = rasterize(config["bbox"], project, paths, checksums, Path(temp) / "surface.npz",
+                         input_crs=spec.get("crs"))
+        grid, metrics = sample_terrain(path, config["bbox"], project, source, spec["datum"],
+                                       patch=config.get("terrain_detail_normal"), spacing=spacing, max_gap=radius)
+        coverage = metrics["terrain"]
+        collection, _ = build_osm_footprints(ctx, path, project=project, lidar_source=source)
+    overrides = config.get("building_overrides", {}).copy()
+    reviewed = {}
+    for feature in collection["features"]:
+        key, props = feature["id"], feature["properties"]
+        if props["height_status"] != "Derived" or "height_m" in overrides.get(key, {}):
+            continue
+        overrides[key] = dict(overrides.get(key, {}), height_m=props["height_m"], height_status="Derived",
+                              height_method=props["height_method"], url=source["url"])
+        reviewed[key] = dict(height_m=props["height_m"])
+    for key in ("detail_normal", "detail_height"):
+        if key in grid:
+            grid[key]["date"] = [source["date"]]
+    report = dict(source=source, datum=spec["datum"], surface_crs=project.target_crs.to_string(),
+                  files=[dict(file=p.name, sha256=checksums[i]) for i,p in paths.items()],
+                  max_gap_m=radius, terrain=coverage, estimates=reviewed,
+                  remaining_buildings=len(collection["features"])-len(reviewed))
+    _write(ctx, config, out, grid, overrides, report)

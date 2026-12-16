@@ -9,6 +9,7 @@ elsewhere), `classify` (family, roof, colours as the detail renderer), `blocks` 
 `configs/<city>-massing.json`; nothing here is the city-specific.
 """
 
+from . import city_defaults as defaults
 import json
 import math
 from collections import Counter, defaultdict
@@ -116,7 +117,7 @@ def footprints(context, s, args):
     frame = city_frame_of(context.config)
     osm = s["_osm"]
     agreed, register_stats = {}, {}
-    if source := context.config.get("storey_register"):
+    if source := context.config.get("storey_register", defaults.STOREY_REGISTER):
         register_path = context.fetch(source["key"], source["url"])
         agreed, register_stats = register_storeys(register_path, osm, frame)
     register_of = {id(record): agreed.get(index) for index, record in enumerate(osm)}
@@ -560,6 +561,9 @@ def preview_command(args):
     directory = Path(args.directory).resolve()
     pointer = json.loads((directory / "massing.json").read_text())
     page = (Path(__file__).with_name("massing_preview.html")).read_bytes()
+    if defaults.MASSING_VIEWS:
+        views = json.dumps(defaults.MASSING_VIEWS, allow_nan=False).replace("<", "\\u003c")
+        page = page.replace(b"/* city views */ null", views.encode())
     ground = None
     if args.bundle and (Path(args.bundle) / "scene.json").is_file():
         manifest = json.loads((Path(args.bundle) / "scene.json").read_text())

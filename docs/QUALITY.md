@@ -14,6 +14,7 @@ Read `report.json` even after a failure. It records the scene SHA-256, measureme
 | --- | --- |
 | Integrity | Verify the scene and its referenced files. Supply `--against` to compare a tiled district with its original scene. |
 | Water | Count [surfaces and channels](WATER.md). State what should exist with `--expect-surface river` or `--expect-channel stream`. A dry extract without an expectation is skipped. |
+| Terrain | Inspect the source, vertical datum and coverage. Sample neighbouring leaf edges and reject seams over 1 cm. Check coverage against the base where provided. A zero seam count with zero adjacent pairs gives no evidence about boundaries. Use `--max-ground-gap 10` when the study requires a classified ground cell within 10 m. This also fails when the measurement is absent. |
 | Geometry | Build every leaf with the phone geometry generator. Report peak vertices and MB against the tile limits. These numbers do not measure a device's total memory. |
 | Signals | With `--transport`, sample a minute of the lane simulation starting at `--start 48600` (13:30 local). Require entries and reject red approach entries. Inspect internal movements and the remaining conflict counts separately. |
 | Transit | Sample scheduled paths, check retracing inside coverage and compare plan ends with the late window. Inspect off-road places and sharp turns. Use `transit-carriageway` with a reviewed baseline to gate regressions. |
