@@ -7,6 +7,13 @@ export function webLink(value) {
   } catch { return null; }
 }
 
+// Structured manifests record the newest source date, not the build time.
+export function factDateLabel(built) {
+  if (typeof built === 'string' && built.trim()) return 'City facts compiled ' + built.trim();
+  const date = built?.sources_date;
+  return typeof date === 'string' && date.trim() ? 'Latest city facts source · ' + date.trim() : null;
+}
+
 const licences = {
   'CC BY 4.0':'https://creativecommons.org/licenses/by/4.0/',
   'ODbL 1.0':'https://opendatacommons.org/licenses/odbl/1-0/',

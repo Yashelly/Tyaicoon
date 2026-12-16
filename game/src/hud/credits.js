@@ -1,5 +1,5 @@
 import './credits.css';
-import {citySources,webLink} from './credit-sources.js';
+import {citySources,factDateLabel,webLink} from './credit-sources.js';
 import three from '../../node_modules/three/LICENSE?raw';
 import bvh from '../../node_modules/three-mesh-bvh/LICENSE?raw';
 import mesh from '../../node_modules/meshoptimizer/LICENSE.md?raw';
@@ -46,7 +46,8 @@ async function register(root, profile, data, scene) {
     if (webLink(ortho.license_evidence)) p.append(link(ortho.name,ortho.license_evidence));
     intro.append(p);
   }
-  if (data.facts?.built) intro.append(el('p','City facts compiled '+data.facts.built));
+  const factsDate = factDateLabel(data.facts?.built);
+  if (factsDate) intro.append(el('p',factsDate));
   if (data.liveTransit?.date) intro.append(el('p','Transit service date '+data.liveTransit.date));
   const sources = el('div');
   root.append(sources);

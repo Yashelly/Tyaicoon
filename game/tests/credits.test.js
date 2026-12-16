@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {citySources,webLink} from '../src/hud/credit-sources.js';
+import {citySources,factDateLabel,webLink} from '../src/hud/credit-sources.js';
 
 test('credits keep attributions and dates even for shared endpoints', () => {
   const url = 'https://example.org/map';
@@ -22,4 +22,12 @@ test('source links must use http or https and omit credentials', () => {
     assert.equal(webLink(bad),null);
   }
   assert.equal(citySources({}).size,0);
+});
+
+test('fact dates show only the latest source date or a legacy build string', () => {
+  assert.equal(factDateLabel({sources_date:'2025-01-02',command:'internal'}), 'Latest city facts source · 2025-01-02');
+  assert.equal(factDateLabel('2025-01-03'), 'City facts compiled 2025-01-03');
+  for (const empty of [null, undefined, ' ', {}, {command:'internal'}, {sources_date:{}}]) {
+    assert.equal(factDateLabel(empty), null);
+  }
 });
