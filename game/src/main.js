@@ -975,7 +975,7 @@ async function loadViewer(data, baseUrl) {
   nearGround?.setRender(render);
   let nameLabel = null;  // game view only: the selected thing's name on the map, created with the picking code below
   let detailsView = null;   // game view only: the details block at the selected thing (hud/details.js), placed per frame after the name
-  let secrets = null;
+  let secrets = null, visitEffect = null;
   let hud = null;  // game view only, created once the views exist (below)
   const goalsApi = !surveyMode && params.get('hud') !== '0' ? installEntryHint({
     rig: controls, element: element('control-goals'), fade: reducedMotion ? 0 : 320,
@@ -1199,6 +1199,8 @@ async function loadViewer(data, baseUrl) {
   // the next view starts. Neither a background tab nor a cached page is leaving permanently.
   if (!surveyMode && profile.leanTiles) onPageDiscard(() => {
     discarded = true;
+    visitEffect?.(controls.target, true, performance.now());
+    visitEffect = null;
     operatingTraffic?.dispose?.();
     base?.stopWorker();
     nearGround?.stopWorkers();
@@ -1374,6 +1376,7 @@ async function loadViewer(data, baseUrl) {
       clock?.speed ?? 0) && time - lastFarFrame >= 40) { lastFarFrame = time; dirty = true; }
     // Let a stationary view shed hidden tiles after their grace period, even with the clock stopped.
     if (secrets?.animate(time)) dirty=true;
+    if (visitEffect && visitEffect(controls.target, yard || introRun?.active() || !showBuildings.checked, time) === false) visitEffect = null;
     if (!dirty && !continuous && (yard || !streaming.manager.releaseDue())) return;
     if (!yard) {
       // The opening sequence serves the tile loader its home view (intro.js streamView); the shot camera reaches
@@ -1602,6 +1605,14 @@ async function loadViewer(data, baseUrl) {
   if (!surveyMode && params.get('hud') !== '0') {
     hud = createHud({data, params, element, controls, camera, canvas: renderer.domElement, model, streaming, clock,
       goTo: goToPlace, sceneUrl, requestRender: () => render(), reducedMotion: reducedMotion || perfFlags.shots || perfFlags.bench});
+  }
+  if (hud && streaming.sceneFrame?.tileSize && citySettings.visitEffect) {
+    firstPlayable.then(() => {
+      if (discarded) return;
+      visitEffect = citySettings.visitEffect({path:new URL(sceneUrl,location.href).pathname,
+        model, camera, scene, canvas:renderer.domElement, reducedMotion, requestRender:render});
+      if (visitEffect) render();
+    });
   }
   if (hud && streaming.sceneFrame?.tileSize && citySettings.discoveries) {
     const load=citySettings.discoveries(new URL(sceneUrl,location.href).pathname);

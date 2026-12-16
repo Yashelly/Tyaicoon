@@ -216,7 +216,7 @@ function tileOutput(tile, vegetationSource, {merge = false} = {}) {
       return key;
     },
     mesh(geometry, material, options = {}) {
-      if (merge && (options.type ?? 'mesh') === 'mesh' && options.visible !== false && material !== 'tile:landcover') {
+      if (merge && !options.keepFeature && (options.type ?? 'mesh') === 'mesh' && options.visible !== false && material !== 'tile:landcover') {
         collect(geometry, material, options);
         return;
       }
@@ -1319,6 +1319,7 @@ export function computeTile(tile, info = {}, {decksOnly = false} = {}) {
         const landmark = landmarkGeometry(renderSpec, project, () => base, uvOrigin, {dropBelow});
         landmarkMesh(landmark.geometry, landmarkKeys(landmark.finishes), {
           castShadow: true, receiveShadow: true, feature: ref(feature), architecture: out.spec(detail),
+          ...(info.steadyIds?.has(feature.id) ? {keepFeature:true} : {}),
           user: {assumed: status === 'Estimated' || status === 'Synthetic'}, list: 'buildings',
         });
         continue;
