@@ -320,3 +320,40 @@ test('a bridge approach retains both connected road grades only near the ramp mo
   const afterRamp={...car,lane:ground,m:1,next:null,connector:{old:deck,turn:'through'}};
   assert.ok(bodyOverlap(privateBody(afterRamp,1,0),{...bus,layer:1,deck:'bridge'},0)>0);
 });
+
+test('a feeder moves across to its half before meeting oncoming traffic at the node',()=>{
+  const feeder=straight('approach',-64,0,1,0,-1.6);
+  const target=straight('two-way',0,0,1,0,1.6);
+  const driver={id:'a',lane:feeder,next:{lane:target},length:4.6,width:1.84};
+  const approaching=privateBody(driver,60,0);
+  assert.ok(approaching.z>0 && approaching.z<1.6);
+  const other=box(2.3,-1.6,-1,0,4.6,1.84);
+  for(let m=58;m<=67;m+=.2)assert.equal(bodyOverlap(privateBody(driver,m,0),other),0);
+  const before=privateBody(driver,63.9999,0),after=privateBody(driver,64.0001,0);
+  assert.ok(Math.hypot(before.x-after.x,before.z-after.z)<.001);
+});
+
+test('opposing tips of a split road keep their separation at the common node',()=>{
+  const incoming=straight('short',-5,0);
+  incoming.length=incoming.parts[0].length=5;
+  const exit=straight('out',0,0,1,0,1.375);
+  incoming.next=[{lane:exit}];
+  const reverse=straight('return',64,0,-1,0,1.375);
+  const leaving=straight('branch',0,0,-1,0,0);
+  leaving.length=leaving.parts[0].length=5;
+  leaving.incoming=[reverse];
+  const car={length:4.7,width:1.88,lane:incoming,next:{lane:exit}};
+  const other={length:4.7,width:1.88,lane:reverse,next:{lane:leaving}};
+  for(let m=-3;m<=3;m+=.2){
+    assert.equal(bodyOverlap(privateBody(car,5+m,0),privateBody(other,64+m,0)),0);
+  }
+});
+
+test('two-way bends round the inside corner before the centreline node',()=>{
+  const approach={...straight('a',-64,0,1,0,1.6),way:1};
+  const departure={...straight('b',0,0,.6,.8,1.6),way:1};
+  const driver={lane:approach,next:{lane:departure},length:5.35,width:2.02};
+  const car=privateBody(driver,62,0);
+  assert.ok(car.dz>0 && car.z>1.6);
+  assert.equal(bodyOverlap(car,box(2,-.4,-.6,-.8,4.45,1.84),0),0);
+});

@@ -33,7 +33,7 @@ export function streetDensity(table, project) {
     return result;
   }
 
-  return (parts) => {
+  return (parts, limit = Infinity) => {
     const weights=new Map();
     let total=0;
     for(const part of parts){
@@ -44,12 +44,28 @@ export function streetDensity(table, project) {
     }
     if(!total)return null; // service roads and unmatched ways retain the profile estimate
     const hourly=new Float32Array(24);
-    for(const [i,length] of weights)for(let h=0;h<24;h++)
-      hourly[h]+=length/total*153*(planes.density[h*links+i]/255)**2;
+    // Density includes queues. Advancing those slots at free speed turns a jam
+    // into a stream of arrivals. Sum travel times on the directed links first.
+    const speeds=planes.speedRatio && table.free ? new Float32Array(24) : null;
+    const metres=speeds ? new Float64Array(25) : null;
+    for(const [i,length] of weights)for(let h=0;h<24;h++){
+      const index=h*links+i;
+      hourly[h]+=length/total*153*(planes.density[index]/255)**2;
+      if(speeds){
+        const speed=Math.max(.5,planes.speedRatio[index]/255*Math.max(5,table.free[i])/3.6);
+        speeds[h]+=length/Math.min(limit,speed);
+      }
+    }
+    if(speeds){
+      for(let h=0;h<24;h++) speeds[h]=total/speeds[h];
+      // Integrate the linear hourly curve once. Multiplying the *current*
+      // speed by time since midnight would rewind cars as a peak approaches.
+      for(let h=0;h<24;h++) metres[h+1]=metres[h]+1800*(speeds[h]+speeds[(h+1)%24]);
+    }
     // Keep a fixed slot grid over the day, with extra slots only on paths exceeding the
     // old 1/23 m limit. The queue still checks individual body lengths and transit.
     const spacing=Math.max(7,Math.min(23,1000/Math.max(...hourly)));
-    return {hourly,spacing,matchedMetres:total};
+    return {hourly,spacing,matchedMetres:total,speeds,metres};
   };
 }
 

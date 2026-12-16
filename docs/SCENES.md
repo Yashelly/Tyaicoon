@@ -55,3 +55,9 @@ For a lossless join of the supported feature collections, use `harness.scene_til
 The collection check covers `buildings`, `geography`, `vegetation`, `land_cover`, `street_lighting`, `outdoor_advertising` and `business_signs`. Check other layers such as fountains separately in your application.
 
 `./city verify harbor-tiles` checks referenced tile and sidecar hashes. Adding `--against harbor` also compares the reconstructed feature collections and architecture with the original scene. This check covers the feature split. It does not certify external measurements, legal rights, rendering quality or byte equality of the two scene formats.
+
+### Profiled rivers and short road seams
+
+A surface can supply `properties.level.profile` as ordered WGS 84 [longitude, latitude, absolute elevation in metres] points in the terrain datum. The nearest centreline segment sets the cross-section, with linear interpolation along it. Use a single reach per polygon and keep successive bends separated. Check both ends against adjacent water and sample the actual deck edges above the rendered mesh. Existing planes and terrain-relative surfaces still work.
+
+To retain a reviewed short road across a district clip, list its OSM way ID as a string in `atlas_join.whole_road_ways` and the exported feature in `atlas_join.replace_geography` on the owner. The way must intersect the district. Verify revision, access, endpoints and adjacent road ownership before applying this to a seam. Bridge spans have a separate `whole_bridge_ways` list.

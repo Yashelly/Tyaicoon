@@ -153,7 +153,11 @@ def _clip_feature(geometry, bounds, whole_bridge=False):
 
 
 def build_vectors(context):
-    whole_bridges = set(context.config.get("atlas_join", {}).get("whole_bridge_ways", []))
+    join = context.config.get("atlas_join", {})
+    whole_ways = {
+        "bridge": set(join.get("whole_bridge_ways", [])),
+        "road": set(join.get("whole_road_ways", [])),
+    }
     west, south, east, north = context.bbox
     bounds = box(west, south, east, north)
     nodes, ways, relations, points = area_document(context, include_points=True)
@@ -275,7 +279,7 @@ def build_vectors(context):
             name = street_name(tags, street_rule)
         elif not name and kind in {"road", "path", "platform"}:
             name = tags.get("name") or tags.get("int_name")
-        whole = element_type == "way" and kind == "bridge" and osm_id in whole_bridges
+        whole = element_type == "way" and osm_id in whole_ways.get(kind, ())
         clipped = _clip_feature(geometry, bounds, whole)
         fragments = (
             clip_channel(geometry, bounds)

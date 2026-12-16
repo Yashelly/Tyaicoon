@@ -28,3 +28,23 @@ test('hourly interpolation wraps and seed counts track the directed peak',()=>{
   assert.equal(hourlyDensity(hours,23.5*3600),11.5);
   assert.equal(hourlyDensity(hours,-1800),11.5);
 });
+
+test('jam density creeps at directed traffic speed with continuous slots through midnight',()=>{
+  const speedRatio=new Uint8Array(48).fill(255);
+  speedRatio[0]=17; // 3 km/h at midnight after a free-flow hour
+  const bind=streetDensity({ways:[51],starts:[0,2],xs:[0,500],zs:[0,0],
+    references:[0,0x80000000],header:{origin:[0,0]},links:2,free:[45,45],
+    planes:{density:new Uint8Array(48).fill(225),speedRatio}},v=>v);
+  const paths=trafficLanes([road(51,0,500)],v=>v,undefined,bind);
+  const history={};
+  const cars=seconds=>localTraffic(paths,{seconds,delay:0,area:0},250,0,800,Infinity,{history});
+  const before=cars(86399.75),after=cars(86400.25);
+  const jam=before.filter(c=>c.dx>0 && c.x>20 && c.x<480);
+  assert.ok(jam.length>30);
+  assert.ok(before.some(c=>c.dx<0 && c.speed>6));
+  for(const car of jam){
+    const next=after.find(c=>c.id===car.id);
+    assert.ok(next && next.x>=car.x && next.x-car.x<.6);
+    assert.ok(car.speed<1.1);
+  }
+});

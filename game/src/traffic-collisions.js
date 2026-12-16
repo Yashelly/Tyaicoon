@@ -71,20 +71,54 @@ export function interpolateBody(a,b,s) {
 }
 
 const connectors=new WeakMap();
+const maxEntry=12;
+
+// Single-lane branches at the tip of a fork share the unshifted map
+// node. Carry the adjacent right-hand running position through the
+// short tip so opposing cars never both steer towards that node.
+const forkOffsets=new WeakMap();
+function drivingOffset(lane){
+  if(lane.offsetM!==0 || lane.length>8 || lane.siblings?.length || lane.shared)return lane.offsetM;
+  if(forkOffsets.has(lane))return forkOffsets.get(lane);
+  const a=lane.parts[0], b=lane.parts.at(-1);
+  let lateral=0;
+  for(const other of lane.incoming??[]){
+    const end=other.parts.at(-1);
+    if(other.offsetM>=1 && end.dx*a.dx+end.dz*a.dz>.8)lateral=Math.max(lateral,other.offsetM);
+  }
+  for(const {lane:other} of lane.next??[]){
+    const start=other.parts[0];
+    if(other.offsetM>=1 && start.dx*b.dx+start.dz*b.dz>.8)lateral=Math.max(lateral,other.offsetM);
+  }
+  const value=Math.min(1.2,lateral);
+  forkOffsets.set(lane,value);
+  return value;
+}
 
 function connector(old,lane){
   let exits=connectors.get(old);
   if(!exits)connectors.set(old,exits=new Map());
   if(exits.has(lane))return exits.get(lane);
-  const end=sampleLane(old,old.length),start=sampleLane(lane,0);
+  const from=drivingOffset(old),to=drivingOffset(lane);
+  const end=sampleLane(old,old.length,from),start=sampleLane(lane,0,to);
   const mismatch=Math.hypot(start.x-end.x,start.z-end.z);
-  const turning=end.dx*start.dx+end.dz*start.dz<.88;
-  const entry=turning?Math.min(old.length*.35,clamp(mismatch*.75,1,2.7)):0;
+  const alignment=end.dx*start.dx+end.dz*start.dz;
+  const turning=alignment<.88;
+  // A divided approach can end on the centre or even on the opposite
+  // side of a two-way road. Complete its lateral move before the shared
+  // node, where oncoming cars already occupy the other half of the road.
+  const taper=from<=0 && to>=1 && alignment>.75 && mismatch>=1;
+  // On a bend of the same two-way street, round both halves of the
+  // curve symmetrically. A late inside turn sweeps into the other lane.
+  const bend=turning && alignment>.25 && old.way!=null && old.way===lane.way &&
+    from>=1 && Math.abs(from-to)<.1 && old.length>=15 && lane.length>=15;
+  const entry=bend ? 5 : taper ? Math.min(old.length*.65,maxEntry,4*mismatch+2)
+    : turning ? Math.min(old.length*.35,clamp(mismatch*.75,1,2.7)) : 0;
   // A shared OSM node is the unshifted centreline. The marked approach
   // lane may be several metres to one side. Join the legal exit after its
   // curve has cleared the turn instead of cutting back to the shared node.
-  const exit=Math.min(lane.length,turning?clamp(5+mismatch,5,10):5);
-  const a=sampleLane(old,old.length-entry),b=sampleLane(lane,exit);
+  const exit=Math.min(lane.length,bend ? 5 : taper ? 1 : turning ? clamp(5+mismatch,5,10) : 5);
+  const a=sampleLane(old,old.length-entry,from),b=sampleLane(lane,exit,to);
   const span=Math.max(1,Math.hypot(b.x-a.x,b.z-a.z));
   const ux=span*a.dx,uz=span*a.dz,vx=span*b.dx,vz=span*b.dz;
   const links={entry,exit,x:a.x,z:a.z,ux,uz,
@@ -129,9 +163,9 @@ export function bodyArena(){
 }
 
 export function privateBody(car,m,time,out=null) {
-  let lane=car.lane, previous=car.connector?.old, offset=lane.offsetM;
+  let lane=car.lane, previous=car.connector?.old, offset=drivingOffset(lane);
   if(m>=lane.length && car.next){
-    previous=lane;m-=lane.length;lane=car.next.lane;offset=lane.offsetM;
+    previous=lane;m-=lane.length;lane=car.next.lane;offset=drivingOffset(lane);
   }else if(car.changing){
     const shift=clamp((time-car.changing.start-1-(car.changing.blocked??0))/3,0,1);
     offset=car.changing.from.offsetM+(offset-car.changing.from.offsetM)*shift*shift*(3-2*shift);
@@ -139,7 +173,7 @@ export function privateBody(car,m,time,out=null) {
   let posed=false;
   if(previous && m<connectorExit(previous,lane)){
     connectorPose(previous,lane,m,bodyPose);posed=true;
-  }else if(m<lane.length && car.next && !car.changing && lane===car.lane && lane.length-m<2.7){
+  }else if(m<lane.length && car.next && !car.changing && lane===car.lane && lane.length-m<maxEntry){
     const next=car.next.lane, approach=connector(lane,next).entry;
     if(lane.length-m<approach){connectorPose(lane,next,m-lane.length,bodyPose);posed=true;}
   }
