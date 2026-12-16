@@ -4,7 +4,7 @@
 
 Start with a place you know. Your agent searches local archives and maps, asks when it needs your input, and builds a 3D neighbourhood you can explore in a browser.
 
-**[▶ Explore Vilnius](https://thevilnius.com/)** · **[Build your first district](#build-your-first-district)**
+**[▶ Explore Vilnius](https://thevilnius.com/)** · **[Vilnius repository](https://github.com/shalenchanka/TheVilnius)** · **[Build your first district](#build-your-first-district)**
 
 <a href="https://thevilnius.com/?cam=25.28747,54.67895,185,206,59&amp;time=22:20&amp;season=summer">
   <picture>
