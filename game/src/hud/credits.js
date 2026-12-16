@@ -112,6 +112,11 @@ export function openCredits({profile,data,scene,reducedMotion}) {
     <footer><button class="film-switch" aria-expanded="false">Data & licences</button></footer>`;
   const find = selector => dialog.querySelector(selector);
   const list = find('.film-list'), reel = find('.film-reel'), toggle = find('.film-switch');
+  const cityRepo = webLink(profile?.cityRepository);
+  if (cityRepo?.startsWith('https://')) {
+    const label = new URL(cityRepo).hostname === 'github.com' ? 'City on GitHub' : 'City repository';
+    find('footer').append(link(label+' ↗',cityRepo));
+  }
   const pages = profile?.cards ?? [];
   const page = find('.film-page'), [prev,play,next] = dialog.querySelectorAll('.film-player button');
   let i = 0, paused = reducedMotion || matchMedia('(prefers-reduced-motion: reduce)').matches, loaded = false;

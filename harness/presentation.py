@@ -34,6 +34,7 @@ def register(commands):
     credits.add_argument("--author", required=True, help="Public display name, with permission.")
     credits.add_argument("--role", default="City creator")
     credits.add_argument("--author-url")
+    credits.add_argument("--city-repository", help="Public HTTPS link to the city project")
     credits.add_argument("--card", action="append", metavar="ROLE=NAME", help="Repeat to add credit cards.")
     credits.add_argument("--out", required=True, type=Path)
 
@@ -154,6 +155,8 @@ def credit_reel(scene, config):
     )
     if config.get("authorUrl"):
         reel["authorUrl"] = link(config["authorUrl"])
+    if "cityRepository" in config:
+        reel["cityRepository"] = link(config["cityRepository"])
     if "year" in config:
         if type(config["year"]) is not int or not 1000 <= config["year"] <= 9999:
             raise ValueError("Use a four-digit year")
@@ -218,6 +221,8 @@ def create(args):
         )
         if args.author_url:
             draft["authorUrl"] = args.author_url
+        if args.city_repository:
+            draft["cityRepository"] = args.city_repository
         credit_reel(scene, draft)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open("x", encoding="utf-8") as file:
