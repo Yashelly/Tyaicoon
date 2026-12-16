@@ -44,7 +44,10 @@ dialog.film[open] { display: grid; grid-template-rows: auto minmax(0,1fr) auto; 
 .film-player button { font-size: 32px; }
 .film-player .film-play { font-size: 17px; }
 .film-count { font-size: 14px; letter-spacing: .15em; color: var(--gold); }
-.film .film-switch { font-size: 16px; border-bottom: 1px solid #ffda9399; letter-spacing: .05em; }
+.film footer { display: flex; justify-content: center; gap: 2vw; }
+.film footer :is(.film-switch,a) { font-size: min(16px,4.4vw); }
+.film footer a { color: var(--gold); }
+.film .film-switch { border-bottom: 1px solid #ffda9399; letter-spacing: .05em; }
 .film.reading { background: #061423f7; }
 .film.reading .film-stage { grid-template-rows: auto minmax(0,1fr); align-content: stretch; }
 .film.reading .film-author h2 { font-size: clamp(20px,4dvh,36px); white-space: normal; }

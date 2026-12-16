@@ -30,7 +30,8 @@ class Presentation(CityCommands):
             "17:00=Good evening",
         )
         self.cli(
-            "credits", district, "--out", credits, "--author", "Example team", "--card", "Research=Library"
+            "credits", district, "--out", credits, "--author", "Example team", "--card", "Research=Library",
+            "--city-repository", "https://example.org/orchard",
         )
         self.cli("credits", district, "--out", credits, "--author", "Other team", success=False)
         area.write_text(
@@ -47,6 +48,7 @@ class Presentation(CityCommands):
         self.assertEqual(opening["greetings"][1]["text"], "Good evening")
         self.assertEqual(data["credits"]["cards"][0], ["Research", "Library"])
         self.assertEqual(data["credits"]["author"], "Example team")
+        self.assertEqual(data["credits"]["cityRepository"], "https://example.org/orchard")
         self.assertNotIn("cityLicense", data["credits"])
         self.assertNotIn(str(src), json.dumps(data))
         self.assertFalse(any(staged.rglob("progress.json")))
@@ -63,9 +65,12 @@ class Presentation(CityCommands):
         scene = dict(title="Alder")
         config = dict(version=1, author="Crew", role="Design", cards=[["Team", "Artist"]], private="scratch")
         self.assertNotIn("private", credit_reel(scene, config))
+        self.assertNotIn("cityRepository", credit_reel(scene, config))
         for bad in (
             dict(authorUrl="javascript:void(0)"),
             dict(authorUrl="https://foo@example.org"),
+            dict(cityRepository="http://example.org/unsafe"),
+            dict(cityRepository="https://foo@example.org"),
             dict(cityLicense="unspecified"),
             dict(cards=[]),
             dict(cards=["A"]),
