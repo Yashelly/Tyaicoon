@@ -194,7 +194,9 @@ function architecturalLightMaterial(base) {
       shader.fragmentShader.replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
 float role = vNightSurface.x;
 vec3 glow = vec3(0.);
-if (role > 7.5) {
+if (role > 9.5) {
+  glow = vNightSurface.yzw;
+} else if (role > 7.5) {
   // Curtain walls have no separate panes. The wall tangent, storey and
   // orientation are constant in model space, independent of the camera.
   vec2 grid = vNightSurface.yz;
@@ -240,7 +242,7 @@ if (role > 7.5) {
 totalEmissiveRadiance += windowNight*glow;`);
     toneAtNight(shader, !base.map);
   };
-  mat.customProgramCacheKey = () => 'authored-building-light-5';
+  mat.customProgramCacheKey = () => 'authored-building-light-6';
   nightMaterials.set(base,mat);
   return mat;
 }
@@ -256,7 +258,8 @@ const WASH_ROLES = {cool:5, warm:6, neutral:7}, WASH_FALLOFFS = {even:0, up:1, c
 function runtimeLighting(geometry, feature, start, end) {
   const wash = feature && nightLook.profiles ? nightLook.facades.get(feature.id) ?? feature.properties?.buildingLight?.facadeWash : null;
   const workplace = feature && nightLook.profiles?.workplaces?.[feature.id];
-  if (!wash && !workplace) return false;
+  const bands = feature && nightLook.profiles?.steadyLights?.[feature.id];
+  if (!wash && !workplace && !bands) return false;
   if (!geometry.hasAttribute('nightSurface'))
     geometry.setAttribute('nightSurface', new THREE.Float32BufferAttribute(new Float32Array(geometry.getAttribute('position').count * 4), 4));
   const surface = geometry.getAttribute('nightSurface'), position = geometry.getAttribute('position'), normal = geometry.getAttribute('normal');
@@ -274,10 +277,19 @@ function runtimeLighting(geometry, feature, start, end) {
     for (const hex of workplace.glass ?? []) glass.set(new THREE.Color(hex).getHex(),8);
     for (const hex of workplace.bands ?? []) glass.set(new THREE.Color(hex).getHex(),9);
   }
-  const sample = glass && new THREE.Color();
+  // A fixed light on a reviewed landmark finish, independent of office hours.
+  const steady = bands && color && new Map(Object.entries(bands).map(([hex,rule]) =>
+    [new THREE.Color(hex).getHex(), {min:rule.min_m, max:rule.max_m, glow:new THREE.Color(rule.tint)}]));
+  const sample = (glass || steady) && new THREE.Color();
   for (let i = start; i < end; i++) {
     if (surface.getX(i) > 0 || (normal && normal.getY(i) > 0.6)) continue;
-    const role = glass && Math.abs(normal.getY(i)) < .4 && glass.get(sample.fromBufferAttribute(color,i).getHex());
+    const finish = sample && sample.fromBufferAttribute(color,i).getHex();
+    const light = steady?.get(finish);
+    if (light && position.getY(i)-base >= light.min && position.getY(i)-base <= light.max) {
+      surface.setXYZW(i,10,light.glow.r,light.glow.g,light.glow.b);
+      continue;
+    }
+    const role = glass && Math.abs(normal.getY(i)) < .4 && glass.get(finish);
     if (role) {
       const nx = normal.getX(i), nz = normal.getZ(i);
       const along = position.getX(i)*nz - position.getZ(i)*nx;

@@ -800,6 +800,8 @@ export function createTileBuilder({manifest = {}, shared = createSharedResources
     if (disposed) return Promise.reject(new Error('Tile builder disposed'));
     if (signal?.aborted) return Promise.reject(abortError());
     const info = parentInfo(leanTiles ? {...shared.info, lean: true} : shared.info, spec);
+    // A reviewed steady light needs its own feature when the worker merges a parent.
+    if (nightLook.profiles?.steadyLights) info.steadyIds = new Set(Object.keys(nightLook.profiles.steadyLights));
     const baked = useBaked && spec.baked ? {url: spec.baked, generator, encoding: manifest.hlod.encoding ?? null} : null;
     const parent = {urls: spec.urls, level: spec.level, column: spec.column, row: spec.row, baked};
     if (!useWorkers) return buildParentInline(parent, info, signal);

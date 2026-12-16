@@ -111,7 +111,7 @@ function massingMaterial(kind, uniforms, {photo = 0, shade = 1, arrive = null, i
       + 'uniform sampler2D massLeaves;\nuniform vec4 massLeafRect;\nuniform vec2 massFrame;\nuniform float massChunk;\nuniform float massLeaf;\n'
       + 'bool massDrawn(ivec2 leaf) {\n  ivec2 t = leaf - ivec2(massLeafRect.xy);\n'
       + '  return t.x >= 0 && t.y >= 0 && t.x < int(massLeafRect.z) && t.y < int(massLeafRect.w) && texelFetch(massLeaves, t, 0).r > 0.5;\n}\n'
-      + '#ifdef MASS_OWNER\nvarying float massProfile;\n#endif\n'
+      + 'varying float massProfile;\n'
       + (direct ? SCAN_GLSL + SCAN_EDGE_GLSL + ARRIVE_COMMON + 'varying vec2 scanCut; uniform float scanGain;\n' : '')
       + (arrive ? ARRIVE_COMMON + 'uniform float massGhostWait;\n' + (arrive === 'h' ? 'uniform vec2 massIntroOrigin;\n' + RIPPLE_GLSL : '') : '')
       + (intro ? 'uniform vec2 massIntroOrigin;\nuniform float massIntroRadius;\nuniform vec3 massBandColour;\n' : '');
@@ -121,9 +121,11 @@ function massingMaterial(kind, uniforms, {photo = 0, shade = 1, arrive = null, i
         vColor.rgb = mix(vColor.rgb / 12.92, pow((vColor.rgb + 0.055) / 1.055, vec3(2.4)), step(0.04045, vColor.rgb));
         vColor.a = 1.0;`)
       .replace('#include <project_vertex>', `#include <project_vertex>
+        // Preserve the silhouette and its lit bands even after a far block merge.
+        int massFlags = int(color.a * 255.0 + 0.5);
+        massProfile = (massFlags & 64) == 0 ? 0.0 : 1.0 + float(int(color.b * 255.0 + 0.5) & 1);
         #ifdef MASS_OWNER
-          int massCode = int(color.a * 255.0 + 0.5) & 63;
-          massProfile = float(int(color.a * 255.0 + 0.5) & 64);
+          int massCode = massFlags & 63;
           ${direct ? 'scanCut = vec2(1.0, -1.0);' : ''}
           if (massCode > 0) {
             ivec2 massChunkCell = ivec2(floor((modelMatrix[3].xz + massFrame) / massChunk));
@@ -160,7 +162,7 @@ function massingMaterial(kind, uniforms, {photo = 0, shade = 1, arrive = null, i
       .replace('#include <color_fragment>', `#include <color_fragment>
         #ifdef MASS_PHOTO
           vec2 massUv = (vMassCity - massGroundRect.xy) / massGroundRect.zw;
-          if (massGroundReady > 0.5 && all(greaterThan(massUv, vec2(0.0))) && all(lessThan(massUv, vec2(1.0))))
+          if (massProfile < 0.5 && massGroundReady > 0.5 && all(greaterThan(massUv, vec2(0.0))) && all(lessThan(massUv, vec2(1.0))))
             diffuseColor.rgb = mix(diffuseColor.rgb, texture2D(massGround, massUv).rgb * massPhotoShade, massPhoto);
         #endif`);
   };
@@ -177,10 +179,9 @@ function massingMaterial(kind, uniforms, {photo = 0, shade = 1, arrive = null, i
         ${direct ? `totalEmissiveRadiance += buildingScanEdge(scanCut.x - scanCut.y, massNight, scanGain);` : ''}
         vec3 mx = dFdx(massPosition), my = dFdy(massPosition);
         vec3 mNormal = cross(mx, my);
-        #ifdef MASS_OWNER
-        if (massProfile < 0.5)
-        #endif
-        if (abs(mNormal.y) < 0.04 * length(mNormal.xz)) {
+        if (massProfile > 1.5) {
+          totalEmissiveRadiance += vColor.rgb * 1.6 * smoothstep(0.18, 0.80, massNight);
+        } else if (massProfile < 0.5 && abs(mNormal.y) < 0.04 * length(mNormal.xz)) {
           vec2 horizontal = abs(mNormal.x) > abs(mNormal.z) ? vec2(0.,1.) : vec2(1.,0.);
           vec2 room = vec2(dot(horizontal, massPosition.xz), massPosition.y) / 3.2;
           vec2 footprint = (abs(vec2(dot(horizontal, mx.xz), mx.y)) + abs(vec2(dot(horizontal, my.xz), my.y))) / 3.2;
