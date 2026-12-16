@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createTrafficState} from '../src/traffic-sim.js';
 import {createDrivers,mergeApproaches} from '../src/traffic-drivers.js';
 import {buildNetwork} from '../src/traffic-network.js';
 
@@ -116,4 +117,24 @@ test('two converging approaches share a reservation before the node, ordinary pa
   assert.ok(!result.has(cross) && !result.get(a).peers.has(parallel));
   b.privateTraffic=false;
   assert.equal(mergeApproaches(net.lanes.values()).size,0);
+});
+
+test('the mobile display boundary moves between worker updates',()=>{
+  const raw={version:1,bbox:[-.03,-.002,.03,.002],lanes:[lane('a',1,1,2,[-800,0],[800,0])],
+    crossings:[],turnRestrictions:[],platforms:[],controls:[],signalPlans:{},movements:[]};
+  const sent=[],worker={postMessage:msg=>sent.push(msg)};
+  const limits={mobileLanes:true,carBubble:true,carBubbleRadiusM:360};
+  const sim=createTrafficState(raw,profile,date,worker,null,{limits});
+  assert.equal(sim.bubbleStep,60);
+  assert.equal(sim.bubbleDistance(xy(0,0)),Infinity);
+  sim.setBubble(xy(0,0));
+  assert.equal(sim.bubbleDistance(xy(0,0)),-360);
+  assert.equal(sim.bubbleDistance(xy(0,300)),Infinity); // outside the network bounds
+  assert.equal(sim.inBubble(xy(380,0)),false);
+  sim.setBubble(xy(40,0));
+  assert.equal(sim.inBubble(xy(380,0)),true);
+  assert.equal(sim.inBubble(xy(-340,0)),false);
+  assert.equal(sent.length,1);
+  sim.setBubble(xy(65,0));
+  assert.equal(sent.length,2);
 });

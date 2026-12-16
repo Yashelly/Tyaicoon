@@ -75,7 +75,6 @@ dialog.secrets-book {
 .secrets-card .secrets-back { display:block; margin:10px auto; min-height:44px; }
 .secrets-card textarea { width:90%; min-height:88px; font:inherit; }
 @media (max-width:620px) {
-  .game-view .hud .secret-count { top:49px; }
   .secrets-grid { grid-template-columns:repeat(4,1fr); width:min(100%,41dvh); }
   .secrets-kicker {font-size:12px}
   .secrets-detail {font-size:16px}

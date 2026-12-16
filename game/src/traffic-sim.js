@@ -204,6 +204,7 @@ export function createTrafficState(raw,profile,date,worker=null,setbacks=null,{r
       }
     }
   }
+  const bubbleStep=limits.mobileLanes?60:25;
   const radius=limits.carBubble ? limits.carBubbleRadiusM??600 : 0;
   const geometry=raw.coverage?.map(c=>c.bbox)??[raw.bbox];
   const covered=([x,y])=>geometry.some(([w,s,e,n])=>x>=w && x<=e && y>=s && y<=n);
@@ -215,19 +216,21 @@ export function createTrafficState(raw,profile,date,worker=null,setbacks=null,{r
   let followTransit=undefined;
   let local=worker?null:makeDrivers();
   let localSample=null,localRevision=0,sent=null,timeLapse=false,requested=null;
-  let localCarsTime=NaN,localCarsDrivers=null,localCars=[],bubbleCenter=null;
+  let localCarsTime=NaN,localCarsDrivers=null,localCars=[],bubbleCenter=null,viewCenter=null;
   function setBubble(center){
     if(!radius)return;
-    const at=net.project(center);
-    if(bubbleCenter && Math.hypot(at[0]-bubbleCenter[0],at[1]-bubbleCenter[1])<(limits.mobileLanes?60:25))return;
+    // Keep the worker's coarse updates, but move the visible handover
+    // with the camera. A 60 m step can hide a passing car for a few frames.
+    const at=viewCenter=net.project(center);
+    if(bubbleCenter && Math.hypot(at[0]-bubbleCenter[0],at[1]-bubbleCenter[1])<bubbleStep)return;
     bubbleCenter=at;
     if(worker)worker.postMessage({type:'bubble',center});
     else{local.setBubble(center,radius);localCarsTime=NaN;}
   }
-  function inBubble(xy){
-    if(!bubbleCenter || !covered(xy))return false;
+  function bubbleDistance(xy){
+    if(!viewCenter || !covered(xy))return Infinity;
     const [x,z]=net.project(xy);
-    return Math.hypot(x-bubbleCenter[0],z-bubbleCenter[1])<=radius;
+    return Math.hypot(x-viewCenter[0],z-viewCenter[1])-radius;
   }
   // Worker mode: packed snapshots at simulation ticks, interpolated here on every frame (traffic-frames.js).
   const frames=worker?createTrafficFrames(net,{bubbleTransit:Boolean(bubbleLanePaths),recycle:buffers=>worker.postMessage({type:'recycle',buffers},buffers)}):null;
@@ -294,7 +297,7 @@ export function createTrafficState(raw,profile,date,worker=null,setbacks=null,{r
       if(bubbleCenter)local.setBubble(net.unproject(...bubbleCenter),radius);
     }
   }
-  if(worker)worker.onmessage=({data})=>{if(data.type==='snapshot')frames.receive(data);};
+  if(worker)worker.onmessage=({data})=>{if(data.type==='snapshot')frames.receive(data,lastSpeed>0);};
   function crossingRoute(shape,lo,hi,vehicleLength){
     let routes=models.get(shape);
     if(!routes)models.set(shape,routes=new Map());
@@ -470,7 +473,8 @@ export function createTrafficState(raw,profile,date,worker=null,setbacks=null,{r
     dispose:()=>worker?.terminate(),
     get transitFrame(){return transitFrameFor();},
     runsTrip:id=>!bubbleLanePaths && networkTrips.has(id),frames,bubbleLanePaths,
-    setBubble:radius ? setBubble : null,inBubble:radius ? inBubble : null,
+    setBubble:radius ? setBubble : null,inBubble:radius ? xy=>bubbleDistance(xy)<=0 : null,
+    bubbleDistance:radius ? bubbleDistance : null,bubbleStep,
     get drivers(){return local;},get leaders(){return leaders;},get coupled(){return worker?frames.ready:true;},
     get revision(){return worker?frames.revision:localRevision;},
     get sampledSeconds(){return worker?frames.time:requested;},

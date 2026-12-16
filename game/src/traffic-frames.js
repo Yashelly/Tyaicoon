@@ -36,7 +36,7 @@ export function createTrafficFrames(net, {extrapolateSeconds = .1, catchUp = 1, 
     if (buffers.length) recycle(buffers);
   }
   let notBefore = -Infinity;  // after a seek, snapshots of earlier times still in flight are dropped
-  function receive(message) {
+  function receive(message, moving = false) {
     for (const [n, id] of message.names) { names.set(n, id); numbers.set(id, n); }
     const carsLength = message.carsLength ?? message.cars.length, transitLength = message.transitLength ?? message.transit.length;
     const frame = {time: message.time, generation: message.generation, street:message.street, cars: message.cars, transit: message.transit,
@@ -45,7 +45,14 @@ export function createTrafficFrames(net, {extrapolateSeconds = .1, catchUp = 1, 
     if (message.time < notBefore) { drop([frame]); return; }
     notBefore = -Infinity;
     const last = history.at(-1);
-    if (last && (last.generation !== frame.generation || frame.time <= last.time)) { drop(history); history = []; }
+    // A camera refill republishes the worker's leading tick. Surviving
+    // cars keep their ids and timeline. Keep the samples bracketing the
+    // moving clock instead of snapping to that future tick. When paused,
+    // show the refreshed area immediately. Seeks never set refill.
+    if (moving && message.refill && last && last.time === frame.time) {
+      drop([history.pop()]);
+      if (shownGeneration === last.generation) shownGeneration = frame.generation;
+    } else if (last && (last.generation !== frame.generation || frame.time <= last.time)) { drop(history); history = []; }
     history.push(frame);
     // Keep the snapshot just before the shown time (and all after it): dropping by count alone moved the oldest
     // snapshot past the shown time while the worker caught up, and the shown time jumped forward to it.

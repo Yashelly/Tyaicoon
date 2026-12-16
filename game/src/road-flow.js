@@ -71,7 +71,7 @@ export function trafficLanes(...args) {
   do {result=job.next();} while(!result.done);
   return result.value;
 }
-export function* buildTrafficLanes(features,project,settings,bindDensity) {
+export function* buildTrafficLanes(features,project,settings,bindDensity,joins) {
   let batch=0;
   const sections=[], seen=new Set(), starts=new Map(), startsAt=new Map(), endsAt=new Map(), signals=new Map();
   const cell=(x,z)=>Math.floor(x/25)+','+Math.floor(z/25);
@@ -134,7 +134,7 @@ export function* buildTrafficLanes(features,project,settings,bindDensity) {
   // after it), lane i of one is not lane i of the other: the lanes of one direction continue in order from the kerb
   // (outermost first), so the street's cars do not all end at the join and others start there. A lane left over on
   // the wider side starts there; a lane dropped from the wider side merges into its neighbour (merges below).
-  const merges=new Map();
+  const merges=new Map(), nextJoins=joins && new Map();
   const kerbFirst=(x,y)=>Math.abs(y.parts[0].offset)-Math.abs(x.parts[0].offset);
   function next(edge){
     const a=edge.parts.at(-1);
@@ -145,7 +145,30 @@ export function* buildTrafficLanes(features,project,settings,bindDensity) {
     if(!out.length)return null;
     const into=(endsAt.get(edge.toPoint)??[]).filter(e=>{const b=e.parts.at(-1);return a.dx*b.dx+a.dz*b.dz>.5 && e.speed===edge.speed;})
       .sort((x,y)=>Math.abs(y.parts.at(-1).offset)-Math.abs(x.parts.at(-1).offset));
-    const lane=into.indexOf(edge);
+    // A neighbouring tile may add a wider approach. Keep the existing
+    // kerb assignments where both ends still exist, then let new lanes
+    // take the remaining exits. Captures start with no streaming history.
+    const prior=joins?.get(edge.key);
+    let lane=prior ? out.findIndex(exit=>exit.key===prior) : -1;
+    if(lane<0){
+      lane=into.indexOf(edge);
+      if(joins?.size && into.length>1){
+        const reserved=new Set();
+        let rank=0;
+        for(let i=0;i<into.length;i++){
+          const key=joins.get(into[i].key);
+          if(key && out.some(exit=>exit.key===key))reserved.add(key);
+          else if(i<lane)rank++;
+        }
+        lane=0;
+        for(;lane<out.length;lane++){
+          if(reserved.has(out[lane].key))continue;
+          if(rank===0)break;
+          rank--;
+        }
+      }
+    }
+    if(lane<out.length)nextJoins?.set(edge.key,out[lane].key);
     if(lane>=out.length)merges.set(edge,out.at(-1));
     return out[lane]??null;
   }
@@ -184,6 +207,10 @@ export function* buildTrafficLanes(features,project,settings,bindDensity) {
     if(++batch%64===0)yield;
     path.density=bindDensity(path.parts,path.speed);
   }
+  if(joins){
+    joins.clear();
+    for(const [from,to] of nextJoins)joins.set(from,to);
+  }
   return paths;
 }
 
@@ -214,11 +241,24 @@ function pathPose(lane,m,out=null) {
     if(lane.parts[mid].start<=m)lo=mid;else hi=mid;
   }
   const p=lane.parts[lo],d=m-p.start;
-  // The lateral offset changes where a merged path passes from a street section of one width or lane count to the
-  // next: blend it over the first metres of the part instead of shifting the car sideways in one frame.
-  const before=lo>0?lane.parts[lo-1].offset:p.offset;
-  const offset=d<offsetBlend && before!==p.offset ? before+(p.offset-before)*d/offsetBlend : p.offset;
-  const x=p.x+p.dx*d-p.dz*offset,z=p.z+p.dz*d+p.dx*offset;
+  // The centreline is continuous at a bend but its offset normals are
+  // not. Average the offset over a fixed window along the street, including
+  // short parts. Extend the first and last normals beyond the path ends.
+  let ox=-p.dz*p.offset,oz=p.dx*p.offset;
+  if((lo && d<offsetBlend) || (lo+1<lane.parts.length && p.len-d<offsetBlend)){
+    let i=lo,from=m-offsetBlend;
+    const end=m+offsetBlend;
+    while(i>0 && lane.parts[i].start>from)i--;
+    ox=oz=0;
+    while(from<end){
+      const part=lane.parts[i++];
+      const to=Math.min(end,lane.parts[i]?.start??end);
+      const weight=(to-from)*part.offset/(2*offsetBlend);
+      ox-=part.dz*weight;oz+=part.dx*weight;
+      from=to;
+    }
+  }
+  const x=p.x+p.dx*d+ox,z=p.z+p.dz*d+oz;
   if(!out)return {x,z,dx:p.dx,dz:p.dz,deck:p.deck};
   out.x=x;out.z=z;out.dx=p.dx;out.dz=p.dz;out.deck=p.deck;
   return out;
@@ -255,7 +295,7 @@ function movingGap(speed) {
 // The aggregate layer uses individually timed arrivals and desired speeds. Keep a
 // previously blocked car in its ordered lane queue until it can physically leave.
 // skip(path): a path to leave out entirely (its whole length is inside the lane network, which draws those roads);
-// include(x, z): whether a car at that point is wanted in the result (its queue is computed either way).
+// include(x, z, id): whether a car at that point is wanted in the result (its queue is computed either way).
 export function localTraffic(paths,time,x,z,radius,limit,options={}) {
   const {profile,history,bodies=[],elevation,skip,include}=options;
   const day=Math.floor(time.seconds/86400), local=time.seconds-day*86400;
@@ -273,6 +313,22 @@ export function localTraffic(paths,time,x,z,radius,limit,options={}) {
   for(const lane of paths){
     if(x+radius<lane.x0 || x-radius>lane.x1 || z+radius<lane.z0 || z-radius>lane.z1)continue;
     if(skip?.(lane))continue;
+    const prior=previous?.get(lane.key);
+    // A redraw can change which buses and streets are in range without advancing
+    // the clock. Reproject the existing queue, including lane changes, without
+    // releasing it or admitting new arrivals. New streets still seed normally.
+    if(dt===0 && prior){
+      current.set(lane.key,prior);
+      previous.delete(lane.key); // keep this queue out of the recycle pool
+      for(const [slot,c] of prior)if(!c.gone && c.m<=lane.length)
+        emit(lane,lane.key+':'+slot,c.m,c.speed,c.body?.length??4.6,c.braking,null,view);
+      const waiting=guestsBefore?.get(lane.key);
+      if(waiting){
+        guests.set(lane.key,waiting);
+        for(const c of waiting)if(c.m<=lane.length)emit(lane,c.id,c.m,c.speed,c.length,c.braking,c,view);
+      }
+      continue;
+    }
     const pressure=Math.min(.48,lane.load*time.delay);
     let speedLimit,travelled;
     if(lane.density?.speeds){
@@ -290,7 +346,6 @@ export function localTraffic(paths,time,x,z,radius,limit,options={}) {
     const crowd=lane.density
       ? Math.min(1,hourlyDensity(lane.density.hourly,time.seconds)*spacing/1000)*(lane.merge?droppedShare:1)
       : Math.min(1,(lane.demand??1)*lane.load*(.035+.75*time.level)/(1-lane.load*time.delay));
-    const prior=previous?.get(lane.key);
     const blockers=occupiedPath(lane,bodies,elevation);
     const queue=history?.pool?.pop()??new Map();
     const h=slotHashes(lane);
@@ -365,11 +420,13 @@ export function localTraffic(paths,time,x,z,radius,limit,options={}) {
       if(m>lane.length)continue;
       const braking=speed<.25 || Boolean(last && dt>0 && speed<last.speed-.8*dt);
       // The previous frame's entry is reused: its map is dropped after this call.
-      const entry=last??{body};entry.m=m;entry.speed=speed;
+      const entry=last??{body};entry.m=m;entry.speed=speed;entry.braking=braking;
       queue.set(slot,entry);
       const pose=pathPose(lane,m,scratch),dist=(pose.x-x)**2+(pose.z-z)**2;
-      if(dist<=radius**2 && (!include || include(pose.x,pose.z)))
-        result.push({id:lane.key+':'+digits,x:pose.x,z:pose.z,dx:pose.dx,dz:pose.dz,deck:pose.deck,m,lane:lane.key,dist,speed,length,braking});
+      if(dist>radius**2)continue;
+      const id=lane.key+':'+digits;
+      if(!include || include(pose.x,pose.z,id))
+        result.push({id,x:pose.x,z:pose.z,dx:pose.dx,dz:pose.dz,deck:pose.deck,m,lane:lane.key,dist,speed,length,braking});
     }
     if(arrived && g<arrived.length){
       leader.m=leaderM;leader.length=leaderLength;leader.speed=leaderSpeed;
@@ -384,7 +441,10 @@ export function localTraffic(paths,time,x,z,radius,limit,options={}) {
     // The previous frame's queue maps are emptied and kept for the next frame (their entries live on in `current`).
     const old=history.lanes;
     history.pool??=[];
-    if(old && old!==current)for(const queue of old.values()){queue.clear();if(history.pool.length<4096)history.pool.push(queue);}
+    if(old)for(const queue of old.values()){
+      queue.clear();
+      if(history.pool.length<4096)history.pool.push(queue);
+    }
     for(const list of guests.values())list.sort((a,b)=>b.m-a.m);
     history.time=time.seconds;history.lanes=current;history.guests=guests;
   }
@@ -439,7 +499,7 @@ function moveGuest(lane,c,speedLimit,pressure,dt,blockers,paths,merging){
   }
   if(m>lane.length)return false;
   const braking=speed<.25 || speed<c.speed-.8*dt;
-  c.m=m;c.speed=speed;
+  c.m=m;c.speed=speed;c.braking=braking;
   emit(lane,c.id,m,speed,c.length,braking,c,merging.view);
   return true;
 }
@@ -458,7 +518,7 @@ function guestPose(lane,m,guest){
 function emit(lane,id,m,speed,length,braking,guest,view){
   const pose=guestPose(lane,m,guest);
   const dist=(pose.x-view.x)**2+(pose.z-view.z)**2;
-  if(dist<=view.radius**2 && (!view.include || view.include(pose.x,pose.z)))
+  if(dist<=view.radius**2 && (!view.include || view.include(pose.x,pose.z,id)))
     view.result.push({id,x:pose.x,z:pose.z,dx:pose.dx,dz:pose.dz,deck:pose.deck,m,lane:lane.key,dist,speed,length,braking});
 }
 // Over its last mergeLead metres the first car of a dropped lane changes into the neighbour lane's path where there is
@@ -478,6 +538,7 @@ function mergeCar(lane,paths,m,speed,length,factor,digits,{previous,guestsBefore
 // A car enters a host path at c.m from where it was drawn (own): it keeps the lateral step between the two.
 function handOver(host,c,own,{guests,credits,view}){
   const x=own.x,z=own.z, there=pathPose(host,c.m,scratch);
+  c.braking=false;
   c.lateral=(x-there.x)*-there.dz+(z-there.z)*there.dx;
   const into=guests.get(host.key)??[];into.push(c);guests.set(host.key,into);
   credits.set(host.key,Math.min(32,(credits.get(host.key)??0)+Math.max(0,1-c.m/host.length)));
