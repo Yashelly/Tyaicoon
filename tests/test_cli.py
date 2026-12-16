@@ -39,6 +39,25 @@ class CityCommands(unittest.TestCase):
 
 
 class LocalBuild(CityCommands):
+    def test_synthetic_woodland_is_opt_in_and_needs_a_common_frame(self):
+        sample = ROOT / "examples" / "orchard"
+        config = json.loads((sample / "area.json").read_text())
+        data = (sample / "district.osm").read_text().replace('v="meadow"', 'v="forest"')
+        (self.root / "district.osm").write_text(data.replace('k="natural" v="tree"', 'k="amenity" v="bench"'))
+        config.update(woodland_fill=True)
+        path = self.root / "area.json"
+        path.write_text(json.dumps(config))
+        self.assertIn("woodland_origin", self.build(path, success=False))
+        config.update(woodland_origin=[-2,39])
+        path.write_text(json.dumps(config))
+        self.build(path, "--tiles")
+        scene = json.loads((self.output / "orchard" / "scene.json").read_text())
+        self.assertGreater(scene["metrics"]["vegetation"]["syntheticCandidates"], 0)
+        self.assertTrue(scene["vegetation"]["features"])
+        for tree in scene["vegetation"]["features"]:
+            self.assertEqual(tree["properties"]["evidence"]["position"], "Synthetic")
+        self.cli("verify", self.output / "orchard-tiles", "--against", self.output / "orchard")
+
     def test_examples_are_reproducible_in_all_cache_modes(self):
         for name, buildings, trees in (("harbor", 41, 72), ("orchard", 7, 34)):
             folder = self.output / name
