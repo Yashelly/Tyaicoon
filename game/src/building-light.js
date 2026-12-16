@@ -49,6 +49,21 @@ function schedule(text) {
       }
       return open;
     };
+    // Compile actual closing boundaries once. A later rule may have
+    // overridden a nominal closing time, including across midnight.
+    if (result) {
+      const ends = new Set([0, ...rules.flatMap(rule => rule.ranges.map(([,end]) => end % 24))]);
+      const closed = [];
+      for (let d=0; d<7; d++) for (const end of ends) {
+        const before = end === 0 ? result((d+6)%7, 24-1/120) : result(d, end-1/120);
+        if (before && !result(d,end)) closed.push(d*24+end);
+      }
+      result.sinceClose = (day,h) => {
+        let age = Infinity;
+        for (const end of closed) age = Math.min(age,(day*24+h-end+168)%168);
+        return age;
+      };
+    }
   }
   schedules.set(text,result);
   return result;
@@ -71,6 +86,44 @@ function tableShare(table, weekday, h) {
   return list[i] + (list[(i + 1) % 24] - list[i]) * t;
 }
 
+// Visitor hours still control the entrance. Upstairs, the last shifts
+// leave over several hours. Never change service, dark or 24-hour uses.
+function occupancy(spec, day, h, fraction, open, closed) {
+  const hours = schedule(spec.hours), groundHours = schedule(spec.groundHours);
+  const dark = spec.profile === 'dark';
+  const working = ['office','public','industrial'].includes(spec.profile);
+  const active = hours?.(day,h);
+  if (hours && !dark) {
+    fraction = active ? open : closed;
+    if (working && !active && hours.sinceClose) {
+      const age = hours.sinceClose(day,h);
+      fraction += (open-closed)*(.8*(1-smooth(0,2.5,age)) + .2*(1-smooth(0,5,age)));
+    }
+  }
+  const ground = dark ? 0 : groundHours ? (groundHours(day,h) ? .94 : .02) :
+    hours && !active ? closed : fraction;
+  return {fraction,ground,hoursApplied:Boolean(hours)};
+}
+
+export function windowSpec(spec, id) {
+  if (!nightLook.profiles?.workplaces?.[id] || spec?.profile === 'dark' || spec?.profile === 'continuous') return spec;
+  return {...spec, profile:'office'};
+}
+
+// Use the same stable floor and room choices on detailed fabric and
+// authored curtain walls. At low occupancy only individual rooms remain.
+export const workplaceLight = `
+float occupiedRoom(float chance, float room, float level, float building) {
+  uvec3 h = uvec3(ivec3(int(level), 7, int(mod(building,997.0)))) * 1664525u + 1013904223u;
+  h.x += h.y*h.z; h.y += h.z*h.x; h.z += h.x*h.y;
+  h ^= h >> 16u;
+  h.x += h.y*h.z;
+  float floorSeed = float(h.x >> 8u) / 16777216.0;
+  float team = smoothstep(floorSeed, floorSeed+.055, max(0.,(chance-.10)*1.15));
+  float desk = smoothstep(room, room+.012, min(chance,.10));
+  return max(desk, team * (1.-smoothstep(.85,.90,room)));
+}`;
+
 export const cityLight = {hour:12, day:1, night:0};
 export const darkness = {value:0};
 export function lightState(spec = {}, clock = cityLight) {
@@ -82,11 +135,8 @@ export function lightState(spec = {}, clock = cityLight) {
     const table = look.profiles[spec.profile] ?? look.profiles.unknown;
     fraction = spec.profile === 'dark' ? 0 : tableShare(table, weekday, h);
     if (spec.tall && ['residential', 'unknown'].includes(spec.profile)) fraction *= look.tall_building?.factor ?? 1;
-    const hours = schedule(spec.hours), groundHours = schedule(spec.groundHours);
-    if (hours && spec.profile !== 'dark') fraction = hours(day,h) ? look.hours_open : look.hours_closed;
-    const ground = groundHours && spec.profile !== 'dark' ? (groundHours(day,h) ? .94 : .02) : fraction;
-    return {fraction,ground,night,facade:Boolean((spec.facade || spec.wash) && night > .01),hoursApplied:Boolean(hours),
-      byFloor:Boolean(table?.lit_by_floor)};
+    return {...occupancy(spec,day,h,fraction,look.hours_open,look.hours_closed),night,
+      facade:Boolean((spec.facade || spec.wash) && night > .01),byFloor:Boolean(table?.lit_by_floor)};
   }
   switch (spec.profile) {
     case 'dark': fraction = 0; break;
@@ -98,10 +148,7 @@ export function lightState(spec = {}, clock = cityLight) {
     case 'industrial': case 'public': fraction = .05 + (weekday ? .65 : .2)*band(h,5.5,8,17,21); break;
     default: fraction = .035 + .19*band(h,6,8,20,23);
   }
-  const hours = schedule(spec.hours), groundHours = schedule(spec.groundHours);
-  if (hours && spec.profile !== 'dark') fraction = hours(day,h) ? .83 : .025;
-  const ground = groundHours && spec.profile !== 'dark' ? (groundHours(day,h) ? .94 : .02) : fraction;
-  return {fraction,ground,night,facade:Boolean(spec.facade && night > .01),hoursApplied:Boolean(hours)};
+  return {...occupancy(spec,day,h,fraction,.83,.025),night,facade:Boolean(spec.facade && night > .01)};
 }
 
 const entries = [], indices = new Map();

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import {activityMap, darkness, toneAtNight} from './building-light.js';
+import {activityMap, darkness, toneAtNight, workplaceLight} from './building-light.js';
 import {nextFrame, textureUploader, uploadRenderer} from './gpu-upload.js';
 
 // Three adjacent bays form one repeat. Their sizes in metres are set by the mesh.
@@ -329,6 +329,7 @@ flat varying float vOrientation;`).replace('vFabricUv = uv;', `vFabricUv = uv;
 vWindowKey = windowKey;
 vOrientation = dot(normal.xz,vec2(13.71,31.29));`);
       shader.fragmentShader = shader.fragmentShader.replace('uniform sampler2DArray fabricMap;', `uniform sampler2DArray fabricMap;
+${workplaceLight}
 uniform sampler2D windowProfiles;
 uniform float windowNight;
 flat varying vec2 vWindowKey;
@@ -346,16 +347,10 @@ windowHash ^= windowHash >> 16u;
 windowHash.x += windowHash.y*windowHash.z; windowHash.y += windowHash.z*windowHash.x; windowHash.z += windowHash.x*windowHash.y;
 float seed = float(windowHash.x >> 8u) / 16777216.0;
 float lit = smoothstep(seed,seed+.035,chance);
-if (lookCode >= 128 && vFabricUv.y >= 1.0) {
-  // A lit floor goes round the building; most of its windows are lit. The share of lit floors is the chance.
-  uvec3 floorHash = uvec3(ivec3(int(cell.y), 7, int(mod(vWindowKey.y,997.0)))) * 1664525u + 1013904223u;
-  floorHash.x += floorHash.y*floorHash.z; floorHash.y += floorHash.z*floorHash.x; floorHash.z += floorHash.x*floorHash.y;
-  floorHash ^= floorHash >> 16u;
-  floorHash.x += floorHash.y*floorHash.z;
-  float floorSeed = float(floorHash.x >> 8u) / 16777216.0;
-  lit = smoothstep(floorSeed,floorSeed+.035,chance) * (1.0 - smoothstep(.9,.935,seed));
-}
-totalEmissiveRadiance += vec3(1.0,.62,.30)*lit*windowNight*sampledDiffuseColor.a;
+bool workplace = lookCode >= 128 && vFabricUv.y >= 1.0;
+if (workplace) lit = occupiedRoom(chance,seed,cell.y,vWindowKey.y);
+vec3 lightTint = workplace ? mix(vec3(.58,.42,.26),vec3(.36,.44,.55),seed)*(.62+.38*fract(seed*17.)) : vec3(1.,.62,.30);
+totalEmissiveRadiance += lightTint*lit*windowNight*sampledDiffuseColor.a;
 if (activity.b > 0.0) {
   int tint = lookCode & 3, falloff = (lookCode >> 2) & 3;
   vec3 washColor = tint == 1 ? vec3(.62,.76,1.0) : tint == 2 ? vec3(.95,.92,.86) : vec3(1.0,.76,.5);
@@ -374,7 +369,7 @@ if (activity.b > 0.0) {
 }`);
     }
   };
-  material.customProgramCacheKey = () => windows ? 'fabric-windows-4' : 'fabric-layers-1';
+  material.customProgramCacheKey = () => windows ? 'fabric-windows-5' : 'fabric-layers-1';
   return material;
 }
 

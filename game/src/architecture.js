@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import {fasciaLetters} from './station-lettering.js';
-import {activityIndex, activityMap, darkness, footprintSeed, nightLook, toneAtNight} from './building-light.js';
+import {activityIndex, activityMap, darkness, footprintSeed, nightLook, toneAtNight, windowSpec, workplaceLight} from './building-light.js';
 import {surface, streetTexture} from './terrain-palette.js';
 import {entryIndexAt, entryTriangles} from './feature-ranges.js';
 
@@ -190,18 +190,38 @@ function architecturalLightMaterial(base) {
     shader.uniforms.windowNight = darkness;
     shader.vertexShader = 'attribute vec4 nightSurface; attribute vec2 buildingKey; varying vec4 vNightSurface; flat varying vec2 vBuildingKey;\n'+
       shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvNightSurface=nightSurface; vBuildingKey=buildingKey;');
-    shader.fragmentShader = 'uniform sampler2D windowProfiles; uniform float windowNight; varying vec4 vNightSurface; flat varying vec2 vBuildingKey;\n'+
+    shader.fragmentShader = workplaceLight + '\nuniform sampler2D windowProfiles; uniform float windowNight; varying vec4 vNightSurface; flat varying vec2 vBuildingKey;\n'+
       shader.fragmentShader.replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
 float role = vNightSurface.x;
 vec3 glow = vec3(0.);
-if (role > .5 && role < 1.5) {
-  vec2 profile = texelFetch(windowProfiles,ivec2(int(vBuildingKey.x),0),0).rg;
+if (role > 7.5) {
+  // Curtain walls have no separate panes. The wall tangent, storey and
+  // orientation are constant in model space, independent of the camera.
+  vec2 grid = vNightSurface.yz;
+  vec2 shares = texelFetch(windowProfiles,ivec2(int(vBuildingKey.x),0),0).rg;
+  float chance = grid.y < 1. ? shares.g : shares.r;
+  vec2 cell = floor(grid);
+  uvec3 h = uvec3(ivec3(ivec2(cell),int(vNightSurface.w)+int(mod(vBuildingKey.y,997.)))) * 1664525u + 1013904223u;
+  h.x += h.y*h.z; h.y += h.z*h.x; h.z += h.x*h.y;
+  h ^= h >> 16u; h.x += h.y*h.z;
+  float room = float(h.x >> 8u) / 16777216.;
+  vec2 aa = clamp(fwidth(grid)*.5,vec2(.01),vec2(.25));
+  vec2 size = vec2(.425,role>8.5 ? .5 : .325);
+  vec2 pane = 1.-smoothstep(size-aa,size+aa,abs(fract(grid)-.5));
+  if (role>8.5) pane.y=1.;
+  vec3 tint = mix(vec3(.49,.32,.17),vec3(.24,.34,.47),room);
+  tint *= .56 + .44 * fract(room * 17.);
+  glow = tint * pane.x * pane.y * occupiedRoom(chance,room,cell.y,vBuildingKey.y);
+} else if (role > .5 && role < 1.5) {
+  vec4 profile = texelFetch(windowProfiles,ivec2(int(vBuildingKey.x),0),0);
   float fraction = vNightSurface.z < 3.2 ? profile.g : profile.r;
   vec3 cell = floor(vNightSurface.yzw / vec3(3.,3.2,3.));
   float seed = fract(sin(dot(cell,vec3(12.1,78.2,39.4))+mod(vBuildingKey.y,997.))*4375.3);
-  glow = vec3(.98,.64,.34)*smoothstep(seed,seed+.035,fraction);
+  if (profile.a >= .5 && vNightSurface.z >= 3.2)
+    glow = vec3(.52,.43,.33)*(.62+.38*fract(seed*17.))*occupiedRoom(fraction,seed,cell.y,vBuildingKey.y);
+  else glow = vec3(.98,.64,.34)*smoothstep(seed,seed+.035,fraction);
 } else if (role > 4.5) {
-  // ?night=2 washes (runtimeWash): strength in y, height above the landmark's base in z, falloff + 4 x top in w
+  // ?night=2 washes (runtimeLighting): strength in y, height above the landmark's base in z, falloff + 4 x top in w
   // (0 even, 1 up, 2 crown, 3 signage; top in metres above the base).
   float code = mod(vNightSurface.w, 4.), top = floor(vNightSurface.w / 4.);
   float rise = code > .5 && code < 1.5 ? mix(1.,.3,smoothstep(0.,26.,vNightSurface.z)) : 1.;
@@ -220,21 +240,23 @@ if (role > .5 && role < 1.5) {
 totalEmissiveRadiance += windowNight*glow;`);
     toneAtNight(shader, !base.map);
   };
-  mat.customProgramCacheKey = () => 'authored-building-light-4';
+  mat.customProgramCacheKey = () => 'authored-building-light-5';
   nightMaterials.set(base,mat);
   return mat;
 }
 // Writes the feature's light profile and seed to vertices [start, end) of `keys` (buildingKey, 2 per vertex).
 function writeBuildingKey(keys, feature, start, end) {
-  const profile = activityIndex(feature.properties.buildingLight), seed = footprintSeed(feature.id);
+  const profile = activityIndex(windowSpec(feature.properties.buildingLight,feature.id)), seed = footprintSeed(feature.id);
   for (let i = start; i < end; i++) { keys[2*i] = profile; keys[2*i+1] = seed; }
 }
-// ?night=2: a facade wash from the configuration on a landmark without authored luminous parts. Every wall-facing
-// vertex of the feature's range [start, end) gets role 5 (cool), 6 (warm) or 7 (neutral); roofs stay dark.
+// A reviewed glass finish gets a curtain grid (8) or panes along an
+// existing ribbon (9). Other walls may take a wash (5-7). Never relight
+// authored luminous parts, roofs or trim as office windows.
 const WASH_ROLES = {cool:5, warm:6, neutral:7}, WASH_FALLOFFS = {even:0, up:1, crown:2, signage:3};
-function runtimeWash(geometry, feature, start, end) {
+function runtimeLighting(geometry, feature, start, end) {
   const wash = feature && nightLook.profiles ? nightLook.facades.get(feature.id) ?? feature.properties?.buildingLight?.facadeWash : null;
-  if (!wash) return false;
+  const workplace = feature && nightLook.profiles?.workplaces?.[feature.id];
+  if (!wash && !workplace) return false;
   if (!geometry.hasAttribute('nightSurface'))
     geometry.setAttribute('nightSurface', new THREE.Float32BufferAttribute(new Float32Array(geometry.getAttribute('position').count * 4), 4));
   const surface = geometry.getAttribute('nightSurface'), position = geometry.getAttribute('position'), normal = geometry.getAttribute('normal');
@@ -245,16 +267,29 @@ function runtimeWash(geometry, feature, start, end) {
   }
   // The roof height from the data when known: a spire or mast would lift the model's highest vertex above it.
   const roof = feature.properties?.height_m > 0 ? Math.min(top - base, feature.properties.height_m) : top - base;
-  const code = WASH_FALLOFFS[wash.falloff] ?? 0, w = code + 4 * Math.round(Math.max(0, roof));
+  const code = WASH_FALLOFFS[wash?.falloff] ?? 0, w = code + 4 * Math.round(Math.max(0, roof));
+  const color = geometry.getAttribute('color');
+  const glass = workplace?.storey_m > 0 && color && normal && new Map();
+  if (glass) {
+    for (const hex of workplace.glass ?? []) glass.set(new THREE.Color(hex).getHex(),8);
+    for (const hex of workplace.bands ?? []) glass.set(new THREE.Color(hex).getHex(),9);
+  }
+  const sample = glass && new THREE.Color();
   for (let i = start; i < end; i++) {
     if (surface.getX(i) > 0 || (normal && normal.getY(i) > 0.6)) continue;
-    surface.setXYZW(i, WASH_ROLES[wash.tint] ?? 6, Math.min(1, wash.strength ?? .7), position.getY(i) - base, w);
+    const role = glass && Math.abs(normal.getY(i)) < .4 && glass.get(sample.fromBufferAttribute(color,i).getHex());
+    if (role) {
+      const nx = normal.getX(i), nz = normal.getZ(i);
+      const along = position.getX(i)*nz - position.getZ(i)*nx;
+      const level = (position.getY(i)-base)/workplace.storey_m;
+      surface.setXYZW(i,role,along/3,level,Math.round(Math.atan2(nz,nx)*64)+256);
+    } else if (wash) surface.setXYZW(i, WASH_ROLES[wash.tint] ?? 6, Math.min(1, wash.strength ?? .7), position.getY(i) - base, w);
   }
   surface.needsUpdate = true;
   return true;
 }
 export function installArchitecturalLight(mesh, feature) {
-  if (feature && nightLook.profiles) runtimeWash(mesh.geometry, feature, 0, mesh.geometry.getAttribute('position').count);
+  if (feature && nightLook.profiles) runtimeLighting(mesh.geometry, feature, 0, mesh.geometry.getAttribute('position').count);
   if (!mesh.geometry.hasAttribute('nightSurface') || !feature) return;
   const keys = new Float32Array(mesh.geometry.getAttribute('position').count*2);
   writeBuildingKey(keys, feature, 0, keys.length / 2);
@@ -359,7 +394,7 @@ export function createLandmarkBatches() {
 // hit with entryAt/featureAt like the building batches. Luminous landmarks get the night variant of the
 // material and their own light profile per vertex range.
 export function landmarkBatchMesh({geometry, material, castShadow, receiveShadow, list, assumed, lightingReceiver, bankSamples, entries, ends, vertexEnds}) {
-  if (nightLook.profiles) entries.forEach((entry, i) => runtimeWash(geometry, entry.feature, i ? vertexEnds[i - 1] : 0, vertexEnds[i]));
+  if (nightLook.profiles) entries.forEach((entry, i) => runtimeLighting(geometry, entry.feature, i ? vertexEnds[i - 1] : 0, vertexEnds[i]));
   if (geometry.hasAttribute('nightSurface') && entries.every(entry => entry.feature)) {
     const keys = new Float32Array(geometry.getAttribute('position').count * 2);
     entries.forEach((entry, i) => writeBuildingKey(keys, entry.feature, i ? vertexEnds[i - 1] : 0, vertexEnds[i]));

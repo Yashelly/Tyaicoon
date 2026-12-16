@@ -1,4 +1,4 @@
-import {lightState} from './building-light.js';
+import {lightState,nightLook,windowSpec} from './building-light.js';
 
 export const outdoorAdNames = {billboard: 'Billboard', panel: 'Advertising panel', banner: 'Advertising banner', 'poster-column': 'Poster column'};
 
@@ -25,9 +25,11 @@ export function buildingSummary(properties, row, source, architecture) {
   row('Condition',readable(a.condition));
   row('Building hours',a.hours);
   const state = document.createElement('span');
-  const hasWindows = architecture ? architecture.parts?.some(part => part.illumination === 'window') : Boolean(properties.fabric);
+  const hasWindows = architecture
+    ? Boolean(nightLook.profiles?.workplaces?.[architecture.target] || architecture.parts?.some(part => part.illumination === 'window'))
+    : Boolean(properties.fabric);
   state.dataset.buildingLighting = hasWindows ? 'windows' : 'shell';
-  state.textContent = lightDescription(properties.buildingLight,hasWindows);
+  state.textContent = lightDescription(properties.buildingLight,hasWindows,architecture?.target);
   row('Light now',state);
   if (a.facade) row('Facade installation',a.facade.description);
   for (const unit of a.premises) {
@@ -47,7 +49,8 @@ export function buildingSummary(properties, row, source, architecture) {
   };
 }
 
-export function lightDescription(spec,hasWindows=true) {
+export function lightDescription(spec,hasWindows=true,id) {
+  spec = windowSpec(spec,id);
   const s = lightState(spec);
   const windows = !spec ? 'Window schedule unavailable' : spec.profile === 'dark' ? 'Interior lights off' :
     s.night <= .01 ? 'Daylight' : !hasWindows ? 'Interior glazing unmodeled' : 'Window lighting target '+Math.round(s.fraction*100)+'%';
