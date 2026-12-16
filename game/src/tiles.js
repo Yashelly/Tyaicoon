@@ -1072,7 +1072,7 @@ export function createTileManager(options) {
     if (tree && builder.prefetch && changed) {
       const wantedRecords = keys.map(key => records.get(key));
       builder.prefetch(wantedRecords.filter(record => record.entry.parent && record.state !== 'built' && prefetchable(record)).map(parentInputs),
-        {keep: wantedRecords.filter(record => !record.entry.parent && record.state === 'idle' && record.entry.file)
+        {keep: wantedRecords.filter(record => !record.entry.parent && (record.state === 'idle' || record.state === 'fetching') && record.entry.file)
           .map(record => resolve(record.entry.file))});
     }
     evict();
@@ -1084,14 +1084,15 @@ export function createTileManager(options) {
   // (docs/MUNICIPAL.md R8): the same selection, the wanted leaves' render files nearest first, then the inputs of
   // the wanted parents. Nothing is built here; update() adopts these downloads (fetchLeaf, the builder's parent
   // jobs) and drops, through the builder's want list, whatever it does not select itself.
-  function prefetchFor(camera, target, loadRadius) {
+  function prefetchFor(camera, target, loadRadius, focusOpening = false) {
     if (!tree || !builder.prefetch) return [];
     const keys = select(camera, target, loadRadius);
     const wantedRecords = keys.map(key => records.get(key));
     builder.startWorkers?.();
+    const leaves = wantedRecords.filter(record => !record.entry.parent && record.entry.file && !record.entry.render);
+    const focus = focusOpening ? leaves.filter(record => openingKeys.includes(record.key)) : [];
     builder.prefetch(wantedRecords.filter(record => record.entry.parent && prefetchable(record)).map(parentInputs),
-      {lead: wantedRecords.filter(record => !record.entry.parent && record.entry.file && !record.entry.render)
-        .map(record => resolve(record.entry.file))});
+      {lead: (focus.length ? focus : leaves).map(record => resolve(record.entry.file))});
     return keys;
   }
 
@@ -1297,7 +1298,7 @@ export function createTileManager(options) {
     prioritizeOpening(keys) { openingKeys = [...new Set(keys)]; },
     // The opening shot bypasses the overview hold. All other leaves wait for it.
     holdLeaves(promise) {
-      const hold = Promise.resolve(promise).catch(() => {}).then(() => { if (leafHold === hold) leafHold = null; });
+      const hold = Promise.all([leafHold, Promise.resolve(promise).catch(() => {})]).then(() => { if (leafHold === hold) leafHold = null; });
       leafHold = hold;
     },
     ready: () => waitFor(isSettled),
@@ -1792,10 +1793,10 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
     },
     // Start downloading what prime(aspect, view) will load, as soon as the manifest is read (docs/MUNICIPAL.md
     // R8): same camera, same selection. Returns the selected keys.
-    startDownloads(aspect, view = null) {
+    startDownloads(aspect, view = null, focusOpening = false) {
       const {camera, aimAt} = primeCamera(aspect, view);
       camera.updateMatrixWorld();
-      return manager.prefetchFor(camera, aimAt, loadRadius(view?.radius ?? null));
+      return manager.prefetchFor(camera, aimAt, loadRadius(view?.radius ?? null), focusOpening);
     },
     legendCounts: () => manifest.wrapped ? null : legendCounts(manifest),
     detailsNow: (feature, architecture) => manager.detailsNow(feature, architecture),

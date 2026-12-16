@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+import gzip
 import hashlib
 import json
 import sys
@@ -19,6 +20,41 @@ def make_zip(path, files):
 
 
 class SceneAssetsTest(unittest.TestCase):
+    def test_startup_preserves_legend_sources_and_original_traffic(self):
+        raw = b"VTFT" * 2048
+        checksum = hashlib.sha256(raw).hexdigest()
+        name = f"far-traffic-{checksum[:16]}.bin"
+        (self.root / name).write_bytes(raw)
+        table = dict(file=name, bytes=len(raw), sha256=checksum)
+        a = dict(buildings=dict(height_status_counts={"Estimated": 2}), notes="See https://example.org/a")
+        b = dict(buildings=dict(height_status_counts={"Observed": 1, "Estimated": 3}),
+                 sources=["https://example.org/a", "https://example.org/b"])
+        scene = dict(version=3, kind="city-tiles", metrics=dict(a=a, b=b), farTraffic=dict(table=table))
+        path = self.root / "scene.json"
+        path.write_text(json.dumps(scene))
+        scene_assets.startup_assets(self.root)
+        first = path.read_bytes()
+        data = json.loads(first)
+        self.assertEqual(data["metrics"], dict(buildings=dict(height_status_counts={"Estimated": 5, "Observed": 1}),
+                                              references=["https://example.org/a", "https://example.org/b"]))
+        compressed = data["farTraffic"]["table"].pop("gzip")
+        self.assertEqual(data["farTraffic"]["table"], table)
+        blob = (self.root / compressed["file"]).read_bytes()
+        self.assertEqual(hashlib.sha256(blob).hexdigest(), compressed["sha256"])
+        self.assertEqual(gzip.decompress(blob), raw)
+        scene_assets.startup_assets(self.root)
+        self.assertEqual(path.read_bytes(), first)
+        (self.root / name).write_bytes(raw[:-1])
+        with self.assertRaises(ValueError):
+            scene_assets.startup_assets(self.root)
+
+    def test_startup_without_traffic_or_reports(self):
+        scene = dict(version=3, kind="city-tiles", tiles=[])
+        path = self.root / "scene.json"
+        path.write_text(json.dumps(scene))
+        scene_assets.startup_assets(self.root)
+        self.assertEqual(json.loads(path.read_bytes()), scene)
+
     def setUp(self):
         self.temp = TemporaryDirectory()
         self.root = Path(self.temp.name)

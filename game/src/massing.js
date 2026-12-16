@@ -370,6 +370,10 @@ export async function loadMassing({manifest, baseUrl, override, frame: sceneFram
     new Worker(new URL('./massing-worker.js', import.meta.url), {type: 'module'}));
   const pending = new Map();
   let nextId = 1, inFlight = 0, queue = [];
+  // On a phone give the nearest four blocks first access to the connection.
+  // Leave their neighbours queued until the base map has arrived.
+  let openingBlocks = options.focusOpening && base?.downloaded ? new Set() : null;
+  if (openingBlocks) base.downloaded.then(() => { if (openingBlocks) { openingBlocks = null; pump(); } });
   const timings = [];
   for (const worker of workers) worker.onmessage = ({data}) => {
     const job = pending.get(data.id);
@@ -433,7 +437,9 @@ export async function loadMassing({manifest, baseUrl, override, frame: sceneFram
     queue = queue.filter(job => currentMassingJob(job, 'queued'));
     queue.sort((a, b) => a.chunk.priority - b.chunk.priority);
     while (inFlight < settings.inFlight * workers.length && queue.length) {
+      if (openingBlocks && openingBlocks.size >= 4 && !openingBlocks.has(queue[0].chunk.key)) break;
       const job = queue.shift();
+      openingBlocks?.add(job.chunk.key);
       const entry = job.chunk.entry[job.layer];
       const id = nextId++;
       job.slot.state = 'loading';
@@ -760,6 +766,7 @@ export async function loadMassing({manifest, baseUrl, override, frame: sceneFram
     mergeTimings: () => mergeTimings.slice(),
     chunk: key => byKey.get(key),
     dispose() {
+      openingBlocks = null;
       for (const chunk of chunks) for (const layer of Object.keys(chunk.layers)) release(chunk, layer);
       for (const block of blocks.values()) for (const kind of Object.keys(block.kinds)) dropMerged(block, kind);
       for (const worker of workers) worker.terminate();

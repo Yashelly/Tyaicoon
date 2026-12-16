@@ -10,6 +10,7 @@ import {SETBACK_VERSION} from './transit-stop-clearance.js';
 import {compileLanePaths} from './transit-lane-path.js';
 import {compileLaneSequences,laneSequenceMismatch} from './transit-lane-path-v2.js';
 
+import {prefetchTable,trafficTable} from './traffic-table.js';
 import {createFarDemand,decodeFarTable} from './traffic-far-demand.js';
 
 const loads=new Map();
@@ -30,6 +31,11 @@ export async function loadTrafficState(scene,base,limits={}){
       if(!response.ok)throw Error('Could not load traffic network ('+response.status+').');
       return response.arrayBuffer();
     });
+    // On slow links, fetch the compact demand packet alongside the network.
+    // Wait for verified lane paths before inflating and transferring it.
+    if (limits.mobileLanes && scene.transitJunctions?.version === 2 && scene.farTraffic?.table?.gzip) {
+      prefetchTable(scene.farTraffic.table, new URL(base, location.href));
+    }
     const loading=Promise.all([network,shippedSetbacks(scene,base),shippedJunctions(scene,base,limits)])
       .then(async ([bytes,{setbacks,source},shipped])=>{
       let junctions=shipped;
@@ -48,11 +54,7 @@ export async function loadTrafficState(scene,base,limits={}){
       if(junctions?.version===2 && scene.farTraffic?.table){
         const table=scene.farTraffic.table;
         try{
-          const r=await fetch(new URL(table.file,new URL(base,location.href)));
-          if(!r.ok)throw Error('Missing street demand');
-          const buffer=await r.arrayBuffer();
-          if(await networkHash(buffer)!==table.sha256)throw Error('Wrong street demand digest');
-          demand=buffer;
+          demand=await trafficTable(table,new URL(base,location.href));
         }catch(e){console.warn('Using hourly road estimates',e.message);}
       }
       const shots=new URLSearchParams(location.search).get('shots')==='1';

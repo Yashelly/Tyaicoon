@@ -5,7 +5,7 @@ import {indexBaseVectors} from './base-window.js';
 import {imageryWindow, readGroundImage} from './ground-imagery.js';
 
 let queryWindow, cameraImagery;
-self.onmessage = async ({data: {url, size, view, lit, releaseTextureData}}) => {
+self.onmessage = async ({data: {url, size, view, lit, releaseTextureData, overviewFile}}) => {
   if (view) {
     try {
       const canvas = new OffscreenCanvas(size, size);
@@ -21,6 +21,10 @@ self.onmessage = async ({data: {url, size, view, lit, releaseTextureData}}) => {
     return;
   }
   try {
+    // The verified manifest already names the overview. Overlap its download with
+    // the vectors, but decode only the image confirmed by the base file.
+    const pending = overviewFile && typeof OffscreenCanvas === 'function'
+      ? fetch(new URL(overviewFile, url)).then(r => r.ok ? r.blob() : null).catch(() => null) : null;
     const response = await fetch(url);
     if (!response.ok) throw new Error(`Base layer request failed (${response.status}).`);
     const base = await response.json();
@@ -33,7 +37,9 @@ self.onmessage = async ({data: {url, size, view, lit, releaseTextureData}}) => {
       const overview = [];
       if (base.ground_imagery) {
         try {
-          overview.push(await readGroundImage(base.ground_imagery.overview, url));
+          const entry = base.ground_imagery.overview;
+          const blob = entry.file === overviewFile ? await pending : null;
+          overview.push(blob ? {...entry, image: await createImageBitmap(blob)} : await readGroundImage(entry, url));
         } catch (error) {
           console.warn('Using mapped land cover for the ground overview.', error);
         }

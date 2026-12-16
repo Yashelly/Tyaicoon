@@ -9,6 +9,7 @@
 // queue); the
 // shader moves the dashes between refreshes. It never changes road-traffic.js, road-flow.js, transit, haze or tiles.
 import * as THREE from 'three';
+import {trafficTable} from './traffic-table.js';
 
 const DAY = 86400;
 const QUEUE_KMH = 5;          // estimated crawl of a standing queue (the table holds its share, not its speed)
@@ -357,11 +358,13 @@ export async function createFarTraffic({manifest, baseUrl, scene, project, origi
   target, capacity = 4096,
   depthTest = true}) {
   const url = file => new URL(file, new URL(baseUrl, location.href)).href;
-  const [tableBuffer, linesBuffer] = await Promise.all([manifest.table, manifest.lines].map(async ref => {
-    const response = await fetch(url(ref.file));
-    if (!response.ok) throw new Error(`Far traffic: ${ref.file} (${response.status})`);
-    return response.arrayBuffer();
-  }));
+  const [tableBuffer, linesBuffer] = await Promise.all([
+    trafficTable(manifest.table, new URL(baseUrl, location.href)),
+    fetch(url(manifest.lines.file)).then(response => {
+      if (!response.ok) throw new Error(`Far traffic: ${manifest.lines.file} (${response.status})`);
+      return response.arrayBuffer();
+    }),
+  ]);
   const table = decodeTable(tableBuffer), lines = decodeLines(linesBuffer);
   const N = lines.links.length, P = Math.min(capacity,lines.count), slots = lines.slots;
   if (!P || slots > 16) throw Error('Unsupported far-traffic capacity');
