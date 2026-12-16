@@ -61,7 +61,7 @@ export function createHud({data, params, element, controls, camera, canvas, mode
         value: element('time-value'), phase: element('time-phase'), moments: [...panel.querySelectorAll('[data-moment]')], now: element('time-now'),
         sunText: element('time-sun'), line: element('time-line'), mark: element('time-mark'),
         toggle: element('time-toggle'), hour: element('time-hour'), light: element('time-light'),
-        keepClear: [element('place-open'), element('share-button'), element('names-button'), element('time-now')],
+        keepClear: [element('place-open'), element('share-button'), element('names-button')],
       },
     });
     // The arc leaves with the next camera move, whoever makes it.
@@ -216,7 +216,7 @@ export function createHud({data, params, element, controls, camera, canvas, mode
   // Rectangles of the interface the labels keep clear of: measured when the layout changes, never per frame.
   function refreshReserved() {
     const origin = canvas.getBoundingClientRect();
-    const rects = ['place-search', 'share-button', 'names-button', 'time-toggle', 'time-line', 'colophon', 'ride-button', 'control-goals', 'time-arc', 'details']
+    const rects = ['place-search', 'share-button', 'names-button', 'time-now', 'time-toggle', 'time-line', 'colophon', 'ride-button', 'control-goals', 'time-arc', 'details']
       .map(id => element(id)).filter(node => node && !node.hidden && node.dataset.open !== 'false')
       .map(node => node.getBoundingClientRect())
       .concat([...document.querySelectorAll('.map-tools')].map(node => node.getBoundingClientRect()))

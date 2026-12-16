@@ -92,7 +92,7 @@ The smoke test needs Chrome and the locked Playwright dependency. It serves only
 
 The first visit teaches a pan, zoom and object selection in that order. One prompt is active at a time. Progress is local to the browser and origin. A previous tab's completed steps migrate to local storage when available. Storage failure leaves the lesson usable in memory.
 
-Drag the marker or the bottom track horizontally to scrub the day. Taps, clicks and vertical gestures leave the time alone. The hour above the line opens the arc with quick moments, keyboard controls and Now. The strip changes the thumb immediately and batches lighting updates by frame.
+Drag the marker or the bottom track horizontally to scrub the day. Taps, clicks and vertical gestures leave the time alone. The upper arc follows a drag and fades on release. Tap the hour for persistent presets and keyboard controls. The clock arrow to the left of the strip returns to current city time. The strip changes the thumb immediately and batches lighting updates by frame.
 
 A touch-first device can open the system share sheet. Cancelling leaves the clipboard unchanged. Desktop and unsupported devices copy a link with confirmation. Hosts can use citySettings.prepareShare(url, night) to choose a static preview page and refreshShare(url, night) to keep an existing shared path in sync with camera changes. Keep the camera and selected time in the query. Use a document base for assets when serving the same game at nested URLs.
 

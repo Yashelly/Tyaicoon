@@ -1,10 +1,6 @@
-// The time of day. Closed it is a thin line along the bottom edge, painted with the sky the sun model gives for each
-// minute of the day, with an amber sun at the present hour and the hour above it. Opened (a tap on the
-// hour) it is an arc across the upper part of the view: the sun, or the moon at night, slides along it, with marks for
-// dawn, noon, dusk and night and Now, the way back to the city's live time. The game starts live; the hour reads
-// 'Now · 21:30' while it is, and plain '21:30' once an hour has been chosen. The arc is there on demand and leaves with
-// Escape, a click elsewhere or the next camera move.
-//
+// Drag the bottom line to preview the sun's path. The hour opens the same
+// arc with presets and keyboard controls. The reset beside the line returns
+// to the city's live clock in either mode.
 // The sun under the finger moves at once (a transform); the city follows through time-driver.js, which applies at
 // most one lighting step per frame. The clock (city-clock.js) stays the one owner of lighting; this file only tells
 // it the minute.
@@ -64,7 +60,7 @@ export function createTimeControl({clock, elements, reducedMotion = false, onUse
       return top;
     };
     const origin = arc.getBoundingClientRect();
-    // On a phone the share and names icons make way while the arc is open (hud.css), so only the search icon and Now are kept clear.
+    // On a phone the share and names icons make way while the arc is open (hud.css), so only the search icon needs clearance.
     const clear = arcWidth < NARROW ? keepClear.filter(node => node?.id !== 'share-button' && node?.id !== 'names-button') : keepClear;
     const taken = clear.map(node => node?.getBoundingClientRect?.()).filter(rect => rect && rect.width && rect.height)
       .map(rect => ({left: rect.left - origin.left - APART, top: rect.top - origin.top - APART, right: rect.right - origin.left + APART, bottom: rect.bottom - origin.top + APART}));
@@ -166,7 +162,11 @@ export function createTimeControl({clock, elements, reducedMotion = false, onUse
   }
 
   // --- open and close
-  function setOpen(next) {
+  function setOpen(next, preview = false) {
+    if (next) {
+      arc.toggleAttribute('data-preview', preview);
+      arc.inert = preview;
+    }
     if (open === next) return;
     open = next;
     arc.hidden = !next;
@@ -201,6 +201,7 @@ export function createTimeControl({clock, elements, reducedMotion = false, onUse
       if (dx < press.threshold) return;
       press.active = dragging = true;
       line.dataset.dragging = '1';
+      setOpen(true, true);
       choose();
       onUse();
     }
@@ -215,11 +216,16 @@ export function createTimeControl({clock, elements, reducedMotion = false, onUse
       dragging = false;
       delete line.dataset.dragging;
       driver.jump(shownFor);
+      setOpen(false);
     }
     press = null;
     if (line.hasPointerCapture(event.pointerId)) line.releasePointerCapture(event.pointerId);
   }
   for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) line.addEventListener(type, finishLine);
+
+  window.addEventListener('blur', () => {
+    if (press) finishLine({pointerId: press.id});
+  });
 
   // --- dragging the sun along the arc
   function move(clientX) {
@@ -242,9 +248,9 @@ export function createTimeControl({clock, elements, reducedMotion = false, onUse
       move(event.clientX);
       sun.focus({preventScroll: true});
     });
-    target.addEventListener('pointermove', event => { if (dragging) move(event.clientX); });
+    target.addEventListener('pointermove', event => { if (dragging && !press) move(event.clientX); });
     const release = event => {
-      if (!dragging) return;
+      if (!dragging || press) return;
       dragging = false;
       sun.dataset.dragging = '0';
       if (target.hasPointerCapture(event.pointerId)) target.releasePointerCapture(event.pointerId);
@@ -283,11 +289,12 @@ export function createTimeControl({clock, elements, reducedMotion = false, onUse
   }
   for (const button of moments) button.addEventListener('click', () => go(quick[button.dataset.moment]));
   nowButton.addEventListener('click', () => {
-    if (nowButton.getAttribute('aria-disabled') === 'true') return;
+    if (dragging || nowButton.getAttribute('aria-disabled') === 'true') return;
     onUse();
     chosen = false;
     driver.halt(parseMinutes(clock.time()) ?? minute);
     clock.goLive();   // the clock runs on the city's time again, and tells us the minute
+    if (day.date !== clock.day().date) { prepare(); layoutArc(); }
     readout(parseMinutes(clock.time()) ?? minute, {thumbToo: true});
   });
 
@@ -316,7 +323,7 @@ export function createTimeControl({clock, elements, reducedMotion = false, onUse
   });
   prepare();
   line.title = 'Drag to change the time';
-  toggle.title = 'Open time presets and live time';
+  toggle.title = 'Open time presets';
   panel.hidden = false;
   arc.hidden = true;
   lineWidth = line.getBoundingClientRect().width;

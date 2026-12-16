@@ -106,7 +106,7 @@
 
 /* Time ------------------------------------------------------------------------------------------------------------- */
 /* Closed: a thin line along the bottom edge, painted with the sky of the day, an amber sun at the hour, and the hour. */
-.game-view .time { position: absolute; left: 14px; right: 14px; bottom: 46px; height: 46px; z-index: 3; pointer-events: none; }
+.game-view .time { position: absolute; left: 68px; right: 14px; bottom: 46px; height: 46px; z-index: 3; pointer-events: none; }
 .game-view .time[hidden] { display: none; }
 .game-view .time-line { position: absolute; left: 0; right: 0; bottom: 8px; height: 3px; border-radius: 2px; box-shadow: 0 0 0 1px rgba(0, 0, 0, .5), 0 0 2.5px 1px rgba(0, 0, 0, .75); pointer-events: auto; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
 .game-view .time-line::after { content: ''; position: absolute; left: -10px; right: -10px; top: -21px; bottom: -20px; }
@@ -141,12 +141,18 @@
 .game-view .time-phase { margin-top: 2px; font-size: 18px; font-weight: 500; letter-spacing: .18em; text-transform: uppercase; color: var(--ui-ink-soft); }
 .game-view .arc-moments button { position: absolute; left: 0; top: 0; padding: 10px 8px; font-size: 15.5px; font-weight: 600; letter-spacing: .2em; text-transform: uppercase; color: var(--ui-ink); cursor: pointer; pointer-events: auto; will-change: transform; transition: color var(--ui-motion-quick) var(--ui-ease); }
 .game-view .arc-moments button:hover, .game-view .arc-moments button[aria-pressed="true"] { color: var(--ui-accent); }
-.game-view .arc-foot { position: absolute; left: 14px; right: 14px; top: 72px; display: flex; align-items: center; justify-content: flex-start; gap: 22px; pointer-events: none; }
-.game-view .time-reset { display: flex; align-items: center; gap: 8px; padding: 6px 4px; font-size: 17px; letter-spacing: .02em; cursor: pointer; pointer-events: auto; color: var(--ui-ink-soft); }
-.game-view .time-reset .icon { width: 20px; height: 20px; }
-.game-view .time-reset b { color: var(--ui-ink); font-weight: 600; font-variant-numeric: tabular-nums; }
-.game-view .time-reset:hover:not([aria-disabled="true"]) { color: var(--ui-accent); }
-.game-view .time-reset[aria-disabled="true"] { opacity: .5; cursor: default; }
+.game-view .hud .time-reset { position: absolute; left: -56px; bottom: -12.5px; pointer-events: auto; color: var(--ui-accent); }
+.game-view .hud .time-reset[aria-disabled="true"] { color: var(--ui-ink-soft); cursor: default; }
+.game-view .hud .time-reset:hover:not([aria-disabled="true"]) { color: var(--ui-ink); }
+@media (prefers-reduced-motion: no-preference) {
+  .game-view .time-arc[data-preview] {
+    transition: opacity 150ms ease-out, translate 180ms var(--ui-ease), display 180ms allow-discrete;
+  }
+  .game-view .time-arc[data-preview][hidden] { opacity: 0; translate: 0 -8px; }
+  @starting-style {
+    .game-view .time-arc[data-preview]:not([hidden]) { opacity: 0; translate: 0 -12px; }
+  }
+}
 .game-view .time-sun { margin-top: 8px; font-size: 14px; letter-spacing: .12em; text-transform: uppercase; color: var(--ui-ink-faint); font-variant-numeric: tabular-nums; white-space: nowrap; }   /* under the hour, clear of the arc's line */
 
 /* Keep the credits within easy reach, below the time scrubber. */
@@ -344,9 +350,8 @@
   .game-view .hud-toast small { flex: 0 0 100%; }
   .game-view .entry-hint { top: 62px; max-width: calc(100% - 28px); font-size: 14px; letter-spacing: .1em; }
   .game-view .map-tools { margin-right: 2px; }
-  .game-view .time { left: 12px; right: 12px; bottom: 54px; }
+  .game-view .time { left: 64px; right: 12px; bottom: 54px; }
   .game-view .time-arc { height: 250px; }
-  .game-view .arc-foot { top: 70px; left: 10px; right: 10px; }
   .game-view .time-sun { display: none; }
   .game-view .time-value { font-size: 40px; }
   .game-view .arc-moments button { font-size: 14.5px; letter-spacing: .14em; padding: 10px 5px; }
