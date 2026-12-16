@@ -8,6 +8,7 @@ Buildings that a detailed district scene owns take that scene's decisions instea
 so a building keeps them at every level.
 """
 
+from . import city_defaults as defaults
 import json
 import re
 from collections import Counter, defaultdict
@@ -25,7 +26,7 @@ SIMPLIFY_M = 0.3  # source outline cleaning only; the massing levels simplify fu
 MIN_AREA_M2 = 6
 NEAR_M = 5.0  # register points outside every outline join the nearest outline within this distance
 OSM_URL = "https://www.openstreetmap.org/"
-REGISTER_STATUS = "optional building register (the city building register points)"
+REGISTER_STATUS = defaults.REGISTER_NAME
 
 # Height provenance classes reported per district (reviewer condition: observed / storeys / defaulted).
 CLASS_OF_METHOD = {
@@ -144,7 +145,7 @@ def register_storeys(path, records, frame):
     with ZipFile(path) as archive:
         members = [n for n in archive.namelist() if n.lower().endswith(".json")]
         if len(members) != 1:
-            raise ValueError("The the city register archive should contain one GeoJSON file")
+            raise ValueError("The city register archive should contain one GeoJSON file")
         data = json.loads(archive.read(members[0]))
     if not data.get("crs", {}).get("properties", {}).get("name", "").endswith(":3346"):
         raise ValueError("the city register points did not declare EPSG:3346")

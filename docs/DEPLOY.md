@@ -117,3 +117,16 @@ Use long immutable caching only where filenames change with content. From the de
 2. **Prepare the release.** In CI, install locked dependencies, build the viewer, fetch the exact archive, verify it before extraction and run `./city verify /path/to/harbor-site/generated/harbor-tiles`. Stop on a missing file or mismatched hash.
 3. **Check the live result.** Open a fresh browser session. Compare the deployed manifest hash with the staged copy. Fetch a geometry file, its properties and any traffic or transit companions. Confirm credits, camera, reload and a missing tile's 404 response.
 4. **Roll back together.** Keep the previous viewer and scene archive as a pair. Restore that pair if a client cannot load the new manifest. Recheck the live URL and record which release is serving.
+
+## Package a city archive
+
+A host can use the same [packer](../deploy/pack_scene.py), [asset lock](../deploy/scene_assets.py) and [optional traffic overlay](../deploy/traffic_overlay.py) as the reference city. Build the browser engine separately. Keep the release lock, hosting configuration and private archives in the host. A local rehearsal after building the example is enough to check the data path.
+
+```sh
+mkdir -p output/rehearsal
+python3 deploy/pack_scene.py generated/harbor-tiles output/rehearsal/district.zip --lock output/rehearsal/scene.lock.json
+python3 deploy/scene_assets.py fetch --source output/rehearsal --lock output/rehearsal/scene.lock.json --dest output/restored
+./city qa output/restored/generated/harbor-tiles --require terrain --require geometry --out output/restored-review
+```
+
+Substitute the real bundle and a fresh destination. The packer selects runtime assets from the manifest, verifies content hashes and keeps the optional transit junction reference. It can include a facts bundle, far traffic, ground images, near-ground maps and baked parents. The lock records the archive name, SHA-256, byte count and target. Review the build for stale references and redistribution rights before uploading. Keep the release source separate from credentials. A traffic-only update must target the exact base scene. The overlay tool validates the input hashes before installation. The rehearsal never publishes the site.

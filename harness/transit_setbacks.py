@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-GAME = Path(__file__).resolve().parent.parent / "game"
+GAME = Path(__file__).absolute().parent.parent / "game"
 
 
 def derive(directory, scene):

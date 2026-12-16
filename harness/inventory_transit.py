@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Summarize a dated operator schedule independently of observed ridership."""
 
+from . import city_defaults as defaults
 import csv
 from collections import Counter, defaultdict
 from datetime import date
@@ -101,7 +102,7 @@ def transit(path, service_date, boundary, peak_hours):
         local_id = sha256(f"{name}|{lon:.6f}|{lat:.6f}".encode()).hexdigest()[:14]
         hubs.append(
             dict(
-                id=f"stop-group/{local_id}",
+                id=f"{defaults.HUB_PREFIX}stop-group/{local_id}",
                 name=name,
                 location=[round(lon, 6), round(lat, 6)],
                 platform_ids=ids,

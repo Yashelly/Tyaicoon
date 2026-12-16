@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """A versioned municipal street atlas sharing one topological graph across spatial bundles."""
 
+from . import city_defaults as defaults
 import fcntl
 import hashlib
 import json
@@ -519,6 +520,8 @@ def _build_atlas(context, args):
 
     hydro = water_layer(municipal_water(paths["osm"], boundary))
     water_refs = []
+    if config.get("water_file") and defaults.ENRICH_WATER:
+        water_refs = defaults.ENRICH_WATER(context, hydro, boundary)
     stop_districts = []
     if stops is not None:
         from .transport_stops import coverage

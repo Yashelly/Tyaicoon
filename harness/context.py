@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Area configuration and an external, content-checked acquisition cache."""
 
+from . import city_defaults as defaults
 import fcntl
 import hashlib
 import json
@@ -13,8 +14,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-ROOT = Path(__file__).resolve().parents[1]
-if sys.platform == "darwin":
+ROOT = Path(__file__).absolute().parents[1]
+if defaults.CACHE is not None:
+    DEFAULT_CACHE = defaults.CACHE
+elif sys.platform == "darwin":
     DEFAULT_CACHE = Path.home() / "Library/Application Support/Tyaicoon/sources"
 else:
     DEFAULT_CACHE = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "tyaicoon/sources"
@@ -119,7 +122,7 @@ class BuildContext:
             if root is None or not plain or urlsplit(url).scheme not in {"https", "http"}:
                 raise ValueError(
                     "The cache key must identify a file inside the source cache"
-                    " (a link must lead into a declared source root)."
+                    " (a link must lead into a declared source root (--source-root))."
                 )
             return self._read_only(key, root, path.relative_to(root).as_posix(), request)
         if urlsplit(url).scheme not in {"https", "http"}:

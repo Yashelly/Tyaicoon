@@ -36,6 +36,7 @@ target buildings, ground cover, paths, trees and street lights), which the game 
 landmark stands on its hill as in play, and the massing chunks the shot sees.
 """
 
+from . import city_defaults as defaults
 import hashlib
 import json
 import math
@@ -883,8 +884,10 @@ def package(shot, tiles=None):
 
 def command(args):
     area_dir = Path(args.area)
-    config_path = Path(args.config) if args.config else ROOT / "configs" / "city.json"
+    config_path = Path(args.config) if args.config else ROOT / "configs" / ((defaults.CITY or "city") + ".json")
     config = load(config_path)
+    if defaults.CITY and not config.get("opening") and config_path.stem != defaults.CITY:
+        config = {**config, "opening": load(ROOT / "configs" / (defaults.CITY + ".json")).get("opening")}
     table, shots, considered, tiles = propose(area_dir, config, args.massing, args.count)
     files = []
     block = {

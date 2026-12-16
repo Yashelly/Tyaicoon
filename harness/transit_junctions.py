@@ -30,7 +30,10 @@ from shapely.ops import unary_union
 
 from .signal_supports import Frame
 
-STAGE_NODES = ()
+from .city_defaults import JUNCTION_DECKS, JUNCTION_NODES
+from .transit_sweep import BODIES
+
+STAGE_NODES = JUNCTION_NODES
 DEFAULTS = dict(
     near_node_m=15.0,  # a shape passes through the junction when it comes this near one of its nodes
     region_m=450.0,  # shape metres either side of the junction searched for the window
@@ -963,7 +966,7 @@ def finish(stage, log=print):
     # (2026-12-12: a plain write had, and its "outside the carriageway" measured up to 91 m; check c.6 now fails it).
     ways = {p[0] for seq in stage["sequences"].values() for p in seq if p[0] is not None}
     slice_area, edges, _ = carriageway_area(
-        bundle, scene, frame, ways, nodes_xy, rules, decks=rules.get("decks", []), extra=added
+        bundle, scene, frame, ways, nodes_xy, rules, decks=rules.get("decks", JUNCTION_DECKS), extra=added
     )
     area_out = slice_area
     junction = {
@@ -1425,3 +1428,112 @@ def carriageway_area(bundle, scene, frame, ways, nodes_xy, rules, decks=None, ex
         edges.append(edge)
         k = j + 1
     return area, edges, kerb_radius
+
+
+def apply_windows(bundle, data, windows_path, log=print):
+    """v3.1: the envelopes that decide the pass, from the traffic session's export of each window's composite path
+    (100 m of today's path before it): per connector, the union of every window's footprints (the game's rig, both
+    bodies) while the reference point is on it, with the per-connector design sweep; the design sweep stays as
+    "designEnvelope". Statuses and kerb space follow the window sweep. Connectors themselves are unchanged."""
+    bundle = Path(bundle)
+    scene = json.loads((bundle / "scene.json").read_text())
+    exported = json.loads(Path(windows_path).read_text())
+    junction = data["junctions"][0]
+    frame = Frame(*junction["area"]["ring"][0])
+    network_data = json.loads((bundle / data["network"]).read_text())
+    nodes = set(junction["nodes"])
+    network = Network(network_data, frame)
+    network.by_segment = defaultdict(list)
+    ways_at = defaultdict(set)
+    for l in network_data["lanes"]:
+        network.by_segment[segment_key(l)].append(l)
+        ways_at[l["from"]].add(segment_key(l)[0])
+        ways_at[l["to"]].add(segment_key(l)[0])
+    network.degree = {n: len(w) for n, w in ways_at.items()}
+    ll = [p[:2] for c in data["connectors"] for p in c["points"]]
+    bbox = (min(p[0] for p in ll) - 0.0008, min(p[1] for p in ll) - 0.0006, max(p[0] for p in ll) + 0.0008, max(p[1] for p in ll) + 0.0006)
+    nodes_xy = {}
+    for l in network_data["lanes"]:
+        for end, c in (("from", l["coordinates"][0]), ("to", l["coordinates"][-1])):
+            if l[end] in nodes:
+                nodes_xy[l[end]] = frame.to(c)
+    model = paved_model(bundle, scene, network, frame, nodes_xy, bbox, DEFAULTS)
+    ways = {p[0] for seq in data["sequences"].values() for p in seq if p[0] is not None}
+    area, edges, kerb_radius = carriageway_area(bundle, scene, frame, ways, nodes_xy, DEFAULTS, decks=JUNCTION_DECKS)
+    junction["area"] = {"ring": _ring(area, frame), "edges": edges}
+    model["area"] = area
+    model["paved"] = area.buffer(0.25)  # "outside" = off the carriageway; 0.25 m for the estimated widths
+    model["frame"] = frame  # the frame the model's geometry is in (the ring's first point changes with the ring)
+    pieces = defaultdict(lambda: defaultdict(list))
+    missing = [k for k in data["sequences"] if k not in exported["windows"]]
+    for key, w in exported["windows"].items():
+        for body, spec in GAME_BODIES.items():
+            for m, tag, parts in window_footprints(w["samples"], spec, frame):
+                if tag.startswith("c:"):
+                    pieces[tag][body] += [Polygon(c) for c in parts]
+    changed = 0
+    for c in data["connectors"]:
+        design = c.get("designEnvelope") or c["envelope"]
+        c["designEnvelope"] = design
+        rings, outside = {}, 0.0
+        for body in GAME_BODIES:
+            swept = unary_union(pieces[c["id"]][body]) if pieces[c["id"]][body] else None
+            ring = Polygon([frame.to(q) for q in design[body]])
+            if swept is not None:
+                outside = max(outside, swept.difference(model["paved"]).area)
+                ring = unary_union([ring, swept]).buffer(0.15).simplify(0.1)
+                if ring.geom_type != "Polygon":
+                    ring = ring.convex_hull
+            rings[body] = _ring(ring, frame)
+        c["envelope"] = rings
+        blocked = any(Polygon([frame.to(q) for q in rings["18"]]).intersection(fp).area > 0.5 for fp in model["footprints"])
+        status = "blocked" if blocked else ("ok" if outside <= 0.5 else "tight")
+        changed += status != c["status"]
+        c["status"] = status
+        c.pop("kerbSpaceM2", None)
+        c.pop("needM2", None)
+        if status == "blocked":
+            c["needM2"] = round(outside, 1)
+        elif outside > 0.5:
+            c["kerbSpaceM2"] = round(outside, 1)
+    data["provenance"]["evidence"]["envelopes"] = (
+        "Derived: the game's rig (ported from transit-footprints.js) swept along each window's composite path as the "
+        "traffic session exports it, 100 m of today's path before the window, unioned with the per-connector design "
+        f"sweep ({Path(windows_path).name}); designEnvelope: the per-connector sweep alone, design data")
+    log(f"transit-junctions: window sweep from {Path(windows_path).name}: {len(exported['windows'])} windows, "
+        f"{len(missing)} of the file's not in the export; {changed} statuses changed")
+    return data, model
+
+
+def outside_area_report(data, model, windows_path, log=print):
+    """In-game corners (window sweep) per connector: outside the window-swept rings (decides the pass: must be 0),
+    outside the carriageway area, and outside the lane bands (the stricter "between lanes" figure), in metres."""
+    junction = data["junctions"][0]
+    frame = model.get("frame") or Frame(*junction["area"]["ring"][0])
+    exported = json.loads(Path(windows_path).read_text())
+    area = Polygon([frame.to(q) for q in junction["area"]["ring"]])
+    bands = model["lanes_area"]
+    off_area, off_bands = defaultdict(float), defaultdict(float)
+    swept_out = 0
+    rings = {c["id"]: {b: Polygon([frame.to(q) for q in c["envelope"][b]]).buffer(0.02) for b in GAME_BODIES}
+             for c in data["connectors"]}
+    for key, w in exported["windows"].items():
+        for body, spec in GAME_BODIES.items():
+            for m, tag, parts in window_footprints(w["samples"], spec, frame):
+                if not tag.startswith("c:") or tag not in rings:
+                    continue
+                for part in parts:
+                    for q in part:
+                        p = Point(q)
+                        if not rings[tag][body].contains(p):
+                            swept_out += 1
+                        # distance to the polygon itself: 0 inside, else to the nearest boundary, holes included
+                        off_area[(tag, body)] = max(off_area[(tag, body)], area.distance(p))
+                        off_bands[(tag, body)] = max(off_bands[(tag, body)], bands.distance(p))
+    log(f"  envelope (decides the pass): {swept_out} in-game corners outside the window-swept rings")
+    places = sorted((k for k in set(off_area) | set(off_bands) if max(off_area.get(k, 0), off_bands.get(k, 0)) > 0.05),
+                    key=lambda k: -max(off_area.get(k, 0), off_bands.get(k, 0)))
+    log(f"  in-game corners per place: outside the carriageway / outside the lane bands (m), {len(places)} places:")
+    for tag, body in places:
+        log(f"    {off_area.get((tag, body), 0):5.2f} / {off_bands.get((tag, body), 0):5.2f}  {body} m  {tag}")
+    return swept_out, off_area

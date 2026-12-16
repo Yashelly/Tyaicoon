@@ -15,10 +15,14 @@ from shapely.geometry import LineString, Point, Polygon
 
 from .inventory_transit import active_services, route_mode, rows
 from .traffic_controls import point_feature
+from . import city_defaults as defaults
 
 
 def PROJECT(x, y):
     """Project points consistently within a single municipal survey."""
+    if defaults.METRIC_CRS:
+        from .buildings import TO_METRIC
+        return TO_METRIC(x, y)
     return project.get()(x, y)
 
 
@@ -52,7 +56,7 @@ def state(value):
     text = (value or "").strip().casefold()
     if text in {"yra", "reikalingas remontas"}:
         return "yes"
-    if text in {"none", "no", "absent"}:
+    if text in {"none", "no", "absent", *defaults.ABSENT}:
         return "no"
     if text.startswith(("planuoj", "projektuoj", "perspektyv")):
         return "planned"
@@ -397,7 +401,7 @@ def load_stops(context, boundary):
         spec["advertising"],
     ]
     paths = [context.fetch(s["key"], s["url"], headers=s.get("headers")) for s in sources]
-    crs = ["EPSG:4326", "EPSG:4326", "EPSG:4326", "EPSG:4326"]
+    crs = [defaults.STOP_CRS, "EPSG:4326", "EPSG:4326", "EPSG:4326"]
     for source, coordinates in zip(sources, crs, strict=True):
         key = source["key"]
         context.records[key] = dict(

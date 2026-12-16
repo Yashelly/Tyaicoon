@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Resolve mapped land cover and the space already owned by other scene layers."""
 
+from . import city_defaults as defaults
 from collections import Counter
 from math import ceil, dist
 
@@ -260,6 +261,16 @@ def build_land_cover(context, buildings, geography):
             clipped = _as_polygon(projected.intersection(window))
             if clipped is not None:
                 candidates.append((priority - 3, projected.area, feature_id, properties, clipped))
+    provider_names = {}
+    if defaults.COVER_SOURCE:
+        for label, parcel in defaults.COVER_SOURCE(context):
+            projected = _as_polygon(transform(shape(parcel["geometry"]), metres, interleaved=False))
+            if projected is None:
+                continue
+            clipped = _as_polygon(projected.intersection(window))
+            if clipped is not None:
+                provider_names[parcel["id"]] = label
+                candidates.append((3, projected.area, parcel["id"], parcel["properties"], clipped))
     candidates.sort(key=lambda c: c[:3])
     masks = _occupied(buildings, geography, window, metres)
     features, areas, source_areas = [], Counter(), Counter()
@@ -282,7 +293,7 @@ def build_land_cover(context, buildings, geography):
                 outline = _as_polygon(outline.intersection(bounds))
             if outline is not None:
                 areas[attrs["cover"]] += piece.area
-                source_areas["OSM"] += piece.area
+                source_areas[provider_names.get(feature_id, "OSM")] += piece.area
                 features.append(
                     dict(type="Feature", id=identifier, geometry=mapping(outline), properties=attrs)
                 )
@@ -296,8 +307,8 @@ def build_land_cover(context, buildings, geography):
         areaByClassM2={key: round(value, 1) for key, value in sorted(areas.items())},
         featureCount=len(features),
         areaBySourceM2={k: round(v, 1) for k, v in sorted(source_areas.items())},
-        areaCrs="Local equirectangular metres",
-        method="Disjoint mapped surfaces and estimated green land uses clipped to the scene. Footprints, existing surface polygons and buffered street centre lines occupy a separate area. Street widths and green land-use surfaces include estimates. Mapped surfaces take precedence over estimated green land uses; smaller parcels take precedence within each evidence level. Unclassified ground uses the city backdrop when available and a neutral material elsewhere.",
+        areaCrs=defaults.METRIC_CRS or "Local equirectangular metres",
+        method=f"Disjoint mapped surfaces and estimated green land uses clipped to the scene. Footprints, existing surface polygons and buffered street centre lines occupy a separate area. Street widths and green land-use surfaces include estimates. {defaults.COVER_METHOD} take precedence over estimated green land uses; smaller parcels take precedence within each evidence level. Unclassified ground uses the city backdrop when available and a neutral material elsewhere.",
     )
     if missing := getattr(context, "missing_cover_relations", []):
         metrics["missingRelationIds"] = sorted(missing)

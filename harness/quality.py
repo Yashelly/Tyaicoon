@@ -52,6 +52,37 @@ def budget(directory, count):
                 mb=max(t["mb"] for t in data["leaves"].values()))
 
 
+def terrain(directory, scene, max_gap=None):
+    """Report source coverage independently of continuity between rendered leaves."""
+    from .terrain_audit import audit
+
+    surface = scene["terrain"]
+    coverage = surface.get("coverage", {})
+    evidence = dict(source=surface.get("source"), datum=surface.get("datum"), coverage=coverage)
+    if scene["version"] == 3:
+        if base := scene.get("base"):
+            path = directory / base["file"]
+            if path.name != base["file"] or path.is_symlink():
+                raise ValueError("Invalid base layer path")
+        evidence["continuity"] = audit(directory)
+        if evidence["continuity"]["tile_seam_over_1cm"]:
+            raise DiagnosticFailure("Terrain discontinuity over 1 cm", evidence)
+    else:
+        import math
+        z = surface["elevations"]
+        if (min(surface["columns"], surface["rows"]) < 2 or len(z) != surface["columns"] * surface["rows"]
+                or not all(type(v) in (float, int) and math.isfinite(v) for v in z)):
+            raise ValueError("Invalid ground grid")
+        evidence.update(minimum=min(z), maximum=max(z))
+    if max_gap is not None:
+        gap = coverage.get("maxDistanceToGroundReturnM")
+        if gap is None:
+            raise DiagnosticFailure("Missing ground return coverage", evidence)
+        if gap > max_gap:
+            raise DiagnosticFailure("Ground return gap exceeds the requested limit", evidence)
+    return evidence
+
+
 def review(args):
     path = scene_path(args.scene)
     directory = path.parent
@@ -93,6 +124,8 @@ def review(args):
         record("water", lambda: check_water(layer, checks),
                None if layer["features"] or checks else "No mapped water or stated expectation")
         tiled = scene["version"] == 3
+        record("terrain", lambda: terrain(directory, scene, args.max_ground_gap),
+               None if scene.get("terrain") or args.max_ground_gap is not None else "No terrain layer")
         record("geometry", lambda: budget(directory, len(scene["tiles"])),
                None if tiled else "Requires a tiled scene")
         if args.transport:
@@ -154,6 +187,7 @@ def register(commands):
     qa.add_argument("scene", nargs="?", help="Area ID, folder or scene.json")
     qa.add_argument("--against", help="Original untiled scene to compare")
     qa.add_argument("--out", type=Path, default=Path("output/quality"))
+    qa.add_argument("--max-ground-gap", type=float, help="Require LiDAR distance coverage within this many metres")
     qa.add_argument("--transport", action="store_true", help="Run junction and scheduled vehicle checks")
     qa.add_argument("--start", type=int, default=48600, help="Local second of day for the one-minute junction sample")
     qa.add_argument("--url", help="Preview URL for this exact scene. Capture desktop and phone views.")
@@ -162,7 +196,7 @@ def register(commands):
     for role in ("surface", "channel"):
         qa.add_argument("--expect-" + role, action="append", default=[])
     qa.add_argument("--require", action="append", default=[],
-                    choices=["water", "geometry", "signals", "transit", "browser", "roofs", "vehicles"])
+                    choices=["water", "terrain", "geometry", "signals", "transit", "browser", "roofs", "vehicles"])
     modes = qa.add_mutually_exclusive_group()
     modes.add_argument("--list", action="store_true", help="Show available diagnostic names")
     modes.add_argument("--run", nargs=argparse.REMAINDER, help="NAME followed by that diagnostic's arguments")
@@ -181,4 +215,6 @@ def command(args):
         return subprocess.call([*NODE, *flags, available[key], *rest])
     if not args.scene or not 0 <= args.start < 86400 or not 1 <= args.samples <= 1000:
         raise ValueError("Provide a scene, a start within the day and 1 to 1000 samples")
+    if args.max_ground_gap is not None and not 0 <= args.max_ground_gap < float("inf"):
+        raise ValueError("Provide a finite nonnegative ground gap")
     return review(args)

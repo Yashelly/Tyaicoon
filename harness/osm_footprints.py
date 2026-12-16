@@ -45,10 +45,26 @@ def outlines(context):
             yield "way", key, tags, Polygon(points), way.get("timestamp")
 
 
-def build_osm_footprints(context):
+def roof_height(polygon, xs, ys, heights):
+    from .lidar_surface import roof_height as measure
+    return measure(polygon, xs, ys, heights)
+
+
+def build_osm_footprints(context, surface=None, *, project=None, lidar_source=None):
     bounds = box(*context.bbox)
     features = []
     metres, _ = projection(context.bbox)
+    if surface is not None:
+        import numpy as np
+
+        if project is not None:
+            metres = project.transform
+        if not lidar_source:
+            raise ValueError("Provide the source of the classified surface")
+        with np.load(surface) as grid:
+            xs, ys = grid["west_east"], grid["north_south"]
+            heights = grid["roof_top"] - grid["ground"]
+            heights[grid["gaps"] > 10] = np.nan
     overrides = dict(context.config.get("building_overrides", {}))
     sources = {OSM_SOURCE["url"]: OSM_SOURCE}
     for kind, key, tags, geometry, date in outlines(context):
@@ -71,6 +87,11 @@ def build_osm_footprints(context):
                 url,
                 "Estimated",
             )
+        elif surface is not None:
+            measured = roof_height(metric_polygon, xs, ys, heights)
+            if measured is not None:
+                height, source, status = measured, lidar_source["name"], "Derived"
+                method = "90th percentile of classified roof heights above local lidar ground in 2 m cells"
         if facts.get("height_m"):
             height, method, source, status = (
                 facts["height_m"],

@@ -1194,7 +1194,9 @@ def build_facts(config, scene, sources, cache, work, *, log=print, allow_network
     metric = Metric(scene.origin)
     inventory = json.loads(reference(config, config["inventory"]).read_text())
     day = config.get("service_date") or inventory["service_date"]
-    inv = inventory["sources"]
+    from . import city_defaults as defaults
+    inv = {key: {**defaults.FACT_SOURCES.get(key, {}), **record}
+           for key, record in inventory["sources"].items()}
     timer = {}
     started = time.perf_counter()
 
@@ -1651,7 +1653,9 @@ def build_facts(config, scene, sources, cache, work, *, log=print, allow_network
         first = records[0]
         labels = sorted({r["label"] for r in records})
         register = bool(
-            config.get("building_register") and first.get("source") == config["building_register"].get("url")
+            first.get("source") and first["source"] in {
+                config.get("building_register", {}).get("url"), defaults.ADDRESS_SOURCE
+            }
         )
         if register:
             return fact(
@@ -1744,7 +1748,7 @@ def build_facts(config, scene, sources, cache, work, *, log=print, allow_network
         floors = floors_value(b)
         if floors:
             source_text = props.get("floors_source") or ""
-            floor_source = "rc-buildings" if source_text.startswith("optional building register") else "osm"
+            floor_source = "rc-buildings" if source_text.startswith(defaults.REGISTER_PREFIX) else "osm"
             if floor_source == "rc-buildings" and "rc-buildings" not in sources.entries:
                 floor_source = "scene"
             value = dict(floors=floors)
@@ -2590,7 +2594,8 @@ def command(args):
         raise ValueError("Write the facts bundle outside the scene directory.")
     from .context import area as area_config
 
-    city_config = area_config(config.get("frame", args.area))
+    from .city_defaults import CITY
+    city_config = area_config(config.get("frame", CITY or args.area))
     origin = city_config.get("origin") or [
         (city_config["bbox"][0] + city_config["bbox"][2]) / 2,
         (city_config["bbox"][1] + city_config["bbox"][3]) / 2,

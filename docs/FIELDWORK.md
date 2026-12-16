@@ -46,6 +46,23 @@ For classified point clouds, add a `lidar` object to the [area profile](BUILD.md
 
 The [point cloud adapter](../harness/geography_lidar.py) reads local files in chunks. It uses class 2 for ground and class 6 for building returns. The narrow district grid uses up to four nearby ground samples with inverse-square weighting. A grid gap beyond `max_gap_m` stops preparation. Review `coverage.json` for file hashes, ground gaps, counts and per-building samples. With at least three supported building returns it estimates the 90th percentile above local ground within the footprint. A manual height override wins. This estimate cannot by itself determine a ridge direction, spire or eave height.
 
+### Use a municipal grid and a detailed slope
+
+Set `lidar.surface_crs` to a suitable local projected CRS in metres, for example `"EPSG:32630"` for the fictional Orchard fixture. This selects the [shared raster workflow](../harness/lidar_surface.py). `lidar.crs` describes the input file when its header omits a CRS. The two coordinate systems may differ. The projected workflow keeps 2 m cells, averages classified ground returns, fills gaps from up to eight measured cells, retains the highest classified building return per cell and resamples to `cell_m`. The horizontal projection does not establish a vertical datum.
+
+For a hill or an embankment, add a top-level patch inside the source bounds. This small example fits Orchard.
+
+```json
+{
+  "terrain_detail_normal": {
+    "bbox": [-2.0005, 38.9997, -1.9995, 39.0003],
+    "width": 64, "height": 48, "fade_m": 12
+  }
+}
+```
+
+Run the same `lidar` and `build` commands. Check `coverage.json` and `./city qa ID-tiles --against ID --require terrain`. The output includes a centimetre height patch and paired slope normals in the leaves they intersect. The gap limit applies to both the regular grid and the patch. Distances are interpolated from grid cells. A cell average has different support from a raw point. Roof inference needs at least six usable cells covering at least a third of the footprint. It rejects cells more than 10 m from sampled ground. Mapped levels, height tags and reviewed overrides retain priority. Compare a cold build, a cached rebuild and an adjacent district. Keep the point clouds, tile endpoints, reuse terms and local frame choices in the host.
+
 If the cloud is missing or unsuitable, use a dated [terrain grid](BUILD.md#terrain), check a building register with unambiguous footprint matches and use tagged heights or floors where supported. Document any remaining flat ground, inferred floors and synthetic heights. Review steep streets, shorelines, tunnel portals, bridge approaches and seams in 3D. A flat SVG cannot validate relief.
 
 ## Water and waterways

@@ -106,7 +106,7 @@ Install the extra survey, point cloud and city-scale tools with `.venv/bin/pytho
 | I want to… | Start here |
 | --- | --- |
 | Find and check the data for my city | [Research workflow](docs/RESEARCH.md) and [field checklist](docs/FIELDWORK.md) |
-| Measure terrain and building heights from LAS or LAZ | [LiDAR workflow](docs/FIELDWORK.md#2-measure-the-ground-and-roofs) |
+| Measure terrain and roofs from LAS or LAZ and check tile seams | [LiDAR workflow](docs/FIELDWORK.md#2-measure-the-ground-and-roofs) |
 | Map rivers, lakes, canals and seasonal ferries | [Water research, construction and checks](docs/WATER.md) |
 | Choose significant buildings, local shops, schools and fountains | [Discover candidates](docs/FIELDWORK.md#3-decide-what-makes-the-place-recognisable) and [model them](docs/BUILD.md) |
 | Recreate local cars, buses, routes and liveries | [Vehicle research](docs/FIELDWORK.md#5-research-the-vehicles) and [traffic configuration](game/README.md#traffic-and-public-transport) |
@@ -117,7 +117,7 @@ Install the extra survey, point cloud and city-scale tools with `.venv/bin/pytho
 | Resume a project and review the backlog | [Tracker commands](docs/TRACKING.md) |
 | Host my own interactive build | [Package and deploy](docs/DEPLOY.md) |
 
-Run [the shared quality checks](docs/QUALITY.md) with `./city qa harbor-tiles --against harbor --transport --expect-surface harbour`. Add the preview URL to check the camera, roofs and moving vehicles on desktop and phone. For a joined city, [update a reviewed building or mural](docs/REFINE.md) without replacing the original atlas.
+Inspect [terrain coverage and gaps](docs/BUILD.md#terrain) before judging a skyline. Run [the shared quality checks](docs/QUALITY.md) with `./city qa harbor-tiles --against harbor --transport --expect-surface harbour`. Add the preview URL to check the camera, roofs and moving vehicles on desktop and phone. For a joined city, [update a reviewed building or mural](docs/REFINE.md) without replacing the original atlas.
 
 For a Python-only preview, run `./city build harbor --tiles --preview` and `./city verify harbor-tiles --against harbor`. Open `generated/harbor/preview.svg`. Use `./city stages` to inspect the pipeline and `./city --help` for all commands.
 

@@ -99,7 +99,10 @@ def compile_architecture(context, buildings, geography):
     from .landmark_generic import GENERIC
     from .landmark_ribbon import ribbon_block
 
+    from .city_defaults import LANDMARKS, DECK_RECIPES, FIT_DECK
     recipes = dict(GENERIC, ribbon_block=ribbon_block)
+    if LANDMARKS:
+        recipes.update(LANDMARKS())
     features = {f["id"]: f for layer in (buildings, geography) for f in layer["features"]}
     _, south, _, north = context.bbox
     metres_lon = 111320 * math.cos(math.radians((south + north) / 2))
@@ -155,6 +158,11 @@ def compile_architecture(context, buildings, geography):
             frame["line"] = local(deck_axis)
             frame["deck_lift_m"] = feature["properties"].get("deck_lift_m", 0)
             frame["carriageway_width_m"] = feature["properties"]["carriageway_width_m"]
+        if spec["recipe"] in DECK_RECIPES:
+            def geographic(point):
+                return [lon + point[0] / metres_lon, lat - point[1] / 111132]
+
+            FIT_DECK(frame, feature, geography["features"], local, geographic)
         frame["part_rings"], frame["part_attributes"] = {}, {}
         for name, way_id in spec.get("osm_building_parts", {}).items():
             if osm is None:

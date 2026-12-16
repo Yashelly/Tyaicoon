@@ -7,6 +7,7 @@ everything else keyed by feature id. Merging both files of every tile, without t
 back the version 1 feature set exactly.
 """
 
+from . import city_defaults as defaults
 import gzip
 import hashlib
 import json
@@ -213,7 +214,7 @@ FEATURE_SECTIONS = (
 # Sections whose tile render record is one merged model instead of a feature list (detail level only: the game never
 # copies them into parents or the base layer).
 MERGED_SECTIONS = {"business_signs"}
-DEFAULT_CITY = None
+DEFAULT_CITY = defaults.CITY
 
 
 def allow_tree(paths):
@@ -1663,10 +1664,21 @@ def export(
     from .experience import load_districts
     from .experience import validate as validate_experience
 
-    if experience is not None or len(sources) > 1 or "experience" not in manifest:
+    if defaults.CITY or experience is not None or len(sources) > 1 or "experience" not in manifest:
         manifest["experience"] = derive_experience(manifest, experience, load_districts(directory))
     for warning in validate_experience(manifest["experience"], manifest):
         print(f"experience: {warning}", flush=True)
+    previous = directory / "scene.json"
+    if previous.is_file():
+        try:
+            base = json.loads(previous.read_text()).get("base")
+        except ValueError:
+            base = None
+        if base:
+            name = base.get("file", "")
+            if name and Path(name).name == name and (directory / name).is_file() and not (directory / name).is_symlink():
+                manifest["base"] = dict(base, carried_over=True)
+                print("Rebuild the retained base layer to conform to the new terrain", flush=True)
     manifest["layers"] = layer_index(manifest)
     write_json(directory / "scene.json", manifest)
     prune(directory, manifest)
@@ -1761,6 +1773,14 @@ def merged_manifest(sources):
         return out
 
     result = dict(sources=unique("sources", "url"), metrics={s.key: s.scene.get("metrics") for s in sources})
+    from .terrain_texture import sources_for_bounds
+
+    known = {item.get("url") for item in result["sources"]}
+    for source in sources:
+        for item in sources_for_bounds(source.scene["bbox"]):
+            if item["url"] not in known:
+                result["sources"].append(item)
+                known.add(item["url"])
     for key in (
         "landmarks",
         "street_views",
@@ -1954,7 +1974,11 @@ def export_path(scene_path, out, city=DEFAULT_CITY, origin_kind=None, cache=None
             if source_file.resolve() != (out / name).resolve():
                 copyfile(source_file, out / name)
             sources[0].scene[key] = reference
-    overrides = area(city).get("experience") if city else None
+    if defaults.CITY:
+        from .experience import config_overrides
+        overrides, _ = config_overrides(Path(scene_path).parent.name, city if len(sources) > 1 else None)
+    else:
+        overrides = area(city).get("experience") if city else None
     fallback = None
     config = area(city) if city else {}
     if len(sources) > 1 and config.get("terrain_fallback_source") == "skadi":
@@ -2063,7 +2087,10 @@ def bind_lane_decks(directory):
     if reference["file"] != previous["file"]:
         manifest["trafficNetwork"] = dict(previous, **reference)
         # A stale transit binding cannot describe a re-bound network.
-        manifest.pop("transitSetbacks", None)
+        if manifest.pop("transitSetbacks", None):
+            from .transit_setbacks import derive
+            if replacement := derive(directory, manifest):
+                manifest["transitSetbacks"] = replacement
         write_json(directory / "scene.json", manifest)
     return counts
 
@@ -2155,7 +2182,7 @@ def tile_budget(directory, strict=False):
         print("tile budget: node or game/node_modules missing; leaf geometry not checked", flush=True)
         return None
     result = subprocess.run(
-        ["node", str(BUDGET_SCRIPT.resolve()), str(directory)], capture_output=True, text=True, check=False
+        ["node", str(BUDGET_SCRIPT), str(directory)], capture_output=True, text=True, check=False
     )
     if result.returncode:
         raise ValueError(f"Tile budget check failed:\n{result.stderr.strip()[-4000:]}")

@@ -15,6 +15,7 @@ names a place. Defaults are generic; a city may override them in its configurati
 records the values it assumed. `serialise` is the one place the layout is decided.
 """
 
+from . import city_defaults as defaults
 import hashlib
 import json
 import math
@@ -1328,7 +1329,7 @@ def command(args):
     import time
 
     started, load = time.time(), os.getloadavg()
-    city = json.loads((Path(__file__).resolve().parents[1] / "configs" / f"{args.city}.json").read_text())
+    city = json.loads((Path(__file__).absolute().parents[1] / "configs" / f"{args.city}.json").read_text())
     rules = dict(city.get("transit_lanes") or {}, **({"areas": True} if args.areas else {}))
     stage = lane_slice(args.bundle, tuple(int(n) for n in args.nodes), rules=rules)
     passed, report = gate(stage)
@@ -1393,7 +1394,7 @@ def add_parser(commands):
         "(harness/transit_lanes.py), with its gate.",
     )
     p.add_argument("bundle", type=Path, help="Built bundle directory (…/city-tiles).")
-    p.add_argument("--city", default="city")
+    p.add_argument("--city", default=defaults.CITY or "city")
     p.add_argument("--nodes", nargs="+", default=[str(n) for n in STAGE_NODES])
     p.add_argument("--out", type=Path, required=True, help="Directory for the file and its report.")
     p.add_argument(

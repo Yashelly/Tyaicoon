@@ -18,6 +18,7 @@ Inputs are all inside the bundle (tiles, base vectors, the derived orthophoto We
 is offline and a rebuild from the same bundle is byte-identical.
 """
 
+from . import city_defaults as defaults
 import hashlib
 import json
 import math
@@ -29,7 +30,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 from scipy import ndimage
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).absolute().parents[1]
 CONFIG = ROOT / "configs" / "near-ground.json"
 METRES_LAT = 111132.0
 MAGIC = b"NGC1"
@@ -573,7 +574,9 @@ def tile_class_map(
         if cover not in mapping:
             continue
         name, evidence = mapping[cover]
-        if feature.get("properties", {}).get("municipal"):
+        if feature.get("properties", {}).get("municipal") or (
+            defaults.PARCEL_PREFIX and feature.get("id", "").startswith(defaults.PARCEL_PREFIX)
+        ):
             evidence = "observed"
         mask = fill_polygons(grid, frame, [feature["geometry"]]).astype(bool)
         cls[mask] = ids[name]

@@ -14,6 +14,8 @@ Follow your own delegation rules first. If you have none and subagents are avail
 
 Run [shared district QA](docs/QUALITY.md) on the first and second areas, with the exact preview URL and explicit expectations. Save the JSON and views with the study. Report skipped checks and failed modes separately. Reuse these tools in host projects. Keep positions and fixtures in the host profile. For [reviewed atlas changes](docs/REFINE.md), verify the owner tile and an unchanged neighbour.
 
+For [LiDAR and terrain](docs/FIELDWORK.md#2-measure-the-ground-and-roofs), test classified point input, the vertical datum, ground gaps, roof coverage and a tile boundary. Record missing classes. Run `./city qa ID-tiles --require terrain` and [check the restored archive](docs/DEPLOY.md#package-a-city-archive) before release.
+
 Treat [water](docs/WATER.md) as its own research, build and review step. Log expected surfaces, channels, seasonal service, missing coverage and evidence under `water`.
 
 Before delivery, check [the opening and credits](docs/PRESENTATION.md). Review the camera and local greeting, confirm display names, inspect the source register and record any deliberate omissions.

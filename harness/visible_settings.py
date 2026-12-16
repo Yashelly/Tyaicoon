@@ -4,10 +4,12 @@
 from pathlib import Path
 
 from .buildings import projection
+from .city_defaults import CITY
 
 
 def catalog(name):
-    return Path(__file__).absolute().parents[1] / "configs" / f"visible-{name}.json"
+    prefix = f"{CITY}-" if CITY else ""
+    return Path(__file__).absolute().parents[1] / "configs" / f"{prefix}visible-{name}.json"
 
 
 def metric(origin):

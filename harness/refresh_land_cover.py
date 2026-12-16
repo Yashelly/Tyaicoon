@@ -5,7 +5,8 @@ import copy
 import json
 from pathlib import Path
 
-from .context import BuildContext, digest, write_json
+from .context import ROOT, area, BuildContext, digest, write_json
+from . import city_defaults as defaults
 from .land_cover import build_land_cover
 from .street_atlas import atlas_writer, store
 
@@ -29,6 +30,8 @@ def refresh(directory, cache, *, offline=True, dry_run=False, fallback=None, fal
             if receipt.get("scene_sha256") != detail["sha256"] or scene.get("bbox") != detail["bbox"]:
                 raise ValueError(f"Snapshot receipt or bounds mismatch: {detail['id']}")
             config = {"id": detail["id"], "title": detail["title"], "bbox": detail["bbox"]}
+            if defaults.COVER_CONFIG:
+                config.update(defaults.COVER_CONFIG(scene))
             context = BuildContext(config, cache, offline)
             context.required_cover_ids = {
                 f.get("id") for f in scene.get("land_cover", {}).get("features", [])
@@ -148,7 +151,16 @@ def cached_country_relations(cache, ids, source=None):
 
 
 def standalone_relation_source(context):
-    return context.config.get("land_cover_relation_source")
+    if source := context.config.get("land_cover_relation_source"):
+        return source
+    if not defaults.CITY or Path(context.config.get("_directory", "")).resolve() != (ROOT / "configs").resolve():
+        return None
+    city = area(defaults.CITY)
+    w, s, e, n = city["bbox"]
+    a, b, c, d = context.bbox
+    if w <= a < c <= e and s <= b < d <= n:
+        return json.loads((Path(city["_directory"]) / city["inventory"]).read_text())["sources"]["osm"]
+    return None
 
 
 def prepare_context_fallback(context, shared=None, known_missing=None):
@@ -200,7 +212,7 @@ def refresh_with_country_fallback(directory, cache):
 
     source = standalone_relation_source(
         BuildContext(
-            {"bbox": atlas["bbox"], "_directory": str(Path(__file__).resolve().parents[1] / "configs")},
+            {"bbox": atlas["bbox"], "_directory": str(ROOT / "configs")},
             cache,
             True,
         )
