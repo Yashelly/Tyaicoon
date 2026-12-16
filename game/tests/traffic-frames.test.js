@@ -40,3 +40,24 @@ test('snapshots that are no longer kept go back to the worker', () => {
   frames.receive(snapshot(50, [[1, 0]]));  // older than the seek: dropped and returned at once
   assert.ok(returned.length > before + 2);
 });
+
+test('a moving camera refill replaces the future endpoint without jumping to it',()=>{
+  const frames=createTrafficFrames(net);
+  frames.receive(snapshot(10,[[1,10]]));
+  frames.receive(snapshot(10.5,[[1,15]]));
+  frames.receive(snapshot(11,[[1,20]]));
+  frames.advance(10.25);
+  assert.equal(frames.carsAt(10.25)[0].x,12.5);
+  frames.receive({...snapshot(11,[[1,20],[2,50]],2),refill:true},true);
+  frames.advance(10.3);
+  assert.equal(frames.displayTime(10.3),10.3);
+  assert.ok(Math.abs(frames.carsAt(10.3)[0].x-13)<1e-6);
+  frames.advance(10.75);
+  assert.deepEqual(frames.carsAt(10.75).map(c=>c.x),[17.5,50]);
+  // A paused camera must see the new neighbourhood without another clock tick.
+  frames.receive({...snapshot(11,[[3,5]],3),refill:true},false);
+  assert.deepEqual(frames.carsAt(10.75).map(c=>c.x),[5]);
+  // A real generation change must still invalidate the old timeline.
+  frames.receive(snapshot(11,[[4,60]],4),true);
+  assert.deepEqual(frames.carsAt(10.75).map(c=>c.x),[60]);
+});

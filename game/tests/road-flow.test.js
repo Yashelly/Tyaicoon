@@ -253,3 +253,73 @@ test('incremental flow keeps joins, merges, signal distances and densities ident
   assert.ok(n>8);
   assert.deepEqual(result.value,trafficLanes(...args));
 });
+
+test('panning with a paused clock keeps a queue and releases it only when time advances',()=>{
+  const paths=trafficLanes([road('stop',0,400,{width:3.2,lanes:1,motorDirections:[true,false]})],p=>p);
+  const bus={x:200,z:0,dx:1,dz:0,length:18,width:2.55,speed:0},history={};
+  const at=(seconds,x,bodies)=>localTraffic(paths,{seconds,level:1,area:0,delay:0},x,0,500,100,{history,bodies});
+  at(300,200,[bus]);
+  const queue=at(320,200,[bus]);
+  const front=queue.filter(c=>c.x<191).sort((a,b)=>b.x-a.x)[0];
+  assert.ok(front && front.speed===0);
+  // A camera move can remove the bus from the drawn footprints.
+  const positions=cars=>new Map(cars.map(({id,x,z,speed,braking})=>[id,{x,z,speed,braking}]));
+  for(const x of [100,300,200])assert.deepEqual(positions(at(320,x,[])),positions(queue));
+  const next=at(320.1,200,[]).find(c=>c.id===front.id);
+  assert.ok(next.x>front.x && next.x-front.x<.02);
+});
+
+test('paused traffic keeps lane changes while roads stream in and still applies the current view',()=>{
+  const roads=[road('four',0,200,{lanes:4,width:12.8}),road('five',200,420,{lanes:5,width:16})];
+  const paths=trafficLanes(roads,p=>p), history={};
+  const step=(lanes,t,include)=>localTraffic(lanes,clock(28800+t),400,0,800,400,{history,include});
+  let t=0,before;
+  do{
+    t+=.1;
+    before=step(paths,t);
+  }while(!history.guests.size && t<120);
+  assert.ok(history.guests.size);
+  const expanded=trafficLanes([...roads,road('new',600,1000)],p=>p);
+  const after=step(expanded,t);
+  assert.ok(after.some(c=>c.x>600));
+  assert.deepEqual(after.filter(c=>c.x<500),before);
+  assert.deepEqual(step(expanded,t,x=>x<160),before.filter(c=>c.x<160));
+});
+
+test('another approach streaming in does not reassign the lanes already in use',()=>{
+  const oneWay={motorDirections:[true,false]};
+  const a=road('a',0,100,{...oneWay,lanes:2,width:8});
+  const b=road('b',-100,100,{...oneWay,lanes:3,width:10});
+  b.geometry.coordinates[0][1]=70;
+  const out=road('out',100,400,{...oneWay,lanes:4,width:12.8});
+  const history=new Map();
+  const join=roads=>trafficLanes(roads,p=>p,undefined,null,history);
+  const original=join([a,out]);
+  const extended=join([b,a,out]);
+  for(const path of original.filter(p=>p.key.startsWith('a/'))){
+    assert.equal(path.length,400);
+    assert.deepEqual(extended.find(p=>p.key===path.key).parts,path.parts);
+  }
+  assert.equal(extended.filter(p=>p.parts.at(-1).way==='out').length,4);
+  join([]);
+  assert.equal(history.size,0);
+  assert.deepEqual(join([b,a,out]),trafficLanes([b,a,out],p=>p));
+});
+
+test('offset lanes follow a bend continuously even on a short segment',()=>{
+  const curve=road('curve',0,300);
+  curve.geometry.coordinates=[[0,0],[100,0],[102,2],[102,100]];
+  const paths=trafficLanes([curve],p=>p), history={};
+  let previous=new Map(),crossings=0;
+  for(let i=0;i<600;i++){
+    const cars=localTraffic(paths,clock(28800+i*.05),100,0,400,200,{history});
+    for(const c of cars){
+      const last=previous.get(c.id);
+      if(!last || c.m<95 || c.m>110)continue;
+      if(last.m<100 && c.m>=100)crossings++;
+      assert.ok(Math.hypot(c.x-last.x,c.z-last.z)<1.6,'sideways step on '+c.id);
+    }
+    previous=new Map(cars.map(c=>[c.id,c]));
+  }
+  assert.ok(crossings>5);
+});

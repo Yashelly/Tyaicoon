@@ -45,7 +45,7 @@ export function streetTraffic({profile,date,model,streaming,controls,clock,scene
   const simulation=given||null;
   const ui=trafficControls(), demand=trafficClock(profile,date);
   const readout=throttledReadout(document.getElementById('traffic-state'),(...args)=>ui.report(...args));
-  const flowHistory={};
+  const flowHistory={}, joins=repeatable ? null : new Map();
   const elevation=c=>(model.roadDecks.get(c.deck)??model.elevation)(c.x,c.z);
   let roadsChanged=true, rebuild=true, paths=[], lastTime,lastX,lastZ,lastEnabled,lastNight,density=null;
   const roadTiles=new Map();  // tile key -> {roads, box}: leaf roads of the estimated flow (see the tick)
@@ -235,7 +235,7 @@ export function streetTraffic({profile,date,model,streaming,controls,clock,scene
       }
       if(roadsChanged){
         const roads=[...roadTiles].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0).flatMap(([,tile])=>tile.roads);
-        const args=[roads,model.project,profile.behaviour?.ambientDemand,density];
+        const args=[roads,model.project,profile.behaviour?.ambientDemand,density,joins];
         if(!repeatable && simulation?.net?.limits?.mobileLanes && paths.length){
           // Keep the last complete street set while joining the next one.
           // Finish the active job even on long pans, coalescing newer inputs.
@@ -292,10 +292,29 @@ export function streetTraffic({profile,date,model,streaming,controls,clock,scene
       // Captures (repeatable): no queue history, which depends on the order in which tiles arrived. No count limit
       // here: a cut by distance from the eye also counted cars inside the lane network, which are not drawn, and
       // cars at the cut appeared and vanished as the camera moved; the render selection below caps what is drawn.
-      // With lane cars, only roads outside the lane network are computed and returned (everything at 600x).
+      // In the moving boundary strip, keep cars already on screen before
+      // showing newly seeded lane cars in the same space. Do not displace
+      // an established lane car. Only inspect the strip during a handover.
+      const arriving=new Set();
+      const showFlow=(x,z,id)=>{
+        const distance=simulation.bubbleDistance(model.unproject(x,z));
+        if(repeatable || Math.abs(distance)>simulation.bubbleStep || !selectedTrafficIds.has(id))return distance>0;
+        let nearby;
+        for(const other of cars){
+          if((x-other.x)**2+(z-other.z)**2>=7**2)continue;
+          if(selectedTrafficIds.has(other.id)){
+            if(distance<=0)return false;
+            continue;
+          }
+          (nearby??=[]).push(other);
+        }
+        if(nearby)for(const other of nearby)arriving.add(other);
+        return true;
+      };
       const flow=localTraffic(paths,at,eye.x,eye.z,1.4*reach,Infinity,{profile,history:repeatable?null:flowHistory,
         bodies:vehicleFootprints(),elevation,skip:laneCars && !simulation.inBubble ? skipCovered : null,
-        include:laneCars ? simulation.inBubble ? (x,z)=>!simulation.inBubble(model.unproject(x,z)) : outsideLanes : null});
+        include:laneCars ? simulation.inBubble ? showFlow : outsideLanes : null});
+      if(arriving.size)cars=cars.filter(c=>!arriving.has(c));
       for(const c of flow){
         if((c.x-eye.x)**2+(c.z-eye.z)**2>reach**2)continue;
         c.t=time;cars.push(c);

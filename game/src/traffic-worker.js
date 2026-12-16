@@ -7,7 +7,7 @@ import {createTrafficState} from './traffic-sim.js';
 import {CAR_FIELDS, TRANSIT_FIELDS} from './traffic-drivers.js';
 
 const step = .5, chunkMs = 24, publishMs = 60;
-let pendingCenter, currentCenter;
+let pendingCenter, currentCenter, refillTick;
 let simulation, target = null, seek = false, scheduled = false, lastPublish = -Infinity, published = null, world = 0;
 const names = new Map();  // string id -> number, never reused
 let fresh = [], counter = 0;
@@ -52,7 +52,9 @@ function publish(drivers) {
     }
     street={heads,people};
   }
-  self.postMessage({type: 'snapshot', street, time: packed.time, generation, cars: packed.cars, transit: packed.transit,
+  const refill = packed.time === refillTick;
+  refillTick = undefined;
+  self.postMessage({type: 'snapshot', refill, street, time: packed.time, generation, cars: packed.cars, transit: packed.transit,
     carsLength: packed.carsLength, transitLength: packed.transitLength, names: fresh}, [packed.cars.buffer, packed.transit.buffer]);
   fresh = [];
   published = packed.time + ':' + generation;
@@ -73,12 +75,15 @@ function run() {
   // snapshot. Refill only at the newest camera centre, even when paused.
   if(pendingCenter){
     currentCenter=pendingCenter;
+    const drivers=simulation.drivers, before=drivers.generation;
     simulation.setBubble?.(currentCenter);
+    if(before!==drivers.generation)refillTick=drivers.tick;
     pendingCenter=null;
   }
   if(target===null)return;
   const drivers = simulation.drivers, below = Math.floor(target / step) * step;
   if (seek) {
+    refillTick = undefined;
     seek = false;
     drivers.seekTo(below);  // may re-seed or restore a checkpoint (the only way back in time or far ahead)
     publishNew(drivers);
