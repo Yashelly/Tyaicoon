@@ -16,6 +16,8 @@
     "status": "Synthetic"
   },
   "traffic": true,
+  "intro_file": "intro.json",
+  "credits_file": "credits.json",
   "stories_file": "stories.json",
   "clock": {
     "date": "2026-06-21",

@@ -18,7 +18,11 @@ GAME = ROOT / "game"
 def compile_engine(site, folder):
     if not (GAME / "node_modules/vite").is_dir():
         raise ValueError("Install the game dependencies with npm --prefix game ci")
-    env = dict(os.environ, VITE_DEFAULT_SCENE=f"/generated/{folder}/scene.json")
+    env = dict(
+        os.environ,
+        VITE_DEFAULT_SCENE=f"/generated/{folder}/scene.json",
+        TYAICOON_MANIFEST=str((site / "generated" / folder / "scene.json").resolve()),
+    )
     # Build into a fresh directory first. Never pass a caller's output tree to Vite's clean step.
     with tempfile.TemporaryDirectory() as work:
         result = subprocess.run(["npm", "run", "build", "--", "--outDir", work], cwd=GAME, env=env)

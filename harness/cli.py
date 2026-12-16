@@ -71,6 +71,10 @@ def build(args):
     finish(context, scene, args)
     scene["experience"] = experience.derive(scene, config.get("experience"))
     experience.validate(scene["experience"], scene)
+    if config.get("intro_file") or config.get("credits_file"):
+        from .presentation import compile_presentation
+
+        scene["presentation"] = compile_presentation(context, scene)
     validate_scene(scene)
     directory = args.output / config["id"]
     directory.mkdir(exist_ok=True, parents=True)
@@ -178,6 +182,10 @@ def main():
     survey.add_argument("--map", type=Path, help="Optional regional PBF or XML for discovery")
     survey.add_argument("--boundary", type=Path, help="Optional municipal GeoJSON in EPSG:4326")
     research.register(commands)
+    from . import presentation, tracker
+
+    presentation.register(commands)
+    tracker.register(commands)
     lidar = commands.add_parser("lidar", help="Prepare a district profile from classified LAS or LAZ.")
     lidar.add_argument("config")
     lidar.add_argument("--out", type=Path, required=True)
@@ -213,7 +221,11 @@ def main():
             sub.add_argument("--against", help="Compare tiles with the original version 1 scene.")
     args = parser.parse_args()
     try:
-        if args.command == "lidar":
+        if args.command in {"intro", "credits"}:
+            presentation.create(args)
+        elif args.command == "track":
+            tracker.command(args)
+        elif args.command == "lidar":
             from .geography_lidar import prepare
 
             prepare(load_area(args.config), args.out, args.cache)

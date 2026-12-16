@@ -7,6 +7,12 @@ description: Use Tyaicoon to turn a place name into a researched interactive cit
 
 Work from the root containing `city`, `harness/` and `game/`. Follow [setup](../../../README.md#build-your-first-district) and install `requirements-city.txt` for advanced tools. Use the user's language for discussion and English for contributions.
 
+## Keep the study current
+
+Start each session with `./city track STUDY` and [the handoff guide](../../../docs/TRACKING.md). Record counts, evidence, open questions, next steps and backlog after each stage. Use `--init "City name"` once for older studies. A new research study includes the tracker automatically.
+
+Follow existing delegation rules. If there are none and delegation is available and permitted, use lower-cost subagents for simple independent checks such as inventory counts or source dates. Keep ownership of integration, verification and the tracker. Skip delegation when it adds overhead.
+
 ## Interpret the request
 
 Infer the place, period and intended use. Research coordinates, aliases and providers yourself. Ask briefly only if a real choice changes the outcome. For a whole city plan municipal coverage and start with a recognisable walkable district. Respect any explicit boundary. Reuse an existing study outside Git.
@@ -23,6 +29,7 @@ Some cities need modules that do not exist yet. Follow [the missing-module workf
 4. Choose significant buildings and compare ordinary blocks. Review monuments, fountains in both seasons, schools and campuses, fuel networks, shopfronts, bridges, lighting supports, parks and water. [Choose builders](../../../docs/BUILD.md#choose-the-builders-for-your-place) from the evidence. Keep local measurements and exterior decisions in city profiles.
 5. Research [local fleet and route evidence](../../../docs/FIELDWORK.md#5-research-the-vehicles) independently. Connect clock, lane network, body models, demand and service date. Label synthetic traffic. Use [municipal tools](../../../docs/MUNICIPAL.md) for whole-city route matching, distant geometry and quality checks. Reconcile building, street, stop and district facts. Author cited, varied discovery cards and test their links.
 6. Build `./city build PROFILE --tiles --preview` and `./city verify ID-tiles --against ID`, substituting actual paths and IDs. Repeat to check cache and scene hashes. Run `./city play PROFILE` and inspect [the browser game](../../../game/README.md) at the normal camera. Check an ordinary roof, a landmark and neighbours, day and night, a moving vehicle, a selected story and a second area. Check network and console errors. A loaded SVG alone cannot verify 3D rendering.
-7. Stage a local [interactive package](../../../docs/DEPLOY.md) with `./city package ID-tiles --engine --out NEW_FOLDER`. Review attribution and files. Publish only within the user's authorization.
+7. Use [the presentation guide](../../../docs/PRESENTATION.md) to propose an opening building and greeting, then collect approved public names and roles for credits. Use `./city intro` and `./city credits`, connect the profiles, rebuild and verify replay, skip, mobile framing and source links. Leave artwork terms or personal links unset until confirmed.
+8. Stage a local [interactive package](../../../docs/DEPLOY.md) with `./city package ID-tiles --engine --out NEW_FOLDER`. Review attribution and files. Publish only within the user's authorization.
 
 Show a playable URL or preview first. Include coverage, commands, source gaps, estimates, actually tested layers and the next meaningful decision. Treat unsupported modes and missing data as separate issues. Share reusable improvements as described in [AGENTS.md](../../../AGENTS.md).

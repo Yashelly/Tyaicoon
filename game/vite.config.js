@@ -24,11 +24,11 @@ function buildId() {
 // first paint and needs no request of its own.
 // A configured scene has a reviewed board. OPENING_BOARD can select a local study
 // for a preview, or be set to an empty string to disable the opening.
-function postcardSettings(file, scene) {
+function postcardSettings(file, scene, district) {
   if (file === '' || (!scene && !file)) return null;
   if (!scene) throw Error('A postcard needs VITE_DEFAULT_SCENE');
   const board = file ? JSON.parse(readFileSync(file, 'utf8'))
-    : JSON.parse(readFileSync(new URL('../configs/openings.json', import.meta.url), 'utf8'))[scene];
+    : district ?? JSON.parse(readFileSync(new URL('../configs/openings.json', import.meta.url), 'utf8'))[scene];
   if (!board) return null;
   const {opening, studies} = board;
   if (board.version !== 1 || !studies.length || studies.length > 8) throw Error('Invalid opening board');
@@ -38,7 +38,7 @@ function postcardSettings(file, scene) {
     return {study, landmark:shot.landmark};
   });
   const {title, greetings, absence_days} = opening;
-  return {scene,title,greetings,absence_days,shots};
+  return {scene,title,greetings,absence_days,shots,framed:board===district};
 }
 
 // Run as soon as the status markup has been parsed, before the viewer module.
@@ -77,7 +77,7 @@ function streetProfiles() {
   });
 }
 
-function startPageScript(postcard) {
+function startPageScript(postcard, clock) {
   let code = null;
   return {
     name: 'start-page',
@@ -89,6 +89,7 @@ function startPageScript(postcard) {
           const {timeZone, date, latitude, longitude} = JSON.parse(readFileSync(join(configs, name), 'utf8'));
           return {timeZone, date, latitude, longitude};
         });
+        if (clock) profiles.unshift(clock);
         const {build} = await import('esbuild');
         const extra = postcard ? `import {paintPostcard} from './src/postcard-page.js'; paintPostcard(${JSON.stringify(postcard).replaceAll('<','\\u003c')},page,${JSON.stringify(profiles)});` : '';
         const result = await build({bundle: true, write: false, minify: true, format: 'iife', target: 'es2020',
@@ -115,7 +116,7 @@ function demoSite() {
       server.httpServer?.once('close',cleanup);
       process.once('exit',cleanup);
       const configured = process.env.VITE_DEFAULT_SCENE;
-      if (!configured) run('build','harbor','--tiles');
+
       const url = configured || '/generated/harbor-tiles/scene.json';
       const id = url.match(/^\/generated\/([a-z0-9-]+-tiles)\/scene\.json$/)?.[1];
       if (!id) throw Error('Use /generated/<id>-tiles/scene.json for local development.');
@@ -137,12 +138,23 @@ function demoSite() {
 
 export default defineConfig(({command}) => {
   const build = command === 'build' ? buildId() : null;
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+  const scene = process.env.VITE_DEFAULT_SCENE || '/generated/harbor-tiles/scene.json';
+  if (!build && !process.env.VITE_DEFAULT_SCENE)
+    execFileSync(join(root,'city'), ['build','harbor','--tiles'], {cwd:root,stdio:'inherit'});
+  const file = process.env.TYAICOON_MANIFEST ||
+    (/^\/generated\/[a-z0-9-]+-tiles\/scene\.json$/.test(scene) && join(root,scene));
+  const manifest = file && statSync(file,{throwIfNoEntry:false})?.isFile()
+    ? JSON.parse(readFileSync(file, 'utf8')) : null;
+  const opening = postcardSettings(process.env.OPENING_BOARD, scene, manifest?.presentation?.intro);
+  const clock = manifest?.clock;
+  const initialClock = clock && {timeZone:clock.timeZone,date:clock.date,latitude:clock.latitude,longitude:clock.longitude};
   return {
     server: {host:'127.0.0.1'},
     // Keep worker URLs relative to the installed package in development.
     optimizeDeps: {exclude:['three-mesh-bvh']},
     define: build ? {__TILE_GENERATOR__: JSON.stringify(generatorHash()), __BUILD__: JSON.stringify(build)} : {},
-    plugins: [demoSite(),startPageScript(build && postcardSettings(process.env.OPENING_BOARD, process.env.VITE_DEFAULT_SCENE)), ...(build ? [{
+    plugins: [demoSite(),startPageScript(opening, initialClock), ...(build ? [{
       name: 'version-file',
       generateBundle() { this.emitFile({type: 'asset', fileName: 'version.json', source: JSON.stringify(build) + '\n'}); },
     }] : [])],

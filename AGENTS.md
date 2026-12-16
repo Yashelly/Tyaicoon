@@ -6,6 +6,14 @@ When a user names a place to build, follow the [Text to City skill](.agents/skil
 
 Use your web tools for [source discovery](docs/RESEARCH.md) and the CLI for local research records, builds and verification. Keep the city study outside this repository. A successful build establishes that the files work. Verify resemblance and document uncertainty separately.
 
+## Resume and hand off
+
+Read [the tracker](docs/TRACKING.md) with `./city track STUDY` before starting or resuming. New research folders include it. For an older study use `./city track STUDY --init "City name"` once. Update it after each meaningful pass and before handing off. Record what changed, completed and planned units, evidence, uncertainty, blockers and the next concrete action. Put deferred work in the backlog. Verify the evidence before marking a task done. Keep the log outside the published site.
+
+Follow your own delegation rules first. If you have none and subagents are available and allowed, save cost by assigning small, independent tasks such as checking source dates, counting missing fields or running a fixture to a lower-cost agent. Give each a narrow scope and an expected result. The lead reviews the evidence, integrates changes and updates the tracker. Work solo when delegation costs more than it saves.
+
+Before delivery, check [the opening and credits](docs/PRESENTATION.md). Review the camera and local greeting, confirm display names, inspect the source register and record any deliberate omissions.
+
 ## When a module is missing
 
 You may be the first agent building that feature. Please implement it as part of the city you are making. Search this tree for an existing builder, adapter or renderer first. Extend the shared implementation when it fits. Keep the city's measurements and source mappings in its own project.

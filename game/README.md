@@ -19,6 +19,10 @@ Open [the harbor](http://127.0.0.1:8000/?time=13:30&speed=1). The clock is local
 
 [`play`](../harness/engine.py) compiles the profile, exports tiles, stages a site in a temporary directory, builds the browser application with the chosen manifest URL and serves that site on loopback. Keep a permanent copy with `./city package harbor-tiles --engine --out ../harbor-release`. Keep the whole release together. The game expects HTTP and paths rooted at the host.
 
+## Opening and credits
+
+See [authoring a city opening and credits](../docs/PRESENTATION.md). Use `?intro=3` to replay the first-visit sequence or `?intro=0` to go straight to the map. Click **Who made it?** to see a district's credit reel and open **Data & licences** for the source register. A district without a reel provides direct access to map credits.
+
 ## Edit the game
 
 ```sh

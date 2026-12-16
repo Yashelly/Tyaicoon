@@ -1327,6 +1327,15 @@ export function computeTile(tile, info = {}, {decksOnly = false} = {}) {
         const shape = footprintShape(rings, project);
         if (!shape) continue;
         const base = Math.max(...rings[0].map(coord => elevation(...project(coord))));
+        // The painting is part of the picked building and shares its exact foundation.
+        // Leave the original wall, roof plan and distant silhouette intact.
+        const painting = feature.properties.wall_art;
+        if (painting && !info.level && !detail) {
+          const panel = landmarkGeometry(painting, project, () => base, uvOrigin);
+          landmarkMesh(panel.geometry, landmarkKeys(panel.finishes), {
+            castShadow: false, receiveShadow: true, feature: ref(feature), list: 'buildings',
+          });
+        }
         const runs = feature.properties.roof_plan?.runs;
         if (!detail && feature.properties.fabric) {
           const assumed = status === 'Estimated' || status === 'Synthetic';

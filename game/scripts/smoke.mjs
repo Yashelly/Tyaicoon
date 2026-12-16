@@ -37,9 +37,18 @@ try {
   }));
   // Software rendering has no GPU for the tree texture bake. Use the existing two-level tree renderer.
   const query = software ? '&trees=two&profile=low' : '';
-  await page.goto(origin+'/?perf=1&time=13:30&season=summer'+query,{waitUntil:'domcontentloaded'});
+  const intro = options.includes('--intro');
+  await page.goto(origin+'/?intro='+(intro?'3':'0')+'&perf=1&time=13:30&season=summer'+query,{waitUntil:'domcontentloaded'});
   await page.waitForFunction(()=>window.__sceneReady && window.__viewer?.camera,null,{timeout:180000});
   await page.evaluate(()=>window.__sceneReady);
+  if (intro) {
+    await page.waitForFunction(()=>!window.__postcard);
+    for (const phase of ['tower','lift','scan']) {
+      assert(await page.evaluate(p=>performance.getEntriesByName('postcard-'+p).length>0,phase),
+        'Opening did not reach '+phase);
+    }
+    console.log('Opening reached the landmark, lift and neighbourhood reveal');
+  }
   if (options.includes('--traffic')) {
     await page.waitForFunction(()=>window.__viewer.debug.traffic.snapshot().length > 0);
   }
@@ -74,6 +83,17 @@ try {
     assert((await page.locator('body').innerText()).includes("square to an octagon"), 'Missing tower story');
     await page.keyboard.press('Escape');
     await page.waitForFunction(()=>window.__viewer.camera.selected() == null);
+    await page.locator('#credits-open').click();
+    const film=page.getByRole('dialog',{name:'Who made it?'});
+    await film.getByRole('button',{name:'Next credit'}).click();
+    await film.getByText('Beacon Tower',{exact:true}).waitFor();
+    await shot('credits');
+    await film.getByRole('button',{name:'Data & licences'}).click();
+    await film.getByText('Alder Harbor · Original city artwork',{exact:true}).waitFor();
+    await film.getByText(/Map & survey data/).waitFor();
+    await film.getByRole('button',{name:'Back to map'}).click();
+    await film.waitFor({state:'hidden'});
+    console.log('Verified credit reel and source register');
   }
   const beforeZoom = await snapshot();
   await page.locator('#zoom-in').click();

@@ -346,6 +346,10 @@ export function buildDetails(sel) {
   const cityLine = chosen ? {id: chosen.id, label: `In ${sel.cityName || 'the city'}`, text: chosen.text, status: statusOf(chosen.fact), source: sourceLine(chosen.fact, sel.sources), sourceKey: sourceKey(chosen.fact), method: chosen.fact?.method ?? null, live: Boolean(chosen.live)} : null;
 
   const stories = [];
+  const mural = props.wall_art_record;
+  if (text(mural?.artist)) {
+    stories.push({title: 'Street art', text: `The colours on this wall are a miniature interpretation of a mural by ${text(mural.artist)}${Number.isInteger(mural.year) ? ' (' + mural.year + ')' : ''}.`, status: 'observed', source: null});
+  }
   const story = val(c.thing?.story) ?? curated.story;
   if (story?.text) stories.push({title: text(story.title), text: text(story.text), status: 'observed', source: c.thing?.story ? sourceLine(c.thing.story, sel.sources) : null, sourceKey: c.thing?.story ? sourceKey(c.thing.story) : null});
   for (const s of Array.isArray(curated.stories) ? curated.stories : []) if (text(s?.text)) stories.push({title: text(s.title), text: text(s.text), status: statusOf({status: s.status ?? 'Observed'}), source: null});
@@ -354,6 +358,8 @@ export function buildDetails(sel) {
   const wiki = val(c.thing?.wikipedia) ?? val(c.street?.wikipedia);
   const links = wiki ? Object.entries(wiki).filter(([, url]) => /^https:\/\/[a-z]+\.wikipedia\.org\//.test(url)).map(([lang, url]) => ({label: lang === 'lt' ? 'Wikipedija' : 'Wikipedia', url})) : [];
 
+  const reference = mural?.sources?.[1];
+  if (typeof reference === 'string' && reference.startsWith('https://')) links.push({label: 'Mural', url: reference});
   for (const entry of lead ?? []) {
     if (entry.url?.startsWith('https://') && !links.some(l => l.url === entry.url)) {
       links.push({label: 'Reference ' + (links.filter(l => l.label.startsWith('Reference')).length + 1), url:entry.url});

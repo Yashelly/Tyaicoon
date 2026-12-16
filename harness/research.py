@@ -138,6 +138,8 @@ Search in {language} and English. Translate the keywords and also try district n
 
 ## Handoff
 
+Read PROGRESS.md before resuming. Use ./city track STUDY to check the latest state. Log the work, evidence and next step after each meaningful pass. Keep unresolved tasks in the backlog. See docs/TRACKING.md.
+
 1. Edit sources.json. Duplicate a row for each additional source. Record what you checked, even if a layer is unavailable. Use the field definitions in docs/RESEARCH.md.
 2. Keep raw downloads outside Git. Separate permitted build inputs from visual references. Treat unclear terms as unresolved. Keep the original URL, dates, CRS, units, gaps and changes.
 3. Prepare the first area profile following docs/BUILD.md. Run the research review with --area and inspect the missing tags and unresolved sources.
@@ -161,6 +163,16 @@ Search in {language} and English. Translate the keywords and also try district n
     args.out.mkdir(parents=True, exist_ok=False)
     (args.out / "BRIEF.md").write_text(text, encoding="utf-8")
     write_json(args.out / "sources.json", record, pretty=True)
+    from .tracker import record
+
+    record(
+        args.out,
+        city=place,
+        task="brief",
+        status="active",
+        note="Research folder created.",
+        next_step="Confirm the area, date and recognition checks in BRIEF.md.",
+    )
     print(f"Prepared {len(rows)} research topics in {args.out}. No sources have been checked yet.")
 
 

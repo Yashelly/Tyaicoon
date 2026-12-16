@@ -98,6 +98,7 @@ export function postcard(state,world,streaming,datum,hour) {
   });
 
   const greeting=planes[1],nearDistance=eye.distanceTo(greeting.position);
+  let titleScale=1;
   const reveal=revealBuildings(new T.Vector2(x,z),lm.height_m,night);
   let backdrop=null;
   const homePosition=new T.Vector3(),homeRotation=new T.Quaternion(),direction=new T.Vector3();
@@ -122,6 +123,7 @@ export function postcard(state,world,streaming,datum,hour) {
         start=now;
         const scales=state.begin();
         planes[0].scale.setScalar(scales[0]);
+        titleScale=scales[0];
         greetingScale=scales[1];
         state.cover.style.transition='opacity .26s ease';
         state.cover.style.opacity='0';
@@ -134,7 +136,7 @@ export function postcard(state,world,streaming,datum,hour) {
     active=true;
     homePosition.copy(view.position);
     homeRotation.copy(view.quaternion);
-    const up=liftProgress(t);
+    const up=liftProgress(state.settings.framed ? Math.max(0, t-.55)*1.28 : t);
     const pan=smooth(scan,.25,1.96);
     direction.set(0,0,1).applyQuaternion(homeRotation);
     const range=homePosition.distanceTo(target);
@@ -155,6 +157,19 @@ export function postcard(state,world,streaming,datum,hour) {
     planes[0].material.opacity=1-smooth(t,2.04,2.56);
     // Ease the perspective shrink of the closest type without moving its anchor.
     greeting.scale.setScalar(greetingScale*Math.sqrt(view.position.distanceTo(greeting.position)/nearDistance));
+    if (state.settings.framed) {
+      // District cameras can turn through a large angle. Keep the two lines readable
+      // during that turn while the landmark still occludes the more distant title.
+      planes.forEach((plane,i) => {
+        const depth=dist*(i===0?1.95:(flat ? .135:.42));
+        const span=2*depth*Math.tan(42*Math.PI/360);
+        const y=state.lines[i].y+(i ? .065 : -.06)*up;
+        plane.position.set(-s.offset*span*w/h*(1-up),(.5-y)*span,-depth)
+          .applyQuaternion(view.quaternion).add(view.position);
+        plane.quaternion.copy(view.quaternion);
+        plane.scale.setScalar((i ? greetingScale : titleScale)*(1-.35*up));
+      });
+    }
     greeting.material.opacity=1-smooth(t,1.90,2.44);
     const phase=scan>=0?'scan':t>=.4?'lift':'tower';
     if(start!==null && state.phase!==phase){state.phase=phase;performance.mark('postcard-'+phase);}

@@ -17,6 +17,8 @@ Use a separate study folder. Run from the repository root after [setup](../READM
 
 `BRIEF.md` contains fifteen starting searches. Add the original request, local names, target date, first extent, reference views and open questions. `sources.json` starts with fifteen unverified leads. Reuse an existing study by editing its files and running `review`. The CLI leaves web searches and decisions to the person or coding agent running it. Use [the complete field checklist](FIELDWORK.md) for all 15 topics, including fleets, local stories and public art.
 
+The same command starts a [local tracker](TRACKING.md). Read `PROGRESS.md` and update it through `./city track ../porto-study`. Keep the log and evidence with the study. A source review reports the fields it checked. The agent records what that review establishes.
+
 ## 2. Search where the records are made
 
 Translate queries into the local language. Search the city and district first, then the street, building name, former names and local abbreviations. Use the [European data catalogue](https://data.europa.eu/en) or a national portal to find publishers. Open the issuing organisation's dataset, documentation and reuse terms. Look at a sample feature inside the district before trusting a catalogue's coverage.

@@ -24,6 +24,8 @@ dialog.film[open] { display: grid; grid-template-rows: auto minmax(0,1fr) auto; 
   font: 800 min(13.5vw,10.6dvh,108px)/.98 'Big Shoulders Display',var(--ui-font);
   letter-spacing: .018em; text-transform: uppercase; white-space: pre-line; margin: .22em 0 .11em;
 }
+.film-author, .film-reel, .film-page, .film-page > div { min-width: 0; max-width: 100%; }
+.film :is(.film-author h2, .film-page strong, .film-label) { overflow-wrap: anywhere; }
 .film-author a { letter-spacing: .045em; font-weight: 600; }
 .film-author a + a { margin-left: 9px; }
 .film-star { width: min(58vw,340px); color: var(--gold); font-size: 23px; display: flex; gap: 18px; align-items: center; margin: 3dvh 0; }

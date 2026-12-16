@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "author": "Tyaicoon contributors",
+  "role": "A fictional district by",
+  "cards": [
+    ["The setting", "Alder Harbor"],
+    ["Architecture", "Beacon Tower"],
+    ["Public transport", "Quay Shuttle"],
+    ["City construction & game engine", "Tyaicoon"]
+  ],
+  "cityLicense": "GPL-3.0-or-later",
+  "cityLicenseUrl": "https://www.gnu.org/licenses/gpl-3.0.html",
+  "adaptation": "Buildings, trees, roads, stories and the shuttle timetable were created for this fictional example."
+}

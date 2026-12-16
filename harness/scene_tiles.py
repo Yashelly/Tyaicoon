@@ -66,6 +66,8 @@ RENDER_ALLOWLIST = {
         "roof_plan.color",
         "roof_plan.runs",
         "roof_plan.zones",
+        "vacant_treatment",
+        "wall_art",
     ),
     "geography": (
         "kind",

@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "title": "Alder Harbor",
+  "absence_days": 14,
+  "greetings": {
+    "05:00": "Good morning",
+    "11:00": "Welcome aboard",
+    "18:00": "Good evening"
+  },
+  "shots": [
+    {"target": "building-osm-way-1", "bearing": 164, "distance": 3.7, "eye": 0.4, "aim": 0.5, "title_y": 0.35, "greeting_y": 0.73, "offset": 0}
+  ]
+}

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {dormantFacadeTint} from './visible-ruins.js';
 import {mappedColor} from './fabric-materials.js';
 import {fabricRoof} from './fabric-roofs.js';
 import {entryIndexAt, entryTriangles} from './feature-ranges.js';
@@ -39,7 +40,7 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
   const roofColor = new THREE.Color(mappedColor(finish.roof_color) ?? plan?.color ?? palette[(seed >>> 8) % palette.length]);
   const trim = new THREE.Color(family === 'timber' ? '#cac2aa' : flat ? '#a4a7a3' : '#c9bdab');
   const plinth = new THREE.Color('#968f83');
-  const white = new THREE.Color(0xffffff);
+  const white = new THREE.Color(dormantFacadeTint(feature.properties));
   const cap = Math.min(0.25, height * 0.06);
   const plant = !plan && flat && clearance > 3 && height > 7 && ['office', 'panel', 'hall'].includes(family);
   const stack = !flat && clearance > 1.4 && height > 4 && ['plaster', 'brick', 'timber'].includes(family);

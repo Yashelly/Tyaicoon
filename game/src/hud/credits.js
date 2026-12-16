@@ -30,11 +30,15 @@ async function register(root, profile, data, scene) {
   root.append(intro);
   if (profile) {
     intro.append(el('h3',profile.city + ' · Original city artwork'),
-      el('p','© 2026 ' + profile.author),link('Creative Commons Attribution-ShareAlike · '+profile.cityLicense,profile.cityLicenseUrl),
-      el('p','This covers original artwork and models created for the city. Third-party data, references, trademarks and software retain their own terms.'),
-      link(profile.harness+' · Public harness · GPL-3.0-or-later', profile.repository),el('p',profile.adaptation));
+      el('p',profile.year ? '© '+profile.year+' '+profile.author : profile.author));
+    if (profile.cityLicense && webLink(profile.cityLicenseUrl))
+      intro.append(link(profile.cityLicense, profile.cityLicenseUrl));
+    if (profile.adaptation) intro.append(el('p',profile.adaptation));
+    intro.append(el('p','Third-party data, references, trademarks and software retain their own terms.'));
+    if (webLink(profile.repository)) intro.append(link(profile.harness+' · GPL-3.0-or-later', profile.repository));
   }
-  intro.append(el('h3','Geography'),link('© OpenStreetMap contributors','https://www.openstreetmap.org/copyright'),
+  if (data.sources?.some(s => /openstreetmap/i.test([s.name,s.url].join(' '))) || profile?.usesOSM)
+    intro.append(el('h3','Geography'),link('© OpenStreetMap contributors','https://www.openstreetmap.org/copyright'),
     document.createTextNode(' · '),link('ODbL 1.0','https://opendatacommons.org/licenses/odbl/1-0/'));
   const ortho = data.base?.ground_imagery?.source;
   if (ortho?.map_credit) {
@@ -157,13 +161,15 @@ export function openCredits({profile,data,scene,reducedMotion}) {
   dialog.addEventListener('close',()=>dialog.remove(),{once:true});
   document.body.append(dialog);
   dialog.showModal();
-  if (!profile) {
+  if (!profile || !pages.length) {
     find('.film-author').hidden = toggle.hidden = true;
     return sources(true);
   }
   const author = find('.film-author');
   author.querySelector('p').textContent = profile.role;
   author.querySelector('h2').textContent = profile.author.replace(' ','\n');
-  author.append(link('LinkedIn ↗',profile.linkedin),link(profile.harness+' ↗',profile.repository));
+  if (webLink(profile.linkedin)) author.append(link('LinkedIn ↗',profile.linkedin));
+  if (webLink(profile.authorUrl)) author.append(link('Profile ↗',profile.authorUrl));
+  if (webLink(profile.repository)) author.append(link(profile.harness+' ↗',profile.repository));
   show(0);
 }

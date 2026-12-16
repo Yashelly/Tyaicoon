@@ -672,6 +672,22 @@ async function loadViewer(data, baseUrl) {
     options: {look: params.get('massingLook') ?? undefined, arrive: params.get('arrive') ?? '1', arriveSlow: params.get('arriveSlow') ?? undefined,
       intro: introFlag, direct: params.get('directScan') !== '0',
       ...(params.has('canopyFar') ? {canopyFar: Number(params.get('canopyFar'))} : {})}});
+  function startPostcard(streaming) {
+    const card=window.__postcard;
+    if (card && opening && !streaming.v1Scene) {
+      // Only a camera choice and two lines of type. Wait for the real landmark in the game tiles.
+      card.release=()=>{
+        card.player?.dispose();
+        card.player=null;
+        if(early?.running) early.dirty=true;
+        else massingRender();
+      };
+      Promise.all([import('./postcard.js'),card.fontReady])
+        .then(([{postcard}])=>{
+          if (!card.stop.signal.aborted) card.player=postcard(card,scene,streaming,data.terrain?.datum_m??0,opening.time.hour);
+        }).catch(error=>{console.warn('Opening skipped',error);card.end(false);});
+    } else card?.end(false);
+  }
   const startEarly = streaming => {
     if (surveyMode || !data.base || params.get('base') === '0') { releaseBaseWorker(); return; }
     const viewport = element('viewport');
@@ -711,20 +727,6 @@ async function loadViewer(data, baseUrl) {
     // Tile ground only inside the detailed districts; the base layer shows in the rest of each tile square.
     setGroundPatch(material => base.clipGround(material));
     early = {renderer, camera, provisional, sky, base, running: true, dirty: true, massing: null, massingStart: null};
-    const card=window.__postcard;
-    if (card && opening) {
-      // Only a camera choice and two lines of type. Wait for the real landmark in the game tiles.
-      card.release=()=>{
-        card.player?.dispose();
-        card.player=null;
-        if(early.running) early.dirty=true;
-        else massingRender();
-      };
-      Promise.all([import('./postcard.js'),card.fontReady])
-        .then(([{postcard}])=>{
-          if (!card.stop.signal.aborted) card.player=postcard(card,scene,streaming,data.terrain?.datum_m??0,opening.time.hour);
-        }).catch(error=>{console.warn('Opening skipped',error);card.end(false);});
-    } else card?.end(false);
     if (base && massingWanted(streaming) && !introFlag) {
       early.massingStart = startMassing({streaming, scene: provisional, renderer, base});
       // Simple houses first (her choice, 2026-12-12): the opening view's massing chunks are requested from the home
@@ -831,6 +833,7 @@ async function loadViewer(data, baseUrl) {
     // ?night=2: lit bridges and monuments join each tile as it arrives (night-structures.js).
     if (nightStructures.ready) globalThis.__nightStructures = createNightStructures(nightStructures, streaming);
     startEarly(streaming);
+    startPostcard(streaming);
     const gate = early ? streaming.builder.prefetchGate?.() : null;
     downloadGate = gate;
     startNetworkLoads(gate);

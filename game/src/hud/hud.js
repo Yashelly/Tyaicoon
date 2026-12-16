@@ -22,7 +22,7 @@ export function createHud({data, params, element, controls, camera, canvas, mode
 
   const scene = new URL(sceneUrl,location.href);
   const profiles = import.meta.glob('../../../configs/*-credits.json',{import:'default',eager:true});
-  const profile = Object.values(profiles).find(p=>p.scene===scene.pathname);
+  const profile = Object.values(profiles).find(p=>p.scene===scene.pathname) ?? data.presentation?.credits;
   const credits = element('credits-open');
   if (!profile) credits.textContent = 'Map credits';
   credits.addEventListener('click',async ()=>{

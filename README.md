@@ -42,7 +42,8 @@ The [Text to City skill](.agents/skills/text-to-city/SKILL.md) gives the agent i
 | 3 · [Build the district](docs/BUILD.md) | Tyaicoon combines terrain, streets, water, building footprints and trees. It can add landmark models, traffic lanes and a dated public transport schedule. | A map you can open in a browser and a scene with evidence for each building's height. |
 | 4 · Check the result | The agent compares the skyline, ordinary roofs, courtyards and crossings with references. It checks whether the tiles reconstruct the district. | A preview, a list of estimates and a repeatable build. |
 | 5 · [Connect a viewer](docs/SCENES.md) | Open the [3D engine](game/README.md) on the district. Inspect a roof, a junction and a story card at street level. The SVG also works on its own. | A local site and a set of files your application can read offline. |
-| 6 · [Share and expand](docs/DEPLOY.md) | Review the credits, publish to your chosen host when requested, then pick the next block. | A versioned release you can roll back and a plan for the next area. |
+| 6 · [Create an opening and credits](docs/PRESENTATION.md) | Pick a real building, frame the first camera move, write greetings for local time and credit the people who made the city. | A skippable 3D opening, a credit reel and a source register. |
+| 7 · [Share and expand](docs/DEPLOY.md) | Review the credits, publish to your chosen host when requested, then pick the next block. | A versioned release you can roll back and a plan for the next area. |
 
 In our [Porto trial](docs/RESEARCH.md#what-the-porto-trial-revealed), 129 of 214 building records had neither a usable height nor a storey count. That tells the agent where measured data would most improve the skyline.
 
@@ -88,6 +89,18 @@ PY
 Three storeys at 3.2 metres each give **9.6 metres**. [Orchard Grove](examples/orchard/area.json) is synthetic. With real map data, that calculation is marked as an estimate.
 
 </details>
+
+## Give your city a first scene
+
+[Replay the opening](http://127.0.0.1:8000/?intro=3&time=13:30&speed=1) while the harbor is running. The camera starts at Beacon Tower and pulls back to reveal the district. Click **Who made it?** to see the credits, then open **Data & licences**. [Make these for your own city](docs/PRESENTATION.md).
+
+| The opening shot | The credits |
+| --- | --- |
+| ![Alder Harbor's title rises behind Beacon Tower](docs/harbor-opening.jpg) | ![Contributor names and controls for the rotating credits](docs/harbor-credits.jpg) |
+
+## Pick up where you left off
+
+Each research folder has a [work log and backlog](docs/TRACKING.md). Ask the next agent to read `PROGRESS.md`. It shows what was verified, how many objects were checked, where work stopped and which question to answer next. The log stays with the study.
 
 ## Bring your own city
 
