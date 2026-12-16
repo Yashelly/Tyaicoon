@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
-import {assembleLandmark, landmarkMaterial, setLandmarkHighlight, LANDMARK_HIGHLIGHT_EMISSIVE} from '../src/architecture.js';
+import {setNightLook} from '../src/building-light.js';
+import {installArchitecturalLight, assembleLandmark, landmarkMaterial, setLandmarkHighlight, LANDMARK_HIGHLIGHT_EMISSIVE} from '../src/architecture.js';
 
 // The shell material builds a canvas texture; Node has no DOM, so provide a minimal canvas.
 globalThis.document ??= {
@@ -75,4 +76,31 @@ test('overlay shells share one material per roof finish and keep body colour in 
   assert.equal(red.m.emissive.getHex(), 0);
   setLandmarkHighlight(shellMesh, false);
   assert.equal(shellMesh.material, red.m);
+});
+
+test('curtain lights stay on specified wall finishes and leave roof, trim and existing light roles intact',()=>{
+  const glass='#506070', ribbon='#304050', trim='#909090';
+  const model=assembleLandmark({target:'studio',origin:[0,0],parts:
+    [glass,ribbon,trim,glass].map((color,i)=>({kind:'box',size:[3,7,3],center:[5*i,3.5,0],color,
+      ...(i===3?{illumination:'warm wash'}:{})}))},project,()=>0);
+  const city={workplaces:{studio:{glass:[glass],bands:[ribbon],storey_m:3.5}},
+    profiles:{office:{weekday:Array(24).fill(.6),lit_by_floor:true}}};
+  setNightLook({window_profiles:city});
+  try {
+    installArchitecturalLight(model,{id:'studio',properties:{buildingLight:{profile:'office'}}});
+    const {position,normal,nightSurface}=model.geometry.attributes;
+    const seen=new Set();
+    for(let i=0;i<position.count;i++){
+      const part=Math.round(position.getX(i)/5);
+      const role=nightSurface.getX(i);
+      if(part===3)assert.equal(role,3);
+      else if(Math.abs(normal.getY(i))>.5 || part===2)assert.equal(role,0);
+      else {
+        assert.equal(role,part===0?8:9);
+        assert.equal(nightSurface.getZ(i),position.getY(i)/3.5);
+      }
+      seen.add(role);
+    }
+    assert.deepEqual(seen,new Set([0,3,8,9]));
+  } finally {setNightLook();}
 });

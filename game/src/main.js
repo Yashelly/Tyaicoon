@@ -1656,7 +1656,7 @@ async function loadViewer(data, baseUrl) {
   }
   document.addEventListener('city-time-change', () => {
     const field = element('inspection').querySelector('[data-building-lighting]');
-    if (field && selectedFeature) field.textContent = lightDescription(selectedFeature.properties.buildingLight,field.dataset.buildingLighting === 'windows');
+    if (field && selectedFeature) field.textContent = lightDescription(selectedFeature.properties.buildingLight,field.dataset.buildingLighting === 'windows',selectedFeature.id);
   });
   // Inspector over tiles: the render record is deep-merged with the tile properties file (fetched once).
   function inspectTileFeature(feature, modeledRoof, architecture) {

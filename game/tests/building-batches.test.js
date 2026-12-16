@@ -165,7 +165,7 @@ test('all fabric shares one wall and one roof material that sample texture array
     assert.equal(material.roughness, 0.88);
     assert.equal(material.side, THREE.DoubleSide);
     assert.equal(material.alphaTest, 0, 'shadow and depth passes keep the shared depth material');
-    assert.equal(material.customProgramCacheKey(), material === fabric.wall ? 'fabric-windows-4' : 'fabric-layers-1');
+    assert.equal(material.customProgramCacheKey(), material === fabric.wall ? 'fabric-windows-5' : 'fabric-layers-1');
     const shader = {
       uniforms: {},
       vertexShader: THREE.ShaderLib.standard.vertexShader,

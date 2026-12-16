@@ -41,6 +41,17 @@ export function splitCatalog(catalog) {
   return {lit, bridges, points};
 }
 
+// A published atlas may predate a reviewed local lighting table. Only
+// replace a dated table with a newer one for the same clock site.
+export function windowProfiles(scene, bundled) {
+  const local = bundled?.window_profiles, stored = scene.window_profiles;
+  if (!stored) return local ?? null;
+  const sameSite = ['latitude','longitude','timeZone'].every(key =>
+    scene.clock?.[key] != null && scene.clock[key] === bundled?.clock?.[key]);
+  if (sameSite && local?.reviewed > stored.reviewed) return local;
+  return stored;
+}
+
 export async function applyNightLook(data, params) {
   if (nightLookVersion(params) !== 2) return false;
   setSkyLook(2);
@@ -52,7 +63,7 @@ export async function applyNightLook(data, params) {
   const catalog = load ? await load().catch(() => null) : null;
   const {lit, bridges, points} = splitCatalog(catalog);
   Object.assign(nightStructures, {bridges, points, records: catalog?.records ?? [], ready: true});
-  setNightLook({window_profiles: data.window_profiles ?? bundled?.window_profiles ?? null,
+  setNightLook({window_profiles: windowProfiles(data, bundled),
     facades: {...bundled?.facades, ...data.facades}, lit});
   // Review aid: &tone=0 keeps the night grade without the follow-up 2 tone (roof saturation, darker grass).
   nightLook.tone = params.get('tone') !== '0';
