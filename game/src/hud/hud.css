@@ -354,7 +354,8 @@
   .game-view .time-arc { height: 250px; }
   .game-view .time-sun { display: none; }
   .game-view .time-value { font-size: 40px; }
-  .game-view .arc-moments button { font-size: 14.5px; letter-spacing: .14em; padding: 10px 5px; }
+  .game-view .arc-moments { position: absolute; top: 6px; left: 56px; right: 6px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .game-view .arc-moments button { position: static; min-height: 44px; font-size: clamp(12px, 4vw, 14.5px); letter-spacing: .12em; padding: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   .game-view .hud-toast { animation: none; }

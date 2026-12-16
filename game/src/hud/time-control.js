@@ -60,16 +60,28 @@ export function createTimeControl({clock, elements, reducedMotion = false, onUse
       return top;
     };
     const origin = arc.getBoundingClientRect();
-    // On a phone the share and names icons make way while the arc is open (hud.css), so only the search icon needs clearance.
-    const clear = arcWidth < NARROW ? keepClear.filter(node => node?.id !== 'share-button' && node?.id !== 'names-button') : keepClear;
-    const taken = clear.map(node => node?.getBoundingClientRect?.()).filter(rect => rect && rect.width && rect.height)
+    const taken = keepClear.map(node => node?.getBoundingClientRect?.()).filter(rect => rect && rect.width && rect.height)
       .map(rect => ({left: rect.left - origin.left - APART, top: rect.top - origin.top - APART, right: rect.right - origin.left + APART, bottom: rect.bottom - origin.top + APART}));
     const hits = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
     const order = [...moments].sort((a, b) => quick[a.dataset.moment] - quick[b.dataset.moment]);
-    const sizes = order.map(button => [button.offsetWidth, button.offsetHeight]);
     ticks?.replaceChildren();
+    for (const button of order) {
+      const m = quick[button.dataset.moment], x0 = xAt(m);
+      if (ticks) {
+        const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+        dot.setAttribute('cx', x0.toFixed(1)); dot.setAttribute('cy', yAt(m).toFixed(1)); dot.setAttribute('r', '2.6');
+        ticks.append(dot);
+      }
+    }
+    // A single row beside search leaves room for four touch targets even
+    // when several daylight events are only a few hours apart.
+    if (arcWidth < NARROW) {
+      for (const button of order) button.style.transform = '';
+      return;
+    }
+    const sizes = order.map(button => [button.offsetWidth, button.offsetHeight]);
     order.forEach((button, i) => {
-      const [w, h] = sizes[i], m = quick[button.dataset.moment], x0 = xAt(m);
+      const [w, h] = sizes[i], x0 = xAt(quick[button.dataset.moment]);
       let best = null;
       search: for (let row = 0; row < 3; row++) {
         for (let step = 0; step <= 40; step++) {
@@ -86,11 +98,6 @@ export function createTimeControl({clock, elements, reducedMotion = false, onUse
       best ??= {left: Math.min(Math.max(x0 - w / 2, 4), arcWidth - 4 - w), top: highest(x0 - w / 2, x0 + w / 2) - SUN_RADIUS - MARK_GAP - h, right: 0, bottom: 0};
       taken.push({left: best.left - APART, top: best.top - APART, right: best.left + w + APART, bottom: best.top + h + APART});
       button.style.transform = `translate3d(${best.left.toFixed(1)}px,${best.top.toFixed(1)}px,0)`;
-      if (ticks) {
-        const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-        dot.setAttribute('cx', x0.toFixed(1)); dot.setAttribute('cy', yAt(m).toFixed(1)); dot.setAttribute('r', '2.6');
-        ticks.append(dot);
-      }
     });
   }
   // The open arc: the sun on the curve, the readout under it, the marks along it.
