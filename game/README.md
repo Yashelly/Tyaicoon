@@ -87,3 +87,11 @@ node game/scripts/smoke.mjs ../harbor-check output/harbor --harbor --traffic
 The smoke test needs Chrome and the locked Playwright dependency. It serves only the staged site, loads the clock and timetable, opens a tower card, moves the camera and saves screenshots at desktop and phone widths. A narrow desktop window does not measure phone GPU performance. Use [municipal tools](../docs/MUNICIPAL.md) for a repeatable camera path and tile budgets.
 
 [Third-party notices](THIRD_PARTY.md) · [Contributing](../CONTRIBUTING.md)
+
+## View controls and sharing
+
+The first visit teaches a pan, zoom and object selection in that order. One prompt is active at a time. Progress is local to the browser and origin. A previous tab's completed steps migrate to local storage when available. Storage failure leaves the lesson usable in memory.
+
+Drag the marker or the bottom track horizontally to scrub the day. Taps, clicks and vertical gestures leave the time alone. The hour above the line opens the arc with quick moments, keyboard controls and Now. The strip changes the thumb immediately and batches lighting updates by frame.
+
+A touch-first device can open the system share sheet. Cancelling leaves the clipboard unchanged. Desktop and unsupported devices copy a link with confirmation. Hosts can use citySettings.prepareShare(url, night) to choose a static preview page and refreshShare(url, night) to keep an existing shared path in sync with camera changes. Keep the camera and selected time in the query. Use a document base for assets when serving the same game at nested URLs.

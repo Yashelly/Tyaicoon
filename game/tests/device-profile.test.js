@@ -115,10 +115,10 @@ test('a load that died without leaving makes the next phone load minimal', () =>
 });
 
 test('touch devices get finger wording in the entry hint', () => {
-  assert.match(hintText({touch: true}), /pinch/i);
-  assert.match(hintText({touch: true}), /tap/i);
+  assert.match(hintText({touch: true,kind:"zoom"}), /pinch/i);
+  assert.match(hintText({touch: true,kind:"select"}), /tap/i);
   assert.doesNotMatch(hintText({touch: true}), /scroll|click|WASD/i);
-  assert.match(hintText({touch: false}), /scroll to zoom/);
+  assert.match(hintText({touch: false,kind:"zoom"}), /scroll to zoom/i);
 });
 
 test('discard releases once after a cached page returns, never on tab backgrounding', () => {

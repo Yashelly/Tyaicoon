@@ -72,7 +72,9 @@
 .game-view .entry-hint { position: absolute; left: 50%; top: 22px; translate: -50% 0; margin: 0; width: max-content; max-width: calc(100% - 150px); text-align: center; font-size: 15px; font-weight: 500; letter-spacing: .08em; text-transform: uppercase; color: var(--ui-ink-soft); pointer-events: none; transition: opacity .9s var(--ui-ease); }
 .game-view .entry-hint[hidden] { display: none; }
 .game-view .entry-hint span { display: inline-block; transition: opacity .3s ease, transform .3s ease; }
-.game-view .entry-hint span + span::before { content: '·'; padding: 0 .4em; }
+.game-view .hud:has(.hud-toast:not([hidden])) .entry-hint { opacity: 0; transition: none; }
+.game-view .hud-toast { width: max-content; flex-wrap: wrap; justify-content: center; row-gap: 3px; text-align: center; }
+.game-view .hud-toast small { line-height: 1.3; }
 .game-view .entry-hint span.leaving { opacity: 0; transform: translateY(-4px); }
 .game-view .address-pin { position: absolute; bottom: calc(50% + 24px); left: 50%; translate: -50%; width: max-content;
   max-width: 80%; font-size: 20px; font-weight: 600; color: var(--ui-ink); text-align: center; pointer-events: none; }
@@ -106,10 +108,13 @@
 /* Closed: a thin line along the bottom edge, painted with the sky of the day, an amber sun at the hour, and the hour. */
 .game-view .time { position: absolute; left: 14px; right: 14px; bottom: 46px; height: 46px; z-index: 3; pointer-events: none; }
 .game-view .time[hidden] { display: none; }
-.game-view .time-line { position: absolute; left: 0; right: 0; bottom: 8px; height: 3px; border-radius: 2px; box-shadow: 0 0 0 1px rgba(0, 0, 0, .5), 0 0 2.5px 1px rgba(0, 0, 0, .75); pointer-events: auto; cursor: pointer; }
-.game-view .time-line::after { content: ''; position: absolute; left: 0; right: 0; top: -22px; bottom: -18px; }
-.game-view .time-mark { position: absolute; left: 0; top: 50%; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; background: var(--ui-accent); box-shadow: 0 0 0 4px var(--ui-accent-halo), 0 0 16px 2px var(--ui-accent-glow); will-change: transform; }
-.game-view .time-label { position: absolute; left: 0; bottom: 12px; display: flex; align-items: baseline; gap: 8px; min-height: 40px; padding: 10px 6px 10px; z-index: 1; white-space: nowrap; cursor: pointer; pointer-events: auto; font-size: 18px; letter-spacing: .02em; will-change: transform; }
+.game-view .time-line { position: absolute; left: 0; right: 0; bottom: 8px; height: 3px; border-radius: 2px; box-shadow: 0 0 0 1px rgba(0, 0, 0, .5), 0 0 2.5px 1px rgba(0, 0, 0, .75); pointer-events: auto; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+.game-view .time-line::after { content: ''; position: absolute; left: -10px; right: -10px; top: -21px; bottom: -20px; }
+.game-view .time-mark { position: absolute; left: 0; top: 50%; width: 16px; height: 16px; margin: -8px 0 0 -8px; border-radius: 50%; background: var(--ui-accent); box-shadow: 0 0 0 4px var(--ui-accent-halo), 0 0 16px 2px var(--ui-accent-glow); will-change: transform; }
+.game-view .time-line[data-dragging] { cursor: grabbing; }
+.game-view .time-line[data-dragging] .time-mark { width: 20px; height: 20px; margin: -10px 0 0 -10px; }
+.game-view .time-label::after { content: ''; width: 7px; height: 7px; border-top: 2px solid; border-right: 2px solid; transform: rotate(-45deg); align-self: center; }
+.game-view .time-label { position: absolute; left: 0; bottom: 31px; display: flex; align-items: baseline; gap: 8px; min-height: 40px; padding: 10px 6px 10px; z-index: 1; white-space: nowrap; cursor: pointer; pointer-events: auto; font-size: 18px; letter-spacing: .02em; will-change: transform; }
 .game-view .time-label b { font-weight: 600; font-size: 21px; font-variant-numeric: tabular-nums; }
 .game-view .time-label span { color: var(--ui-ink-soft); }
 .game-view .time-label i.live { font-style: normal; color: var(--ui-accent); }
@@ -335,7 +340,8 @@
   .game-view .hud-names { right: 8px; top: 58px; }
   .game-view .sel-title { font-size: 21px; }
   .game-view .sel[data-mode="along"] .sel-title { font-size: 18px; }
-  .game-view .hud-toast { top: 56px; font-size: 18px; }
+  .game-view .hud-toast { top: 56px; max-width: calc(100% - 108px); font-size: 18px; }
+  .game-view .hud-toast small { flex: 0 0 100%; }
   .game-view .entry-hint { top: 62px; max-width: calc(100% - 28px); font-size: 14px; letter-spacing: .1em; }
   .game-view .map-tools { margin-right: 2px; }
   .game-view .time { left: 12px; right: 12px; bottom: 54px; }

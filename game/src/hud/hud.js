@@ -8,7 +8,8 @@ import {addressLoader} from './address-search.js';
 import {createPlaceSearch} from './place-search.js';
 import {createTimeControl} from './time-control.js';
 import {createLabelLayer, streetAnchors} from './labels.js';
-import {shareUrl} from './share.js';
+import {shareUrl, shareView} from './share.js';
+import {citySettings} from '../city-settings.js';
 import {anchorFor, footprintsOf} from './landmark-anchor.js';
 
 const SHARE_DEBOUNCE_MS = 450;
@@ -87,13 +88,17 @@ export function createHud({data, params, element, controls, camera, canvas, mode
     return {lon, lat, distance: pose.distance, azimuth: pose.azimuth, polar: pose.polar};
   }
   // The hour travels only when it is a chosen hour; a link made while the city is live opens live.
-  const currentUrl = () => shareUrl(location.href, {camera: currentCamera(), time: !clock ? undefined : time?.live() ? null : clock.time(), names: namesOn});
+  function currentUrl() {
+    const url = shareUrl(location.href, {camera: currentCamera(), time: !clock ? undefined : time?.live() ? null : clock.time(), names: namesOn});
+    citySettings.refreshShare?.(url, document.body.dataset.night === '1');
+    return url;
+  }
   let urlTimer = 0, urlFirst = 0;
-  function writeUrl() {
+  function writeUrl(url = currentUrl()) {
     clearTimeout(urlTimer);
     urlTimer = 0;
     urlFirst = 0;
-    try { history.replaceState(history.state, '', currentUrl()); } catch { /* a sandboxed frame may refuse */ }
+    try { history.replaceState(history.state, '', url); } catch { /* a sandboxed frame may refuse */ }
   }
   function scheduleUrl() {
     const now = performance.now();
@@ -103,7 +108,7 @@ export function createHud({data, params, element, controls, camera, canvas, mode
   }
   controls.addEventListener('change', scheduleUrl);
   document.addEventListener('city-time-change', scheduleUrl);
-  window.addEventListener('pagehide', writeUrl);
+  window.addEventListener('pagehide', () => writeUrl());
   async function copy(text) {
     try {
       await navigator.clipboard.writeText(text);
@@ -121,15 +126,17 @@ export function createHud({data, params, element, controls, camera, canvas, mode
       return done;
     }
   }
-  element('share-button').addEventListener('click', async () => {
-    writeUrl();
-    const link = location.href;
-    const touch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
-    if (touch && navigator.share) {
-      try { await navigator.share({title: document.title, url: link}); return; } catch (error) { if (error?.name === 'AbortError') return; }
-    }
-    if (await copy(link)) say('Link copied', `${clock ? clock.time() + ' · ' : ''}this view`);
-    else say('Copy the link from the address bar');
+  const share = element('share-button');
+  const touchFirst = () => matchMedia('(pointer: coarse)').matches && !matchMedia('(hover: hover)').matches;
+  share.title = touchFirst() && navigator.share ? 'Share this view' : 'Copy a link to this view';
+  share.setAttribute('aria-label', share.title);
+  share.addEventListener('click', async () => {
+    const url = currentUrl();
+    citySettings.prepareShare?.(url, document.body.dataset.night === '1');
+    writeUrl(url);
+    const result = await shareView({device: navigator, touch: touchFirst(), title: document.title, url: url.href, copy});
+    if (result === 'copied') say('Link copied', 'Paste it anywhere to share this view.');
+    if (result === 'manual') say('Copy the link from the address bar');
   });
 
   // --- Names on the map. A fixed pool; the cost follows the labels near the camera. Off by default: the map names only what
