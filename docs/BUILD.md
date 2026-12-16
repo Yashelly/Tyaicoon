@@ -124,6 +124,10 @@ For scheduled service, add this object to the area. Use a GTFS ZIP with the text
 
 Use feeds with routes, trips, stops, explicit arrival and departure times, and calendar or calendar exceptions. Shapes are optional. Without a usable shape, the exported call stays unmatched. The schedule covers the supplied feed for the service date. Use a local subset when the feed is large.
 
+## Check open water
+
+The `water` stage follows terrain corrections. It uses mapped surfaces and channels. Add [water checks and a seasonal service](WATER.md) for a waterfront. Use `./city water harbor-tiles --expect-surface harbour` to check the packaged geometry. Ornamental fountains have their own builder.
+
 ## Check a building height
 
 How tall is the school in the second example? After [setup](../README.md#build-your-first-district), run these commands from the repository root.

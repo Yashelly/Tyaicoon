@@ -12,6 +12,8 @@ Read [the tracker](docs/TRACKING.md) with `./city track STUDY` before starting o
 
 Follow your own delegation rules first. If you have none and subagents are available and allowed, save cost by assigning small, independent tasks such as checking source dates, counting missing fields or running a fixture to a lower-cost agent. Give each a narrow scope and an expected result. The lead reviews the evidence, integrates changes and updates the tracker. Work solo when delegation costs more than it saves.
 
+Treat [water](docs/WATER.md) as its own research, build and review step. Log expected surfaces, channels, seasonal service, missing coverage and evidence under `water`.
+
 Before delivery, check [the opening and credits](docs/PRESENTATION.md). Review the camera and local greeting, confirm display names, inspect the source register and record any deliberate omissions.
 
 ## When a module is missing

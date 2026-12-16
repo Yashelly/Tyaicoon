@@ -32,7 +32,7 @@ class Tracker(CityCommands):
         )
         self.cli("track", study, "transit", "--status", "skipped", "--note", "No routes in this area")
         result = self.cli("track", study)
-        self.assertIn("1/14 planned tasks complete", result)
+        self.assertIn("1/15 planned tasks complete", result)
         self.assertIn("1 in backlog", result)
         self.assertIn("Ask the surveyor", result)
         self.assertIn("Vertical datum \\| missing", result)
@@ -44,8 +44,19 @@ class Tracker(CityCommands):
         self.assertEqual(len(log["history"]), 7)
         self.assertEqual(log["tasks"]["east-bank"]["status"], "active")
         (study / "PROGRESS.md").unlink()
-        self.assertIn("2/15 planned tasks complete", self.cli("track", study))
+        self.assertIn("2/16 planned tasks complete", self.cli("track", study))
         self.assertIn("Check library archive", (study / "PROGRESS.md").read_text())
+
+    def test_existing_tracker_can_opt_in_to_water_without_losing_history(self):
+        data = record(self.root, city="Old town", task="brief", note="Keep this")
+        del data["tasks"]["water"]
+        path = self.root / "progress.json"
+        path.write_text(json.dumps(data))
+        self.assertEqual(record(self.root), data)
+        after = record(self.root, task="water", status="active", note="Survey")
+        self.assertEqual(after["history"][:-1], data["history"])
+        self.assertEqual(after["tasks"]["water"]["status"], "active")
+        self.assertEqual(after["tasks"]["terrain"], data["tasks"]["terrain"])
 
     def test_bad_update_cannot_replace_the_log(self):
         self.cli("track", self.root, "--init", "Sample")

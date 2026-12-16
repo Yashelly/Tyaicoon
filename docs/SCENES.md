@@ -24,6 +24,7 @@ The bounding box uses west, south, east, north. GeoJSON positions use longitude,
 - `buildings.features` contains footprints, stable feature IDs and height evidence. A fabric record describes an ordinary building's family and roof.
 - `architecture` contains optional models. Join each `target` to a feature ID. Translate the model's local parts using its geographic `origin`.
 - `geography.features` includes roads, paths, crossings, platforms and water. Select by `properties.kind`.
+- Optional `hydrography.features` stores surfaces, channels, routes and piers in WGS84. A district or tiled scene can be inspected with `./city water`. See the [water guide](WATER.md) for evidence, geometry and seasonal behaviour.
 - `vegetation` and `land_cover` separate individual trees from surface polygons.
 - `terrain` stores a row-major elevation grid. `experience` records a suggested starting view and limits. `clock` is optional.
 

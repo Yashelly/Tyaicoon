@@ -2,6 +2,7 @@
 """Surface water geometry, downstream orientation and terrain-relative visual profiles."""
 
 import math
+import re
 import statistics
 from collections import Counter
 
@@ -179,6 +180,123 @@ def coverage(layer):
         directedChannelParts=known,
         directedFraction=round(known / len(channels), 4) if channels else None,
         underground=sum(bool(f["properties"].get("underground")) for f in features),
+    )
+
+
+def add_water_service(scene, profile):
+    """Compile a reviewed seasonal track and floating pontoons in WGS84."""
+    from datetime import date
+    from urllib.parse import urlsplit
+
+    if not isinstance(profile, dict) or profile.get("version") != 1:
+        raise ValueError("Expected a version 1 water service profile")
+    layer = scene.get("hydrography")
+    if not layer:
+        raise ValueError("A water service needs mapped open water")
+    source = profile["source"]
+    fields = ("name", "url", "license", "date", "status")
+    if not isinstance(source, dict) or not all(isinstance(source.get(k), str) and source[k].strip() for k in fields):
+        raise ValueError("Record the water service source, date, licence and evidence class")
+    if source["status"] not in ("Observed", "Derived", "Estimated", "Synthetic"):
+        raise ValueError("Unknown water service evidence class")
+    url = urlsplit(source["url"])
+    if not ((url.scheme in ("https", "http") and url.hostname and not url.username and not url.password)
+            or (source["status"] == "Synthetic" and url.scheme == "urn")):
+        raise ValueError("Provide a public water service source URL")
+    date.fromisoformat(source["date"])
+    season = date.fromisoformat(profile["scenarioDate"]).isoformat()
+    fountain_date = scene.get("fountains", {}).get("scenarioDate")
+    if fountain_date and season != fountain_date:
+        raise ValueError("Use the same summer date for the ferry and fountains")
+    features = layer["features"]
+    wet = union_all([shape(f["geometry"]) for f in features
+                     if f["properties"]["role"] == "surface" and not f["properties"].get("underground")])
+
+    def identifier(row):
+        if not isinstance(row, dict) or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", row.get("id", "")):
+            raise ValueError("Provide a lowercase identifier for each route and pier")
+        return row["id"]
+
+    def position(xy):
+        if not valid_point(xy):
+            raise ValueError("Expected a water service position in WGS84 [longitude, latitude]")
+        return xy
+
+    def feature(key, row, role, geometry):
+        if not all(isinstance(row.get(k), str) and row[k].strip() for k in ("name", "evidence")):
+            raise ValueError("Give each water service feature a name and evidence")
+        if not wet.contains_properly(geometry):
+            raise ValueError(f"{key} must stay on open water, clear of banks and islands")
+        props = dict(kind="water", role=role, hydroId=key, waterType=f"passenger {role}",
+                     name=row["name"], evidence=row["evidence"], date=season,
+                     sourceUrl=source["url"], attribution=source["name"], status=source["status"])
+        return dict(type="Feature", id=key, geometry=mapping(geometry), properties=props)
+
+    track = profile["track"]
+    if not isinstance(track, list) or len(track) < 2:
+        raise ValueError("Provide at least two water service positions")
+    line = LineString([position(xy) for xy in track])
+    if not line.is_simple or any(a == b for a, b in zip(track, track[1:])):
+        raise ValueError("Check the sailing line for repeated points or crossings")
+    route = identifier(profile)
+    service = [feature(f"water-route-{route}", profile, "route", line)]
+    piers = profile.get("piers", [])
+    if not isinstance(piers, list):
+        raise ValueError("Water service piers must be a list")
+    seen = set()
+    for pier in piers:
+        key = f"water-pier-{route}-{identifier(pier)}"
+        if key in seen:
+            raise ValueError(f"Duplicate pier {key}")
+        seen.add(key)
+        service.append(feature(key, pier, "pier", Point(position(pier["at"]))))
+    layer["scenarioDate"] = season
+    features.extend(service)
+    scene["sources"].append({k: source[k] for k in fields})
+
+
+def valid_point(xy):
+    return (isinstance(xy, list) and len(xy) == 2 and
+            all(type(v) in (float, int) and abs(v) <= limit for v, limit in zip(xy, (180, 90))))
+
+
+def check_water(layer, checks):
+    """Count mapped parts and test the open geometry a district actually needs."""
+    if not isinstance(checks, list):
+        raise ValueError("water_checks must be a list")
+    groups = {"surface": {}, "channel": {}}
+    for feature in layer["features"]:
+        props = feature["properties"]
+        role = props["role"]
+        if role not in groups or props.get("underground"):
+            continue
+        geometry = feature["geometry"]
+        expected = "Polygon" if role == "surface" else "LineString"
+        if geometry["type"] not in (expected, "Multi" + expected):
+            raise ValueError(f"Expected {expected} geometry for water {role}")
+        if geometry["coordinates"]:
+            groups[role].setdefault(props["waterType"], []).append(geometry)
+    for check in checks:
+        if not isinstance(check, dict) or set(check) - {"role", "type", "at"}:
+            raise ValueError("Use role, type and optional at in water_checks")
+        role, kind = check.get("role"), check.get("type")
+        if role not in ("surface", "channel") or not isinstance(kind, str) or not kind.strip():
+            raise ValueError("A water check needs a surface or channel role and a water type")
+        matches = groups[role].get(kind, [])
+        if "at" in check:
+            xy = check["at"]
+            if role != "surface" or not valid_point(xy):
+                raise ValueError("Use at only for a surface with [longitude, latitude] in WGS84")
+            point = Point(xy)
+            if not any(shape(g).contains(point) for g in matches):
+                raise ValueError(f"Missing open {kind} surface at {xy}. Check the shore, islands and source extent.")
+        elif not matches:
+            raise ValueError(f"Missing open {kind} {role}. Check source coverage and buried reaches.")
+    return dict(
+        coverage(layer),
+        open_parts={role: {kind: len(parts) for kind, parts in types.items()} for role, types in groups.items()},
+        checks=len(checks),
+        scope="Mapped parts, including clipped fragments. Inspect the scene for continuity and appearance.",
     )
 
 

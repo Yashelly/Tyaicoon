@@ -33,7 +33,11 @@ Use a stable ID from the table. Give counts a clear unit and explain the area or
 
 A new task added with `--label` goes to the backlog. Promote it with `--status active`. Record a reason with `--note` for `blocked` or `skipped`. Use `todo` to return work to the queue. Closing with `done` needs `--evidence` and complete unit counts when supplied. Reopen a task if a new source invalidates the result. Enter only real checks and evidence. These commands illustrate the format.
 
-The planned count includes todo, active, blocked and done. It excludes skipped tasks and the backlog. A city with 8 of 15 stages done can still have only one district built. Use separate counts for kilometres, buildings, stops and reviewed views. The tool records the operator's claims. It cannot certify the linked evidence.
+The planned count includes todo, active, blocked and done. It excludes skipped tasks and the backlog. A city with 8 of 16 stages done can still have only one district built. Use separate counts for kilometres, buildings, stops and reviewed views. The tool records the operator's claims. It cannot certify the linked evidence.
+
+## Older studies
+
+Read existing logs as usual. An older study can add the separate [water task](WATER.md) with `./city track STUDY water --status active --next "Check banks and seasonal service"`. First check whether that ID is already in use. This leaves prior terrain evidence and history intact. Add a `water` source row to an older register using the same fields as its other topics. Reference the previous terrain work if it already covers waterways.
 
 ## Hand off
 

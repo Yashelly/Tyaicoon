@@ -9,7 +9,7 @@ Use this sequence for a first district and again when extending it. Record the o
 ## 1. Establish the study
 
 - Write down the place, dates, map bounds, intended camera height and three things the user should recognise. Sketch the whole municipality and pick a first area that includes ordinary streets as well as a landmark.
-- Run [research start and review](RESEARCH.md). Search all 15 topics in the local language and English. Follow aliases, former street names and operator names. Check the original provider, data dictionary, licence, capture date, attribution, coordinate system and actual overlap. Keep downloads, queries, archives and checksums outside the code tree.
+- Run [research start and review](RESEARCH.md). Search all 16 topics in the local language and English. Follow aliases, former street names and operator names. Check the original provider, data dictionary, licence, capture date, attribution, coordinate system and actual overlap. Keep downloads, queries, archives and checksums outside the code tree.
 - Use the user's files first, then municipal and national open data, transport operators and heritage registers. OpenStreetMap provides many useful geometries. Use local archives, libraries and dated photographs for comparisons. Unverified snippets, aggregate counts and a single photograph are leads.
 - Mark observed records, derived geometry, estimated dimensions and synthetic additions separately. Track attribution at the attribute level when combining sources. Keep references that cannot be republished out of the site.
 
@@ -47,6 +47,10 @@ For classified point clouds, add a `lidar` object to the [area profile](BUILD.md
 The [point cloud adapter](../harness/geography_lidar.py) reads local files in chunks. It uses class 2 for ground and class 6 for building returns. The narrow district grid uses up to four nearby ground samples with inverse-square weighting. A grid gap beyond `max_gap_m` stops preparation. Review `coverage.json` for file hashes, ground gaps, counts and per-building samples. With at least three supported building returns it estimates the 90th percentile above local ground within the footprint. A manual height override wins. This estimate cannot by itself determine a ridge direction, spire or eave height.
 
 If the cloud is missing or unsuitable, use a dated [terrain grid](BUILD.md#terrain), check a building register with unambiguous footprint matches and use tagged heights or floors where supported. Document any remaining flat ground, inferred floors and synthetic heights. Review steep streets, shorelines, tunnel portals, bridge approaches and seams in 3D. A flat SVG cannot validate relief.
+
+## Water and waterways
+
+Follow the [water guide](WATER.md) before placing buildings and bridges. Check both banks, open and buried channels, flow direction, shoreline holes and seasonal transport. For a riverfront, record an interior point in the river body so an unrelated pond cannot pass the check. Carry the expected surface through the build and tile review. Update the `water` task separately from terrain and fountains.
 
 ## 3. Decide what makes the place recognisable
 

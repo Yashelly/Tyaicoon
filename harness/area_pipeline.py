@@ -81,13 +81,11 @@ def buildings(context, slots, args):
 
 @stage(
     "surfaces",
-    version=1,
+    version=2,
     reads=("terrain", "geography", "_geo_metrics", "buildings"),
-    writes=("terrain", "geography", "_geo_metrics", "hydrography"),
+    writes=("terrain", "geography", "_geo_metrics"),
 )
 def surfaces(context, slots, args):
-    from .hydrography import surface_levels, water_layer
-
     features = slots["geography"]["features"]
     if context.config.get("terrain_crossings"):
         from .terrain_crossings import correct
@@ -102,7 +100,15 @@ def surfaces(context, slots, args):
     from .layers import transit_sweep
 
     transit_sweep(context, slots, args)
+
+
+@stage("water", version=1, reads=("terrain", "geography"), writes=("geography", "hydrography"))
+def water_stage(context, slots, args):
+    from .hydrography import check_water, surface_levels, water_layer
+
+    features = slots["geography"]["features"]
     water = water_layer(features)
+    check_water(water, context.config.get("water_checks", []))
     if water["features"]:
         surface_levels(water, slots["terrain"])
         for f in features:

@@ -82,14 +82,14 @@ Open [Alder Harbor at 13:30](http://127.0.0.1:8000/?time=13:30&speed=1). Click *
 
 Alder Harbor has 41 buildings, 72 trees and 16 tiles. [See the demo](docs/harbor-game.jpg) or [open the sample map](docs/harbor.svg). Try `./city play orchard` for a second district and [check how the school height was estimated](docs/BUILD.md#check-a-building-height).
 
-[Replay the opening](http://127.0.0.1:8000/?intro=3&time=13:30&speed=1) while the harbor is running. Click **Who made it?** for the credits and **Data & licences** for sources. [Create an opening and credits for your own city](docs/PRESENTATION.md).
+[Try the summer ferry](http://127.0.0.1:8000/?season=summer&intro=0&time=13:30&cam=-0.000075,-0.00096,40,0,68) and check the water beside the quay. [Replay the opening](http://127.0.0.1:8000/?intro=3&time=13:30&speed=1) while the harbor is running. Click **Who made it?** for the credits and **Data & licences** for sources. [Create an opening and credits for your own city](docs/PRESENTATION.md).
 
 ## How a real city comes together
 
 | Stage | What your agent does | What you can check |
 | --- | --- | --- |
 | 1 · [Research](docs/RESEARCH.md) | Confirm the place, date and first walk. Search local portals, mapping agencies, archives and transit operators. | A brief, boundaries, source terms, coverage gaps and a [work log](docs/TRACKING.md). |
-| 2 · [Build](docs/BUILD.md) | Combine terrain, streets, water and roofs. Add distinctive buildings, local shops, schools, fountains, vehicles and timetables where the evidence supports them. | A [versioned scene](docs/SCENES.md), a first 3D view and a record of estimates. |
+| 2 · [Build](docs/BUILD.md) | Combine terrain, [waterways](docs/WATER.md), streets and roofs. Add distinctive buildings, local shops, schools, fountains, vehicles and timetables where the evidence supports them. | A [versioned scene](docs/SCENES.md), a first 3D view and a record of estimates. |
 | 3 · [Check](docs/FIELDWORK.md) | Compare the skyline, ordinary buildings and crossings with references. Test day and night, a second area and a cached rebuild. | The [browser game](game/README.md), comparison views and an account of what still looks wrong. |
 | 4 · [Share](docs/DEPLOY.md) | Direct the [opening and credits](docs/PRESENTATION.md), check attribution and package the game. Deploy when you approve. | A static site you can host, plus a backlog for the next district. |
 
@@ -107,6 +107,7 @@ Install the extra survey, point cloud and city-scale tools with `.venv/bin/pytho
 | --- | --- |
 | Find and check the data for my city | [Research workflow](docs/RESEARCH.md) and [field checklist](docs/FIELDWORK.md) |
 | Measure terrain and building heights from LAS or LAZ | [LiDAR workflow](docs/FIELDWORK.md#2-measure-the-ground-and-roofs) |
+| Map rivers, lakes, canals and seasonal ferries | [Water research, construction and checks](docs/WATER.md) |
 | Choose significant buildings, local shops, schools and fountains | [Discover candidates](docs/FIELDWORK.md#3-decide-what-makes-the-place-recognisable) and [model them](docs/BUILD.md) |
 | Recreate local cars, buses, routes and liveries | [Vehicle research](docs/FIELDWORK.md#5-research-the-vehicles) and [traffic configuration](game/README.md#traffic-and-public-transport) |
 | Write sourced stories for a house or stop | [Facts and cards](docs/MUNICIPAL.md#facts-and-cards) |
