@@ -324,7 +324,7 @@ export function createTileManager(options) {
   // Phones (device profile): parents above maxParentLevel are never selected, and at most maxParentBuilds
   // parents load at once (a parent build merges several leaves' render files in a worker: two at a time held
   // the inputs of both in memory together). Infinity on the desktop.
-  const maxParentLevel = options.maxParentLevel ?? Infinity;
+  let maxParentLevel = options.maxParentLevel ?? Infinity;
   // 'level' (default): a parent's cost from its level's measured envelope (PARENT_COST_BY_LEVEL); 'flat': the former
   // leaves' files × 12, to compare (?parentCost=flat).
   const parentCost = options.parentCost ?? 'level';
@@ -1449,6 +1449,7 @@ export function createTileManager(options) {
     prefetchFor,
     require(keys) { required = (keys ?? []).map(cell => Array.isArray(cell) ? tileKey(cell[0], cell[1]) : cell); },
     setBudget(bytes) { budgetBytes = bytes; trimProps(); evict(); },
+    setMaxParentLevel(level) { maxParentLevel = level; },
     overBudget: () => totalBytes() > budgetBytes,
     heldBack,
     // A hidden tile has reached its idle or pressure deadline.

@@ -54,7 +54,8 @@ import { startWalk } from './walk-autopilot.js';
 import { installWarmup, registerWarmup, warmObjects } from './warmup.js';
 import { installShaderCompile } from './shader-compile.js';
 import { ensurePickBVH as queuePickBVH, releasePickBVH } from './pick-bvh.js';
-import { GUARD_KEY, chooseProfile, crashGuard, onPageDiscard, drawingHeight, hazeFor, loadRadiusFor, readSignals, trafficMode } from './device-profile.js';
+import { GUARD_KEY, PROFILES, crashGuard, onPageDiscard, drawingHeight, hazeFor, loadRadiusFor, readSignals, trafficMode } from './device-profile.js';
+import { graphicsSettings, motionMeter, readGraphics, withoutMassing } from './graphics.js';
 import { BUILD, buildLabel } from './build-id.js';
 import { carryOver, decide, fetchLatest, reloadUrl, restoreHop } from './version-check.js';
 import { setLeanTiles, workerCount } from './tile-build.js';
@@ -145,13 +146,12 @@ if (new URLSearchParams(location.search).has('v')) {
   history.replaceState(history.state, '', clean);
 }
 const loadGuard = surveyMode ? null : crashGuard();
-// City massing (massing.js) is drawn by default; ?massing=0 turns it off. ?detailRadius=short keeps a phone profile's
-// detailed tiles near the camera only (profile.massingDetail). It is off by default until the massing houses are lit
-// at night: the far detailed tiles carry the lit windows and street lights (her choice, 2026-12-13).
+// Short-range presets rely on city massing beyond the detailed tiles.
+// The full High preset keeps distant lit windows and street lights at night.
 const massingOn = !surveyMode && params.get('massing') !== '0';
-const chosenProfile = chooseProfile({search: location.search, survey: surveyMode, signals: readSignals(), guard: loadGuard});
-const profile = massingOn && chosenProfile.massingDetail && params.get('detailRadius') === 'short'
-  ? {...chosenProfile, ...chosenProfile.massingDetail} : chosenProfile;
+const graphics = graphicsSettings({params, survey: surveyMode, signals: readSignals(), guard: loadGuard,
+  saved: surveyMode ? null : readGraphics(), massing: massingOn});
+const {profile} = graphics;
 loadGuard?.arm(profile.name);
 window.__deviceProfile = profile;
 // ?bisect=a,b,…: switch features off one at a time to find what grows WebKit's heap over a walk (REPORT.md section 33):
@@ -213,7 +213,7 @@ if (perfFlags.enabled && loadGuard?.previous && flightRecorder?.previous) {
 setLeanTiles(profile.leanTiles);
 // The haze follows the profile's own view radius: with the massing standing beyond the detail radius
 // (massingDetail), a haze fitted to the shorter detail radius would hide the city the massing draws.
-const hazeRange = d => hazeFor(chosenProfile, d);
+const hazeRange = d => hazeFor(PROFILES[profile.name], d);
 // Haze 2 (haze2.js, docs/MUNICIPAL.md): ?haze=2 with ?massing=1 in the game view. Without both flags the fog
 // chunk is not patched and today's haze runs unchanged.
 const haze2 = !surveyMode && params.get('haze') === '2' && massingOn;
@@ -604,6 +604,7 @@ function updateInspection(feature, sources, modeledRoof, architecture, partial =
 }
 
 async function loadViewer(data, baseUrl) {
+  if (!data.base?.file || data.base.version !== 1 || params.get('base') === '0') withoutMassing(graphics);
   await applyNightLook(data, params);
   const scene = new THREE.Scene();
   // The world origin never moves. Re-composing this identity every frame would force
@@ -933,14 +934,22 @@ async function loadViewer(data, baseUrl) {
   const sky = surveyMode ? null : early?.sky ?? createSkyDome();
   if (base && !early) model.setBaseElevation(base.elevation, base.blendElevation);
   // The far plane reaches the base ground still visible through the haze.
-  // City massing (massing.js, docs/MUNICIPAL.md level M): off by default, ?massing=1 turns it on. The index
-  // comes from the manifest's `massing` entry or ?massingUrl=. Without the flag nothing here runs.
+  // If the optional massing index fails, restore the normal detailed horizon.
   let massing = null;
   if (base && massingWanted(streaming)) {
     // Started with the early frame (startEarly) or here; either way the group ends in the viewer's scene.
     (early?.massingStart ?? startMassing({streaming, scene, renderer, base}))
-      .then(loaded => { massingRender = () => render(); if (loaded) scene.add(loaded.group); massing = loaded; render(); })
-      .catch(error => console.warn('City massing is not drawn.', error));
+      .catch(error => { console.warn('City massing is not drawn.', error); return null; })
+      .then(loaded => {
+        massingRender = () => render();
+        if (loaded) scene.add(loaded.group);
+        else {
+          withoutMassing(graphics);
+          streaming.manager.setMaxParentLevel(profile.maxParentLevel);
+        }
+        massing = loaded;
+        render();
+      });
   }
   if (base) streaming.setExtraFar(cam => {
     const reach = base.farthest(cam.position);
@@ -986,7 +995,10 @@ async function loadViewer(data, baseUrl) {
     touch: Boolean(profile.signals?.coarsePointer && !profile.signals?.hover)
   }) : null;
   const compassTurn = surveyMode ? element('compass') : element('compass-needle');
+  const motion = motionMeter();
+  let cameraMoved = false, measureMotion = false;
   controls.addEventListener('change', () => {
+    cameraMoved = true;
     compassTurn.style.transform = `rotate(${-controls.getAzimuthalAngle()}rad)`;
     render();
   });
@@ -1359,6 +1371,8 @@ async function loadViewer(data, baseUrl) {
     refreshMoving(time);
     perf?.tick(time);
     controls.update();
+    if (measureMotion) motion.frame(time, cameraMoved && !document.hidden && !introRun?.active());
+    cameraMoved = false;
     updateHaze();
     // Shadow-casting vehicles: the staged fleet display keeps cascade 0 live; scheduled transit re-renders
     // it on the frames a bus moved, appeared or left, and cascade 1 on a later frame while a moved bus is
@@ -1610,7 +1624,7 @@ async function loadViewer(data, baseUrl) {
   };
   // ?hud=0 leaves the interface out (comparisons and budgets): the city alone, as the HUD finds it.
   if (!surveyMode && params.get('hud') !== '0') {
-    hud = createHud({data, params, element, controls, camera, canvas: renderer.domElement, model, streaming, clock,
+    hud = createHud({data, params, element, controls, camera, canvas: renderer.domElement, model, streaming, clock, graphics, motion,
       goTo: goToPlace, sceneUrl, requestRender: () => render(), reducedMotion: reducedMotion || perfFlags.shots || perfFlags.bench});
   }
   if (hud && streaming.sceneFrame?.tileSize && citySettings.visitEffect) {
@@ -2677,6 +2691,7 @@ async function loadViewer(data, baseUrl) {
   mapStatus.hidden = true;
   mapStatus.classList.remove('status-corner');
   sceneReady();
+  measureMotion = Boolean(hud);
   ensurePickBVH(pickRoots());
   // Soak autopilot (?walk=soak, walk-autopilot.js).
   if (params.get('walk') === 'soak') {

@@ -37,6 +37,17 @@ test('the desktop profile keeps the values the viewer had before profiles', () =
   assert.equal(high.traffic && high.transit, true);
 });
 
+test('short desktop detail limits distant tiles while keeping the foreground profile', () => {
+  const high = PROFILES.high;
+  const short = {...high, ...high.massingDetail};
+  assert.deepEqual([185, 800, 2000].map(d => loadRadiusFor(short, d)), [1200, 2400, 4000]);
+  assert.equal(short.maxParentLevel, 2);
+  for (const key of ['pixelRatioMax', 'treeDetailMetres', 'vehicleDrawMetres', 'trafficCars', 'transit']) {
+    assert.equal(short[key], high[key]);
+  }
+  assert.equal(loadRadiusFor(high, 185), 5920);
+});
+
 test('device signals choose the profile', () => {
   assert.equal(classify(desktop).name, 'high');
   assert.deepEqual(classify(iphone), {name: 'low', reasons: ['touch-first device', 'small screen (393 px)']});
@@ -135,13 +146,15 @@ test('discard releases once after a cached page returns, never on tab background
   assert.equal(calls, 1);
 });
 
-test('phone profiles carry a massing detail radius well inside their own; desktop has none', async () => {
-  const {PROFILES, loadRadiusFor} = await import('../src/device-profile.js');
+test('short phone profiles keep less detail than desktop and omit parent tiles', () => {
+  const desktop = {...PROFILES.high, ...PROFILES.high.massingDetail};
   for (const name of ['low', 'minimal']) {
     const p = PROFILES[name];
     assert.ok(p.massingDetail, name);
     assert.equal(p.massingDetail.maxParentLevel, 0);
-    assert.ok(loadRadiusFor({...p, ...p.massingDetail}, 900) <= loadRadiusFor(p, 900) / 2);
+    const short = {...p, ...p.massingDetail};
+    assert.ok(loadRadiusFor(short, 900) <= loadRadiusFor(p, 900) / 2);
+    assert.ok(loadRadiusFor(short, 900) < loadRadiusFor(desktop, 900));
   }
-  assert.equal(PROFILES.high.massingDetail, undefined);
+  assert.ok(desktop.maxParentLevel > 0);
 });

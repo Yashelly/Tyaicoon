@@ -110,6 +110,20 @@ The smoke test needs Chrome and the locked Playwright dependency. It serves only
 
 ## View controls and sharing
 
+Open **Graphics** with the sliders below the names button. **Automatic** chooses a starting preset from the screen, input, memory and WebGL limits reported by the browser. A desktop with up to four hardware threads starts on Balanced when the scene supports it. After the scene is ready, turn the camera to see the average FPS over the last 120 moving frame intervals in the menu. At least 45 intervals are needed. Slow turns can change the recommendation. The running scene never switches presets by itself.
+
+| Preset | Effect |
+|---|---|
+| High | Full desktop detail, resolution and traffic budgets |
+| Balanced | Desktop foreground settings with a detailed radius of 1.2–4 km |
+| Performance | A smaller render and traffic budget with a shorter view |
+| Compact | Performance with a detailed radius of 0.7–1.5 km |
+| Minimal | Lower resolution without traffic or transit |
+
+Balanced and Compact use the distant building layer beyond the detailed radius. Far windows and street lighting can disappear at night. When the layer is unavailable the ordinary profile radius applies. **Apply & reload** keeps the camera and chosen hour. The only graphics preference saved in local storage is the preset name. Device signals and frame times stay in memory. Selecting Automatic clears the preference.
+
+For comparison, `?profile=high`, `?profile=low` and `?profile=minimal` override the saved selection. Append `&detailRadius=short` to request the shorter detailed radius. Survey ignores personal preferences. The existing recovery mode can override a saved setting after a failed load on a constrained device.
+
 The first visit teaches a pan, zoom and object selection in that order. One prompt is active at a time. Progress is local to the browser and origin. A previous tab's completed steps migrate to local storage when available. Storage failure leaves the lesson usable in memory.
 
 Drag the marker or the bottom track horizontally to scrub the day. Taps, clicks and vertical gestures leave the time alone. The upper arc follows a drag and fades on release. Tap the hour for persistent presets and keyboard controls. The clock arrow to the left of the strip returns to current city time. The strip changes the thumb immediately and batches lighting updates by frame.

@@ -7,6 +7,7 @@ import {buildPlaces} from './places.js';
 import {addressLoader} from './address-search.js';
 import {createPlaceSearch} from './place-search.js';
 import {createTimeControl} from './time-control.js';
+import {installGraphics} from './graphics.js';
 import {createLabelLayer, streetAnchors} from './labels.js';
 import {shareUrl, shareView} from './share.js';
 import {citySettings} from '../city-settings.js';
@@ -16,7 +17,7 @@ const SHARE_DEBOUNCE_MS = 450;
 const SHARE_MAX_WAIT_MS = 2000;
 
 export function createHud({data, params, element, controls, camera, canvas, model, streaming, clock, goTo, sceneUrl,
-  requestRender = () => {}, reducedMotion = false}) {
+  graphics, motion, requestRender = () => {}, reducedMotion = false}) {
   let namesOn = false;
   const places = buildPlaces(data);
   const byId = new Map(places.map(place => [place.id, place]));
@@ -44,6 +45,7 @@ export function createHud({data, params, element, controls, camera, canvas, mode
 
   // --- Places, and the time arc: only one of them is open at a time.
   let time = null;
+  if (graphics) installGraphics(element('hud'), graphics, motion, currentUrl);
   const search = createPlaceSearch({
     addresses, root: element('place-search'), form: element('place-form'), input: element('place-input'), openButton: element('place-open'),
     panel: element('place-panel'), list: element('place-list'), clear: element('place-clear'), places, onChoose: place => { time?.close(); goTo(place); },
@@ -61,7 +63,7 @@ export function createHud({data, params, element, controls, camera, canvas, mode
         value: element('time-value'), phase: element('time-phase'), moments: [...panel.querySelectorAll('[data-moment]')], now: element('time-now'),
         sunText: element('time-sun'), line: element('time-line'), mark: element('time-mark'),
         toggle: element('time-toggle'), hour: element('time-hour'), light: element('time-light'),
-        keepClear: [element('place-open'), element('share-button'), element('names-button')],
+        keepClear: [element('place-open'), element('share-button'), element('names-button'), element('graphics-button')].filter(Boolean),
       },
     });
     // The arc leaves with the next camera move, whoever makes it.
@@ -216,7 +218,7 @@ export function createHud({data, params, element, controls, camera, canvas, mode
   // Rectangles of the interface the labels keep clear of: measured when the layout changes, never per frame.
   function refreshReserved() {
     const origin = canvas.getBoundingClientRect();
-    const rects = ['place-search', 'share-button', 'names-button', 'time-now', 'time-toggle', 'time-line', 'colophon', 'ride-button', 'control-goals', 'time-arc', 'details']
+    const rects = ['place-search', 'share-button', 'names-button', 'graphics-button', 'time-now', 'time-toggle', 'time-line', 'colophon', 'ride-button', 'control-goals', 'time-arc', 'details']
       .map(id => element(id)).filter(node => node && !node.hidden && node.dataset.open !== 'false')
       .map(node => node.getBoundingClientRect())
       .concat([...document.querySelectorAll('.map-tools')].map(node => node.getBoundingClientRect()))
