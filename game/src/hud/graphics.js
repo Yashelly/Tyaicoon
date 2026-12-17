@@ -1,4 +1,4 @@
-import {graphicsUrl, presets, suggestedPreset} from '../graphics.js';
+import {canApplyGraphics, graphicsUrl, presets, suggestedPreset} from '../graphics.js';
 import './graphics.css';
 
 export function installGraphics(hud, settings, motion, currentUrl) {
@@ -38,7 +38,7 @@ export function installGraphics(hud, settings, motion, currentUrl) {
     rows.set(key, row);
     list.append(row);
   }
-  const refresh = () => { apply.disabled = form.elements.quality.value === settings.choice; };
+  const refresh = () => { apply.disabled = !canApplyGraphics(settings, form.elements.quality.value); };
   button.addEventListener('click', () => {
     const fps = motion.fps();
     const suggestion = suggestedPreset(settings, fps);

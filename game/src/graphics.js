@@ -14,6 +14,12 @@ export function readGraphics(env = globalThis) {
   try { return env.localStorage.getItem(KEY); } catch { return null; }
 }
 
+export function canApplyGraphics(settings, choice, env = globalThis) {
+  if (choice !== settings.choice) return true;
+  // Recovery selects Automatic temporarily. Applying it explicitly clears the saved preset.
+  return choice === 'auto' && settings.profile.recovered === true && readGraphics(env) !== null;
+}
+
 export function graphicsUrl(url, choice, env = globalThis) {
   url.searchParams.delete('profile');
   url.searchParams.delete('detailRadius');

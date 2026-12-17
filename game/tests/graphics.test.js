@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {PROFILES} from '../src/device-profile.js';
-import {graphicsSettings, graphicsUrl, motionMeter, readGraphics, suggestedPreset, withoutMassing} from '../src/graphics.js';
+import {canApplyGraphics, graphicsSettings, graphicsUrl, motionMeter, readGraphics, suggestedPreset, withoutMassing} from '../src/graphics.js';
 
 const desktop = {hardwareConcurrency: 12, deviceMemoryGb: 8, maxTextureSize: 16384, hover: true};
 const fourThreads = {...desktop, hardwareConcurrency: 4};
@@ -81,13 +81,37 @@ test('survey ignores personal preferences and the phone reload guard takes prior
   assert.equal(settings({guard, saved: 'balanced'}).active, 'balanced');
 });
 
-test('saving only the preset clears URL overrides and automatic restores device selection', () => {
-  const values = new Map();
-  const env = {localStorage: {
+function graphicsStorage(values = new Map()) {
+  return {localStorage: {
     getItem: key => values.get(key) ?? null,
     setItem: (key, value) => values.set(key, value),
     removeItem: key => values.delete(key),
   }};
+}
+
+test('applying the preselected Automatic option in recovery clears High for the next load', () => {
+  const env = graphicsStorage();
+  const url = new URL('https://example.test/');
+  graphicsUrl(url, 'high', env);
+  const load = guard => settings({signals: touch, saved: readGraphics(env), guard});
+  const recovery = load({previous: {profile: 'high'}});
+  assert.deepEqual([recovery.choice, recovery.active], ['auto', 'minimal']);
+  assert.equal(canApplyGraphics(recovery, 'auto', env), true);
+  assert.equal(readGraphics(env), 'high');
+  assert.equal(load().active, 'high');
+
+  graphicsUrl(url, recovery.choice, env);
+  assert.equal(readGraphics(env), null);
+  const next = load();
+  assert.deepEqual([next.choice, next.active, next.recommended], ['auto', 'low', 'low']);
+  assert.equal(canApplyGraphics(next, 'auto', env), false);
+  assert.equal(canApplyGraphics(next, 'high', env), true);
+  assert.equal(canApplyGraphics(load({previous: {profile: 'low'}}), 'auto', env), false);
+});
+
+test('saving only the preset clears URL overrides and automatic restores device selection', () => {
+  const values = new Map();
+  const env = graphicsStorage(values);
   const url = new URL('https://example.test/?view=hill&profile=low&detailRadius=short#camera');
   assert.equal(graphicsUrl(url, 'balanced', env).href, 'https://example.test/?view=hill#camera');
   assert.deepEqual([...values.values()], ['balanced']);
