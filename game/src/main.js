@@ -47,6 +47,7 @@ import { createTransitLookup, matchPlatform, clockText } from './hud/transit-loo
 import { createFacts, fetchJson as fetchFactsJson } from './hud/facts.js';
 import { streetFactsFor } from './hud/details-kinds.js';
 import { flags as perfFlags, measureStream, createPerf, runBench, readScene, sceneReady, sceneFailed, exposeViewer, random as perfRandom, firstFrame, playable } from './perf.js';
+import {ROAD_TICK_MS} from './traffic-motion.js';
 import { createStreaming, openingTiles, warmTileDownloads, wrapScene } from './tiles.js';
 import { BEAT_COLUMNS, FLIGHT_KEY, createFlightRecorder, describeBeat, describeFlight, flightReport } from './flight-recorder.js';
 import { startWalk } from './walk-autopilot.js';
@@ -1340,7 +1341,7 @@ async function loadViewer(data, baseUrl) {
     let moved=false;
     // Commit both fleets together; a newly available bus pose also invalidates
     // the car layout when the clock is paused.
-    if(!yard && time-lastRoadFrame>=40){
+    if(!yard && time-lastRoadFrame>=ROAD_TICK_MS){
       lastRoadFrame=time;
       const t0=roadCost?performance.now():0;
       moved=Boolean(scheduled?.tick(time));
@@ -1379,6 +1380,7 @@ async function loadViewer(data, baseUrl) {
     if (visitEffect && visitEffect(controls.target, yard || introRun?.active() || !showBuildings.checked, time) === false) visitEffect = null;
     if (!dirty && !continuous && (yard || !streaming.manager.releaseDue())) return;
     if (!yard) {
+      traffic?.present(time);
       // The opening sequence serves the tile loader its home view (intro.js streamView); the shot camera reaches
       // the base ground with its own depth range.
       const introView = introRun?.streamView?.();
