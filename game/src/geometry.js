@@ -1488,7 +1488,7 @@ export function computeTile(tile, info = {}, {decksOnly = false} = {}) {
   const entries = addBuildings((tile.buildings ?? []).filter(f => !shelterBuildings.has(f.id)));
   const landmarkTable = flushLandmarks();
   out.flush();
-  const finished = finishTile(out, {lean: info.lean,
+  const finished = finishTile(out, {sparseTrees: info.lean || !!info.level,
     frame, hasTerrain, landCover, plazas, entries, landmarks: landmarkTable, fabric: fabric.table(), street, trees, decks, adPaving,
     counts: {buildings: tile.buildings?.length ?? 0, geography: tile.geography?.length ?? 0,
       context: tile.context?.length ?? 0, trees: trees.reduce((sum, cell) => sum + cell.entries.length, 0)},
@@ -1498,7 +1498,7 @@ export function computeTile(tile, info = {}, {decksOnly = false} = {}) {
 }
 
 // Typed arrays for the street space, vegetation and deck results, bounds and counts; see packStreet.
-function finishTile(out, {lean, frame, hasTerrain, landCover, plazas, entries, landmarks, fabric, street, trees, decks, adPaving, counts}) {
+function finishTile(out, {sparseTrees, frame, hasTerrain, landCover, plazas, entries, landmarks, fabric, street, trees, decks, adPaving, counts}) {
   const {ref} = out;
   const bounds = new THREE.Box3();
   const box = new THREE.Box3();
@@ -1547,7 +1547,7 @@ function finishTile(out, {lean, frame, hasTerrain, landCover, plazas, entries, l
     frame: {v1: frame.v1, originLon: frame.originLon, originLat: frame.originLat, metresLon: frame.metresLon,
       offset: frame.offset, width: frame.width, depth: frame.depth, ground: frame.ground},
     hasTerrain, order: out.order, params: out.params, items: out.items, landCover, plazas, entries, landmarks, fabric,
-    street: packedStreet, decks: packedDecks, adPaving, vegetation: packVegetation(trees, ref, lean).cells,
+    street: packedStreet, decks: packedDecks, adPaving, vegetation: packVegetation(trees, ref, sparseTrees).cells,
     bounds: bounds.isEmpty() ? null : [...bounds.min.toArray(), ...bounds.max.toArray()],
     counts: {...counts, triangles: Math.round(triangles)},
   };

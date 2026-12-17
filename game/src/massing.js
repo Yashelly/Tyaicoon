@@ -20,6 +20,7 @@ import {drawnLeaves} from './hlod-fade.js';
 import {cityLight} from './building-light.js';
 import {scanMap, SCAN_GLSL, SCAN_EDGE_GLSL} from './building-scan.js';
 import {distantLamps} from './massing-lamps.js';
+import {warmObjects} from './warmup.js';
 import {ARRIVE_COMMON, RIPPLE_GLSL, arriveVariant, backdropMaterial, createArrivalClock, ghostFrameMs, opaqueHide, overlayMaterial} from './massing-arrive.js';
 
 export function currentMassingJob({chunk, layer, slot}, state) {
@@ -469,6 +470,10 @@ export async function loadMassing({manifest, baseUrl, override, frame: sceneFram
       // The pale boxes are cut per covered chunk, and under ?arrive take the variant's look (massing-arrive.js).
       backdropOriginal = backdrop.material;
       backdrop.material = backdropMaterial(backdropOriginal, arrive, uniforms);
+      // This layer first becomes visible in the middle of a fast camera move.
+      // Prepare the cutout shader even if it is hidden at scene warm-up.
+      backdrop.userData.warmWhenHidden = true;
+      warmObjects(backdrop);
     }
     if (hidden === backdropHidden) return;
     backdropHidden = hidden;
@@ -772,7 +777,11 @@ export async function loadMassing({manifest, baseUrl, override, frame: sceneFram
       for (const block of blocks.values()) for (const kind of Object.keys(block.kinds)) dropMerged(block, kind);
       for (const worker of workers) worker.terminate();
       setBackdrop(false);
-      if (backdrop && backdropOriginal) { backdrop.material.dispose(); backdrop.material = backdropOriginal; }
+      if (backdrop && backdropOriginal) {
+        delete backdrop.userData.warmWhenHidden;
+        backdrop.material.dispose();
+        backdrop.material = backdropOriginal;
+      }
       if (scans) { manager.setPreview?.(null); scans.texture.dispose(); }
       arrival?.dispose(); materials.overlay?.dispose(); materials.landmark?.dispose();
       scene.remove(group);

@@ -30,6 +30,11 @@ test('tileBankSkirt closes the bank where the tile ground stands above the water
   assert.ok(minX >= 0 && maxX <= 51, `${minX} ${maxX}`);
   assert.equal(position.count, 2 * 17 * 6);  // 17 steps of about 3 m on each of the two edges, two triangles each
   mesh.geometry.dispose();
+  surfaces[0].bounds = [0, 0, 100, 100];
+  const touching = tileBankSkirt(surfaces, [100, 0, 150, 50], () => -12);
+  assert.equal(touching.geometry.attributes.position.count, 17 * 6, 'a shared boundary still needs its bank');
+  touching.geometry.dispose();
+  assert.equal(tileBankSkirt(surfaces, [101, 0, 151, 50], () => -12), null);
 });
 
 test('long river cuts close the gap to lower terrain without raising the surface', async () => {
@@ -82,6 +87,80 @@ const model = {
   project: ([x, z]) => [x, z],
   elevation: () => 3,
 };
+
+test('water lookup keeps projected shorelines, holes and the first overlapping surface', () => {
+  const surface = (coordinates, elevation) => ({
+    geometry: {coordinates},
+    properties: {role: 'surface', level: {origin: [0, 0], elevation, east: 0, north: 0}},
+  });
+  const outer = [[0, 0], [8, 0], [8, 6], [0, 6], [0, 0]];
+  const hole = [[2, 2], [4, 2], [4, 4], [2, 4], [2, 2]];
+  const other = [[3, 1], [10, 1], [10, 5], [3, 5], [3, 1]];
+  const project = ([x, z]) => [x - 5.25, 2.5 - z];
+  const layer = {version: 1, features: [surface([outer, hole], 10), surface([other], 20)]};
+  const result = installWater(layer, {...model, project}, new THREE.Scene(), 0, false);
+  assert.deepEqual(result.surfaces[0].bounds, [-5.25, -3.5, 2.75, 2.5]);
+  for (const [x, z, expected] of [
+    [0, 6, 10], [0, 0, undefined], [2, 3, undefined], [3, 3, 20],
+    [4, 3, 10], [6, 3, 10], [8, 3, 20], [10, 3, undefined],
+  ]) {
+    assert.equal(result.heightAt(...project([x, z])), expected, `at ${x}, ${z}`);
+  }
+});
+
+test('channel strips skip wet midpoints and retain dry shore and island samples', () => {
+  const outer = [[0, 0], [12, 0], [12, 4], [0, 4], [0, 0]];
+  const hole = [[3, 1], [6, 1], [6, 3], [3, 3], [3, 1]];
+  const surface = {geometry: {coordinates: [outer, hole]}, properties: {role: 'surface'}};
+  const channel = {geometry: {coordinates: [[-4.5, 2], [13.5, 2]]}, properties: {role: 'channel'}};
+  const result = installWater({version: 1, features: [surface, channel]}, model, new THREE.Scene(), 0, false);
+  const positions = result.pickable.find(m => m.userData.feature === channel).geometry.attributes.position;
+  assert.equal(positions.count, 3 * 6);
+  assert.deepEqual([0, 6, 12].map(i => positions.getX(i)), [-4.5, 1.5, 10.5]);
+});
+
+test('shared subdivision vertices preserve the nearest profile height, current and ties across long reaches', () => {
+  const bend = Array.from({length: 49}, (_, i) => [Math.min(i, 24)*2.5, Math.max(i-24, 0)*2.5]);
+  const profile = bend.map(([x, z]) => [x, z, 100 + (x+z)/10]);
+  const surface = {
+    geometry: {coordinates: [[[0,0],[60,0],[60,60],[0,60],[0,0]]]},
+    properties: {role: 'surface', channelIds: ['bend'], level: {profile}},
+  };
+  const channel = {
+    geometry: {coordinates: bend},
+    properties: {role: 'channel', hydroId: 'bend', flow: 'downstream'},
+  };
+  const result = installWater({version: 1, features: [surface, channel]}, model, new THREE.Scene(), 100, false);
+  // The preceding query selects the final reach. At the bisector the first
+  // reach must still win, even when it is far from the last sample.
+  assert.equal(result.heightAt(59, 55), 11.5);
+  assert.equal(result.heightAt(5, 55), .5);
+  assert.equal(result.heightAt(5 + 1e-8, 55), 11.5);
+  assert.equal(result.heightAt(5 - 1e-8, 55), (5 - 1e-8)/10);
+  const {position, current} = result.pickable[0].geometry.attributes;
+  assert.ok(position.count > 6);
+  for (let i=0;i<position.count;i++) {
+    const x = position.getX(i), z = position.getZ(i);
+    const first = z <= 60-x;
+    assert.ok(Math.abs(position.getY(i) - (first ? x/10 : 6 + z/10)) < 1e-5);
+    assert.equal(current.getX(i), first ? 1 : 0);
+    assert.equal(current.getY(i), first ? 0 : 1);
+  }
+});
+
+test('adjacent channel strips reuse the terrain at their shared endpoints', () => {
+  const channel = {geometry: {coordinates: [[0,0],[12,0]]}, properties: {role: 'channel', width_m: 2}};
+  let samples = 0;
+  const elevation = (x, z) => { samples++; return x - 2*z; };
+  const result = installWater({version: 1, features: [channel]}, {...model, elevation}, new THREE.Scene(), 0, false);
+  const {position} = result.pickable[0].geometry.attributes;
+  assert.equal(position.count, 24);
+  assert.equal(samples, 10);
+  for (let i=0;i<position.count;i++) {
+    assert.ok(Math.abs(position.getY(i) - (position.getX(i) - 2*position.getZ(i) + .2)) < 1e-5);
+  }
+});
+
 const water = level => installWater({version: 1, features: [{
   id: 'river',
   geometry: {type: 'Polygon', coordinates: [[

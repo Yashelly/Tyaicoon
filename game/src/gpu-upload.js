@@ -197,9 +197,12 @@ function warmStandIns(renderer) {
   return state.done;
 }
 
-function geometryBytes(geometry, mesh) {
-  let bytes = geometry.index?.array.byteLength ?? 0;
-  for (const attribute of Object.values(geometry.attributes)) bytes += attribute.array?.byteLength ?? 0;
+function geometryBytes(geometry, mesh, first) {
+  let bytes = 0;
+  if (first) {
+    bytes += geometry.index?.array.byteLength ?? 0;
+    for (const attribute of Object.values(geometry.attributes)) bytes += attribute.array?.byteLength ?? 0;
+  }
   if (mesh.isInstancedMesh) bytes += mesh.instanceMatrix.array.byteLength + (mesh.instanceColor?.array.byteLength ?? 0);
   return bytes;
 }
@@ -212,6 +215,8 @@ export function geometryUploader(renderer, root, maxBytes = SLICE_BYTES / 2) {
     seen.add(object.geometry);
     queue.push(object);
   });
+  // Charge the shared vertex buffers only once, but upload each instance matrix.
+  seen.clear();
   let index = 0;
   return () => {
     if (index >= queue.length) return true;
@@ -221,10 +226,14 @@ export function geometryUploader(renderer, root, maxBytes = SLICE_BYTES / 2) {
     let bytes = 0;
     const ranges = new Map();
     while (index < queue.length && (bytes === 0 || bytes < maxBytes)) {
-      const mesh = queue[index++];
+      const mesh = queue[index];
       const geometry = mesh.geometry;
-      if (!geometry.attributes.position) continue;
-      bytes += geometryBytes(geometry, mesh);
+      if (!geometry.attributes.position) { index++; continue; }
+      const cost = geometryBytes(geometry, mesh, !seen.has(geometry));
+      if (bytes && bytes + cost > maxBytes) break;
+      index++;
+      bytes += cost;
+      seen.add(geometry);
       let proxy;
       if (mesh.isInstancedMesh) {
         proxy = new THREE.InstancedMesh(geometry, scene.overrideMaterial, 0);
@@ -239,16 +248,20 @@ export function geometryUploader(renderer, root, maxBytes = SLICE_BYTES / 2) {
       if (!ranges.has(geometry)) ranges.set(geometry, geometry.drawRange.count);
       geometry.drawRange.count = 0;
     }
-    const previous = renderer.getRenderTarget(), autoClear = renderer.autoClear;
+    const previous = renderer.getRenderTarget(), {autoClear, sortObjects} = renderer;
     const {autoReset} = renderer.info, counts = {...renderer.info.render};
     renderer.info.autoReset = false;
     renderer.autoClear = false;
+    // Nothing is drawn. Sorting would compute bounds for every instance of
+    // every temporary proxy, including the full trunk lists of new forests.
+    renderer.sortObjects = false;
     renderer.setRenderTarget(target);
     try {
       renderer.render(scene, camera);
     } finally {
       renderer.setRenderTarget(previous);
       renderer.autoClear = autoClear;
+      renderer.sortObjects = sortObjects;
       renderer.info.autoReset = autoReset;
       Object.assign(renderer.info.render, counts);
       for (const [geometry, count] of ranges) geometry.drawRange.count = count;
@@ -258,33 +271,47 @@ export function geometryUploader(renderer, root, maxBytes = SLICE_BYTES / 2) {
   };
 }
 
-// Share the phone's upload slots across tiles. A burst of completed workers
+// Share the frame's upload slots across tiles. A burst of completed workers
 // must not give every tile a full upload allowance in the very same frame.
 // Order ready slices by the live camera priority, promoting long waits.
-export function phoneUploads(schedule = requestFrame, clock = () => performance.now()) {
-  let queue = [];
+export function sharedUploads(schedule = requestFrame, clock = () => performance.now()) {
+  let queue = [], previous = null, singleSlots = 0;
   function frame(now) {
     const ready = [], waiting = [];
+    const start = clock(), late = start - now >= 9;
     for (const item of queue) {
-      const calm = item.last !== null && (now - item.last < 34 || item.age >= 10);
+      const last = item.last ?? previous;
+      const calm = last !== null && now - last < 34;
       item.last = now;
       item.age++;
-      if (!item.live()) item.resolve(now);
-      else if (calm) ready.push(item);
+      if (!item.live()) { item.resolve(now); continue; }
+      item.rank = item.priority();
+      item.calm = calm;
+      // On a slow device ten frames can take several seconds per slice.
+      // Admit one waiting foreground slice even without a calm frame.
+      if (calm || item.age > 10 || item.rank < 0 || (Number.isFinite(item.rank) && start - item.since >= 64)) ready.push(item);
       else waiting.push(item);
     }
-    const rank = item => item.age > 12 ? -item.age : item.priority();
+    previous = now;
+    const rank = item => item.age > 24 || (item.age > 12 && Number.isFinite(item.rank)) ? -item.age : item.rank;
     ready.sort((a,b) => rank(a) - rank(b));
     // The animation and vehicle pass can already have spent most of a
     // 60 Hz frame. Leave room for compositing instead of issuing both
     // upload batches then. Always allow one to avoid starving detail.
-    const slots = clock() - now >= 9 ? 1 : 2;
+    const slots = late || !ready[0]?.calm ? 1 : 2;
+    // Keep a foreground slot for the nearest facades, even when many
+    // off-camera uploads have aged past the promotion threshold. Give
+    // those jobs a turn on every fourth single-slot frame as well.
+    if (slots === 2 || ++singleSlots % 4 !== 0) {
+      const foreground = ready.findIndex(item => item.rank < 4);
+      if (foreground > 0) ready.unshift(...ready.splice(foreground, 1));
+    }
     for (const item of ready.splice(0, slots)) item.resolve(now);
     queue = ready.concat(waiting);
     if (queue.length) schedule(frame);
   }
   return (last, live, priority) => new Promise(resolve => {
-    queue.push({last, live, priority, resolve, age: 0});
+    queue.push({last, live, priority, resolve, age: 0, since: clock()});
     if (queue.length === 1) schedule(frame);
   });
 }

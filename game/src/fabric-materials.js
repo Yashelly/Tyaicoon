@@ -24,11 +24,11 @@ export const familyNames = {
   service: 'Utility building', canopy: 'Open canopy',
 };
 
-function canvas(width, height, paint) {
+function canvas(width, height, paint, options) {
   const element = document.createElement('canvas');
   element.width = width;
   element.height = height;
-  paint(element.getContext('2d'));
+  paint(element.getContext('2d', options));
   return element;
 }
 
@@ -43,7 +43,9 @@ function filtered(map) {
 // Keep backing stores only for actual CanvasTextures. Array layers are
 // copied immediately and a busy street can allocate dozens in one turn.
 function layerPixels(width, height, paint) {
-  const element = canvas(width, height, paint);
+  // Request CPU readback on the first getContext call, before drawing. Otherwise each
+  // getImageData can wait for the GPU to finish unrelated work on the city.
+  const element = canvas(width, height, paint, {willReadFrequently: true});
   try { return element.getContext('2d').getImageData(0, 0, width, height).data; }
   finally { element.width = 0; }
 }

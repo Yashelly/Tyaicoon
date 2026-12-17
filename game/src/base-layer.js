@@ -93,6 +93,78 @@ export function tileBoundaryBlend(heightBlend, rectangles, baseRect, width, heig
   return result;
 }
 
+// Only texels entirely inside a ground rectangle participate in the drawn mask.
+function maskBounds([x0, z0, x1, z1], [x, z], width, height) {
+  return [
+    Math.max(0, Math.ceil((x0 - x) / MASK_STEP)), Math.max(0, Math.ceil((z0 - z) / MASK_STEP)),
+    Math.min(width, Math.floor((x1 - x) / MASK_STEP)), Math.min(height, Math.floor((z1 - z) / MASK_STEP)),
+  ];
+}
+
+// Three r180's texture update ranges assume RGBA. Use the same WebGL2 upload path as
+// gpu-upload.js for R/RG, keeping the complete CPU image for the first draw and context recovery.
+function uploadMaskRect(renderer, mask, x, y, width, height, stride) {
+  const props = renderer.properties?.get(mask);
+  if (!props?.__webglTexture || props.__version !== mask.version) {
+    mask.needsUpdate = true;
+    return;
+  }
+  const gl = renderer.getContext();
+  renderer.state.bindTexture(gl.TEXTURE_2D, props.__webglTexture);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, mask.unpackAlignment);
+  gl.pixelStorei(gl.UNPACK_ROW_LENGTH, mask.image.width);
+  try {
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, width, height, stride === 2 ? gl.RG : gl.RED,
+      gl.UNSIGNED_BYTE, mask.image.data, (y * mask.image.width + x) * stride);
+  } finally {
+    gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+  }
+}
+
+// A pan usually adds or removes a single strip of tiles. Repaint its bounding rectangle
+// from all overlapping leaves, including any that stayed drawn while their neighbours faded.
+export function createDrawnMask(renderer, tileGround, baseRect, width, height, core, coverage) {
+  const stride = coverage ? 2 : 1;
+  const data = new Uint8Array(width * height * stride);
+  const texture = new THREE.DataTexture(data, width, height, coverage ? THREE.RGFormat : THREE.RedFormat);
+  const bounds = new Map();
+  for (const [key, ground] of tileGround) bounds.set(key, maskBounds(ground, baseRect, width, height));
+  texture.needsUpdate = true;
+  let previous = new Set();
+  function update(keys) {
+    let left = width, top = height, right = 0, bottom = 0;
+    function include(key) {
+      const box = bounds.get(key);
+      if (!box || box[0] >= box[2] || box[1] >= box[3]) return;
+      left = Math.min(left, box[0]);
+      top = Math.min(top, box[1]);
+      right = Math.max(right, box[2]);
+      bottom = Math.max(bottom, box[3]);
+    }
+    for (const key of previous) if (!keys.has(key)) include(key);
+    for (const key of keys) if (!previous.has(key)) include(key);
+    previous = keys;
+    if (left >= right || top >= bottom) return false;
+    for (let y = top; y < bottom; y++) data.fill(0, (y * width + left) * stride, (y * width + right) * stride);
+    for (const key of keys) {
+      const box = bounds.get(key);
+      if (!box) continue;
+      const x0 = Math.max(left, box[0]), x1 = Math.min(right, box[2]);
+      const y0 = Math.max(top, box[1]), y1 = Math.min(bottom, box[3]);
+      if (x0 >= x1) continue;
+      for (let y = y0; y < y1; y++) for (let i = y * width + x0; i < y * width + x1; i++) {
+        data[i * stride] = core[i];
+        if (coverage) data[i * stride + 1] = coverage[i];
+      }
+    }
+    uploadMaskRect(renderer, texture, left, top, right - left, bottom - top, stride);
+    return true;
+  }
+  return {texture, update, get count() { return previous.size; }};
+}
+
 // releaseTextureData (phones): the ground overview and the detail window images drop their pixel copy once uploaded
 // (gpu-upload.js releaseAfterUpload), about 20 MB on `low`. They are written once; a lost WebGL context cannot
 // restore them, and the game then asks for a reload anyway. The coverage, mask and height textures are rewritten as
@@ -108,24 +180,19 @@ export function createBaseLayer({manifest, baseUrl, frame, manager, renderer, sc
   scene.add(group);
   let buildingsVisible = true, backdropMesh = null;
   let mesh = null, heights = null, terrain = null, rect = null, tileGround = new Map();
-  let mask = null, maskData = null, maskStride = 1, maskSignature = '';
+  let drawnMask = null;
   // Static coverage texture over the base rectangle (known from the manifest before the file arrives).
   const baseRect = entry.rect;
   // For clipBeyondDrawn: the drawn-ground mask and the base rectangle in world metres (x, z, width, depth).
   const beyondMask = {value: null}, beyondRect = {value: new THREE.Vector4(baseRect[0] - cx, baseRect[1] - cz, baseRect[2] - baseRect[0], baseRect[3] - baseRect[1])};
   const maskSize = [Math.ceil((baseRect[2] - baseRect[0]) / MASK_STEP), Math.ceil((baseRect[3] - baseRect[1]) / MASK_STEP)];
   const coverageData = new Uint8Array(maskSize[0] * maskSize[1]);
-  const fillRect = (data, [gx0, gz0, gx1, gz1], within = null, stride = 1, channel = 0) => {
-    const w = maskSize[0];
-    const i0 = Math.max(0, Math.ceil((gx0 - baseRect[0]) / MASK_STEP)), i1 = Math.min(w, Math.floor((gx1 - baseRect[0]) / MASK_STEP));
-    const j0 = Math.max(0, Math.ceil((gz0 - baseRect[1]) / MASK_STEP)), j1 = Math.min(maskSize[1], Math.floor((gz1 - baseRect[1]) / MASK_STEP));
-    for (let j = j0; j < j1; j++) for (let i = i0; i < i1; i++) if (!within || within[j * w + i]) data[(j * w + i) * stride + channel] = 255;
-  };
   const city = frame.city;
   for (const lattice of manifest.terrain?.lattices ?? []) {
     const [w, s, e, n] = lattice.bbox;
     const [x0, z1] = city.project([w, s]), [x1, z0] = city.project([e, n]);
-    fillRect(coverageData, [x0, z0, x1, z1]);
+    const [i0, j0, i1, j1] = maskBounds([x0, z0, x1, z1], baseRect, ...maskSize);
+    if (i0 < i1) for (let j = j0; j < j1; j++) coverageData.fill(255, j * maskSize[0] + i0, j * maskSize[0] + i1);
   }
   // Continue the tile surface for four mask texels beyond its source extent. Draw it down
   // onto the actual triangular base surface there, leaving detail heights intact on the inside.
@@ -391,15 +458,10 @@ export function createBaseLayer({manifest, baseUrl, frame, manager, renderer, sc
     overview.value = map;
     overviewReady.value = 1;
     localMap.value = map;
-    // Mask of the drawn tiles' ground within the coverage, one byte per MASK_STEP metres of the base rectangle.
-    maskStride = backdrop?.positions.length ? 2 : 1;
-    maskData = new Uint8Array(maskSize[0] * maskSize[1] * maskStride);
-    mask = new THREE.DataTexture(maskData, maskSize[0], maskSize[1],
-      maskStride === 2 ? THREE.RGFormat : THREE.RedFormat, THREE.UnsignedByteType);
-    mask.minFilter = mask.magFilter = THREE.NearestFilter;
-    mask.generateMipmaps = false;
-    mask.flipY = false;
-    mask.needsUpdate = true;
+    // Red hides base ground in the core. Green hides backdrop buildings inside the survey.
+    drawnMask = createDrawnMask(renderer, tileGround, baseRect, ...maskSize, coreData,
+      backdrop?.positions.length ? coverageData : null);
+    const mask = drawnMask.texture;
     beyondMask.value = mask;
     beyondRect.value.set(rect[0] - cx, rect[1] - cz, rect[2] - rect[0], rect[3] - rect[1]);
     // Unknown detailed ground uses this same map, grain and lighting model. Keeping
@@ -514,25 +576,8 @@ export function createBaseLayer({manifest, baseUrl, frame, manager, renderer, sc
   // tiles fading in and out over it together cover every pixel: a tile fading in over nothing (an HLOD parent
   // arriving after the opening view became playable, docs/MUNICIPAL.md R8) keeps the base drawn under it until
   // its fade ends, so the dithered pixels show the base, not the sky.
-  function drawnKeys() {
-    return [...drawnLeaves(manager.loaded?.() ?? manager.records.values())].sort();
-  }
   function updateMask() {
-    const keys = drawnKeys();
-    const signature = keys.join(';');
-    if (signature === maskSignature) return false;
-    maskSignature = signature;
-    maskData.fill(0);
-    // Whole texels inside each drawn tile's ground and inside the coverage.
-    for (const key of keys) {
-      const ground = tileGround.get(key);
-      if (!ground) continue;
-      fillRect(maskData, ground, coreData, maskStride);
-      // Hide coarse backdrop buildings where detailed tiles are displayed.
-      if (backdropMesh) fillRect(maskData, ground, coverageData, maskStride, 1);
-    }
-    mask.needsUpdate = true;
-    return true;
+    return drawnMask.update(drawnLeaves(manager.loaded?.() ?? manager.records.values()));
   }
 
   const projected = new THREE.Vector3();
@@ -658,7 +703,7 @@ export function createBaseLayer({manifest, baseUrl, frame, manager, renderer, sc
     stats: () => mesh ? {vertices: mesh.geometry.attributes.position.count, triangles: mesh.geometry.index.count / 3,
       backdropTriangles: (backdropMesh?.geometry.index.count ?? 0) / 3,
       localWindow: installedWindow, localImages, texture: mesh.material.map.image?.width,
-      maskTexels: maskData.length / maskStride, masked: maskSignature ? maskSignature.split(';').length : 0} : null,
+      maskTexels: maskSize[0] * maskSize[1], masked: drawnMask.count} : null,
     rect: () => rect && [rect[0] - cx, rect[1] - cz, rect[2] - cx, rect[3] - cz],
   };
 }

@@ -35,7 +35,7 @@ export function createCameraRig(camera, domElement, options = {}) {
   const rig = new EventDispatcher();
   const settings = {
     groundHeight: () => 0,          // terrain height at (x, z)
-    surfaceHeight: null,            // highest solid surface at (x, z) (terrain or roof); defaults to groundHeight
+    surfaceHeight: null,            // highest surface at (x, z), with an optional minimum height for collisions
     bounds: null,                   // {minX, maxX, minZ, maxZ} for the target
     boundsMargin: 400,              // how far past the bounds the rubber band can stretch
     autoTilt: false,                // tilt follows zoom
@@ -73,9 +73,6 @@ export function createCameraRig(camera, domElement, options = {}) {
 
   // ------------------------------------------------------------------------------------------ pose state
 
-  function surface(x, z) {
-    return (settings.surfaceHeight ?? settings.groundHeight)(x, z);
-  }
   function readCamera() {
     const s = sphericalOf({x: camera.position.x - target.x, y: camera.position.y - target.y, z: camera.position.z - target.z});
     distance = s.distance || distance;
@@ -107,7 +104,8 @@ export function createCameraRig(camera, domElement, options = {}) {
   //     whole rig is lifted above the roof, again keeping the angle.
   const ROOF = 0.5;  // metres above the terrain that make a surface a structure rather than ground
   function floorAt(x, z) {
-    const ground = settings.groundHeight(x, z), top = surface(x, z);
+    const ground = settings.groundHeight(x, z);
+    const top = settings.surfaceHeight?.(x, z, camera.position.y - settings.clearance) ?? ground;
     return {floor: Math.max(ground, top) + settings.clearance, roof: top - ground > ROOF};
   }
   function lift(by) {
@@ -639,6 +637,7 @@ export function createCameraRig(camera, domElement, options = {}) {
     getPolarAngle: () => polar,
     getDistance: () => distance,
     pose: poseNow,
+    flightGoal: () => flight?.to ?? null,
     cancelMotion,
     flyTo,
     moveTo,

@@ -606,6 +606,9 @@ function updateInspection(feature, sources, modeledRoof, architecture, partial =
 async function loadViewer(data, baseUrl) {
   await applyNightLook(data, params);
   const scene = new THREE.Scene();
+  // The world origin never moves. Re-composing this identity every frame would force
+  // a world-matrix multiply on every static building, even in hidden cached tiles.
+  scene.matrixAutoUpdate = false;
   scene.background = new THREE.Color('#dce5e9');
   // One fog object for the whole session (docs/MUNICIPAL.md, shader warm-up): fog is part of every
   // program key, so assigning or clearing scene.fog recompiled every material at once. Views without fog
@@ -752,10 +755,10 @@ async function loadViewer(data, baseUrl) {
         pose.updateMatrixWorld();
         loaded.prime(pose, target).then(release);
       }, () => release());
-      // Keep the overview first, but let the single phone worker start
-      // building near detail while the remaining overview chunks arrive.
-      const leaves = profile.leanTiles && !perfFlags.shots
-        ? Promise.race([opened, early.massingStart.then(() => new Promise(resolve => setTimeout(resolve, 120)))])
+      // Give the preview a head start, then build nearby facades in parallel
+      // with the remaining overview. Preserve explicit desktop timing tests.
+      const leaves = !perfFlags.shots && (profile.leanTiles || !params.has('massingFirst'))
+        ? Promise.race([opened, early.massingStart.then(() => new Promise(resolve => setTimeout(resolve, 120)), release)])
         : opened;
       streaming.manager.holdLeaves?.(leaves);
       streaming.builder.holdPrefetch?.(opened);
@@ -951,7 +954,7 @@ async function loadViewer(data, baseUrl) {
   // traffic, transit follow, the fleet yard and the benchmark read: `target`, update() and the change event.
   const controls = createCameraRig(camera, renderer.domElement, {
     groundHeight: (x, z) => model.elevation(x, z),
-    surfaceHeight: (x, z) => surfaceHeight(x, z),
+    surfaceHeight: (x, z, minimum) => surfaceHeight(x, z, minimum),
     reducedMotion: reducedMotion || perfFlags.shots || perfFlags.bench,
     scroll: ['zoom', 'move'].includes(params.get('scroll')) ? params.get('scroll') : 'auto',
     ...(surveyMode ? {} : {
@@ -989,16 +992,19 @@ async function loadViewer(data, baseUrl) {
   });
   // Highest solid surface under a point: terrain, or a roof when the camera is low enough to touch one.
   const downRay = new THREE.Raycaster(), downward = new THREE.Vector3(0, -1, 0), probe = new THREE.Vector3();
+  downRay.firstHitOnly = true;  // Only the highest hit per mesh is needed when its BVH is ready.
   let surfaceCache = {key: '', height: 0};
-  function surfaceHeight(x, z, always = false) {
+  function surfaceHeight(x, z, minimum = -Infinity) {
     const ground = model.elevation(x, z);
-    if (!always && camera.position.y - ground > 400) return ground;
+    if (minimum !== -Infinity && camera.position.y - ground > 400) return ground;
     const key = `${Math.round(x * 2)},${Math.round(z * 2)}`;
-    if (surfaceCache.key === key) return Math.max(ground, surfaceCache.height);
+    if (surfaceCache.key === key && minimum >= surfaceCache.minimum) return Math.max(ground, surfaceCache.height);
     downRay.set(probe.set(x, ground + 600, z), downward);
-    downRay.far = 600;
-    const hit = downRay.intersectObjects(model.buildings.filter(mesh => mesh.visible), false)[0];
-    surfaceCache = {key, height: hit ? hit.point.y : -Infinity};
+    // A collision ray stops at the clearance plane. A miss above that plane
+    // says nothing about a later, lower camera or an exact inspection probe.
+    downRay.far = Math.min(600, downRay.ray.origin.y - minimum);
+    const hit = model.pickRoof(downRay);
+    surfaceCache = {key, height: hit ? hit.point.y : -Infinity, minimum: hit ? -Infinity : minimum};
     return Math.max(ground, surfaceCache.height);
   }
   // Buildings arrive and leave with their tiles: forget the cached roof height.
@@ -1130,7 +1136,6 @@ async function loadViewer(data, baseUrl) {
       if (!water?.surfaces) return null;
       const [x0, z0, x1, z1] = square, near = [];
       for (const surface of water.surfaces) {
-        surface.bounds ??= surface.rings.flat().reduce((b, [x, z]) => [Math.min(b[0], x), Math.min(b[1], z), Math.max(b[2], x), Math.max(b[3], z)], [Infinity, Infinity, -Infinity, -Infinity]);
         const b = surface.bounds;
         if (b[0] <= x1 && b[2] >= x0 && b[1] <= z1 && b[3] >= z0) near.push(surface.rings);
       }
@@ -1285,12 +1290,12 @@ async function loadViewer(data, baseUrl) {
   // After the other listeners of the same event have added their objects (stops, fleet, lighting).
   if (!streaming.v1Scene) streaming.onChange(event => {
     if (event.type !== 'added') return;
-    if (!profile.leanTiles || perfFlags.shots) return queueMicrotask(warmScene);
-    const group = event.record.result?.group;
+    if (surveyMode || perfFlags.shots) return queueMicrotask(warmScene);
+    const result = event.record.result;
     queueMicrotask(() => {
-      if (!group || event.record.result?.group !== group) return;
-      model.updateVegetation(camera);
-      warmObjects(group);
+      if (!result?.group || event.record.result !== result) return;
+      result.updateVegetation?.(camera);
+      warmObjects(result.group);
     });
   });
   // Picking BVHs (pick-bvh.js), built in a worker for everything pickAt() intersects.
@@ -1313,7 +1318,7 @@ async function loadViewer(data, baseUrl) {
   if (!streaming.v1Scene) streaming.onChange(event => {
     if (event.type !== 'added') return;
     const result = event.record.result;
-    const roots = profile.leanTiles ? [] : pickRoots();
+    const roots = surveyMode ? pickRoots() : [];
     ensurePickBVH([...roots, ...(result?.selectables ?? []), ...(result?.streetMeshes ?? [])]);
   });
   let lastRoadFrame=-Infinity, lastTransitBodies=null;
@@ -1388,7 +1393,7 @@ async function loadViewer(data, baseUrl) {
         streaming.frame(introView.camera, introView.target, viewRadius(introView.distance));
         const far = Math.max(introView.camera.far, base ? base.farthest(camera.position) * 1.02 : 0);
         if (camera.far !== far || camera.near !== 2) { camera.near = 2; camera.far = far; camera.updateProjectionMatrix(); }
-      } else streaming.frame(camera, controls.target, loadRadius());
+      } else streaming.frame(camera, controls.target, loadRadius(), surveyMode ? null : controls.flightGoal());
       base?.frame(camera, camera.position.distanceTo(controls.target), {target: controls.target});
       nearGround?.update(camera.position);
       massing?.frame(camera, controls.target);
@@ -2689,7 +2694,7 @@ async function loadViewer(data, baseUrl) {
     projectLonLat: (lon, lat) => model.project([lon, lat]),
     groundAt: (x, y) => controls.groundAt(x, y),
     elevation: (x, z) => model.elevation(x, z),
-    surface: (x, z) => surfaceHeight(x, z, true),
+    surface: (x, z) => surfaceHeight(x, z),
     project: point => controls.projectToClient(point),
     flyTo: (pose, options) => controls.flyTo(pose, options),
     home: () => goHome(),
@@ -2863,7 +2868,10 @@ async function openTiles(data, baseUrl, scene, primeView = () => null, onStreami
     prefetchHeldParents: params.get('prefetchHeld') === '1',
     keepPostedMerges: params.get('keepMerges') !== '0',
     panRelease: profile.leanTiles && params.get('panRelease') !== '0',
-    keepRecentSelections: profile.name !== 'high' && params.get('keepRecent') !== '0',
+    // Keep a longer reversal buffer for prepared nearby tiles on desktops
+    // with memory to spare. The cache still yields under pressure.
+    keepRecentSelections: params.get('keepRecent') !== '0' && (profile.leanTiles ||
+      (!surveyMode && (profile.signals.deviceMemoryGb >= 8 || params.get('keepRecent') === '1'))),
     // ?rawCache=0 turns the leaf raw-bytes cache off, to compare.
     rawCacheBytes: params.get('rawCache') === '0' ? 0 : (profile.leafRawCacheMb ?? 0) * 1048576,
     recycleParentWorkers: profile.recycleParentWorkers && params.get('recycle') !== '0',
@@ -2901,7 +2909,9 @@ try {
   // as does the game view's base layer worker.
   if (params.get('workers') !== '0') warmTileDownloads();
   if (!surveyMode && params.get('base') !== '0') warmBaseWorker();
-  const response = await fetch(sceneUrl);
+  // The manifest selects content-hashed tile files and the current set of
+  // baked parents. Revalidate it even when an older release is still cached.
+  const response = await fetch(sceneUrl, {cache: 'no-cache'});
   if (!response.ok) throw new Error(`Scene request failed (${response.status}).`);
   const data = await readScene(response);
   if (data.version === 2 && data.kind === 'street-atlas') {
