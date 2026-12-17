@@ -307,52 +307,113 @@ const _frustum = new THREE.Frustum(), _sphere = new THREE.Sphere(), _view = new 
 // Matrices and colours per tree list are shared by every part over that list (a form's mid crowns, near
 // detail, impostors, stand-ins and casters all use the same instance matrices).
 const _shared = new WeakMap();
-function sharedArray(trees, key, size, write) {
+function sharedArray(trees, key, size, populate) {
   if (!_shared.has(trees)) _shared.set(trees, new Map());
   const cache = _shared.get(trees);
   if (!cache.has(key)) {
     const array = new Float32Array(trees.length * size);
-    trees.forEach((t, i) => write(t, array, i * size));
+    populate(array);
     cache.set(key, array);
   }
   return cache.get(key);
 }
+// Streamed cells already have full precision transforms and colours. Read them
+// in place instead of allocating two matrices and two colours per tree.
+const _matrix = new THREE.Matrix4();
+function transformOf(tree, key) {
+  if (!tree.packed) return tree[key];
+  const index = key === 'matrix' ? tree.index : tree[key];
+  return _matrix.fromArray(tree.packed[key], index * 16);
+}
+// A part uses one cell, in source order. A filtered form or a sparse stem/pit
+// list can have its own indices. Full lists need just one typed-array copy.
+function instanceArray(trees, key, size) {
+  return sharedArray(trees, key, size, out => {
+    const values = trees[0]?.packed?.[key];
+    if (!values) {
+      for (let i = 0; i < trees.length; i++) trees[i][key].toArray(out, i * size);
+    } else if (values.length === out.length) {
+      out.set(values);
+    } else {
+      const field = key === 'stem' || key === 'pit' ? key : 'index';
+      for (let i = 0; i < trees.length; i++) {
+        const from = trees[i][field] * size, to = i * size;
+        for (let j = 0; j < size; j++) out[to + j] = values[from + j];
+      }
+    }
+  });
+}
+function packedSpheres(out, sphere, trees, transform, packed, src) {
+  // Match Sphere.applyMatrix4 without unpacking a Matrix4 for each tree.
+  // Only a Float32 source can use the rounded GPU copy for these bounds.
+  const m = packed instanceof Float32Array ? src : packed;
+  const dense = m.length === src.length, field = transform === 'matrix' ? 'index' : transform;
+  const {x, y, z} = sphere.center;
+  for (let i = 0; i < trees.length; i++) {
+    const k = (dense ? i : trees[i][field]) * 16, o = i * 4;
+    const a = m[k], b = m[k + 1], c = m[k + 2];
+    const d = m[k + 4], e = m[k + 5], f = m[k + 6];
+    const g = m[k + 8], h = m[k + 9], j = m[k + 10];
+    const w = 1 / (m[k + 3] * x + m[k + 7] * y + m[k + 11] * z + m[k + 15]);
+    out[o] = (a * x + d * y + g * z + m[k + 12]) * w;
+    out[o + 1] = (b * x + e * y + h * z + m[k + 13]) * w;
+    out[o + 2] = (c * x + f * y + j * z + m[k + 14]) * w;
+    out[o + 3] = sphere.radius * Math.sqrt(Math.max(
+      a * a + b * b + c * c, d * d + e * e + f * f, g * g + h * h + j * j));
+  }
+}
 function part(shape, material, trees, transform, tint, name, {flags, cast, receiveShadow = true} = {}) {
   const n = trees.length;
-  const src = sharedArray(trees, 'm:' + transform, 16, (t, a, o) => a.set(t[transform].elements, o));
-  const colors = tint ? sharedArray(trees, 'c:' + tint, 3, (t, a, o) => t[tint].toArray(a, o)) : null;
-  const spheres = new Float32Array(n * 4);
+  const src = instanceArray(trees, transform, 16);
+  const colors = tint ? instanceArray(trees, tint, 3) : null;
   if (!shape.boundingSphere) shape.computeBoundingSphere();
-  trees.forEach((t, i) => {
-    const m = t[transform];
-    _sphere.copy(shape.boundingSphere).applyMatrix4(m);
-    spheres.set([_sphere.center.x, _sphere.center.y, _sphere.center.z, _sphere.radius], i * 4);
+  const spheres = sharedArray(trees, 's:' + transform + ':' + shape.id, 4, out => {
+    const packed = trees[0]?.packed?.[transform];
+    if (packed) return packedSpheres(out, shape.boundingSphere, trees, transform, packed, src);
+    for (let i = 0; i < n; i++) {
+      _sphere.copy(shape.boundingSphere).applyMatrix4(trees[i][transform]);
+      _sphere.center.toArray(out, i * 4);
+      out[i * 4 + 3] = _sphere.radius;
+    }
   });
-  flags = flags === undefined ? new Uint8Array(n).fill(1) : flags;
+  const full = flags === undefined;
+  if (full) flags = new Uint8Array(n).fill(1);
   const tp = {name, shape, material, trees, n, src, colors, spheres, flags, cast: cast ?? [flags, flags, flags],
     receiveShadow, version: 0, main: null, shadows: []};
   if (flags) {
-    tp.main = instanced(tp, name, false);
+    tp.main = instanced(tp, name, false, full);
     tp.main.receiveShadow = receiveShadow;
-    fill(tp.main, tp, flags, null, 'all');
+    if (!full) fill(tp.main, tp, flags);
   }
   return tp;
 }
 // Per mesh state, kept out of userData (Material/Object3D.copy JSON-clone userData).
 const _state = new WeakMap();
-// Instance buffers start small and grow to the largest visible count (most copies only ever hold the
-// trees near one camera or cascade), instead of holding every tree of the group.
-function instanced(tp, name, castShadow) {
-  const capacity = Math.min(tp.n, 16);
-  const mesh = new THREE.InstancedMesh(tp.shape, tp.material, capacity);
+// Trunks, pits and overview crowns initially contain the full list in source order.
+// Shadow and detail copies grow from small buffers as their trees come into view.
+function instanced(tp, name, castShadow, full = false) {
+  const capacity = full ? tp.n : Math.min(tp.n, 16);
+  const mesh = new THREE.InstancedMesh(tp.shape, tp.material, full ? 0 : capacity);
+  // Only the instance attributes change, including on the late shadow copies.
+  mesh.matrixAutoUpdate = false;
+  mesh.matrixWorldNeedsUpdate = true;
   mesh.name = name;
   mesh.frustumCulled = false;
   mesh.castShadow = castShadow;
   mesh.receiveShadow = false;
-  if (tp.colors) mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3), 3);
-  mesh.count = 0;
-  mesh.visible = false;
-  const state = {part: tp, order: new Int32Array(capacity), slot: new Int32Array(tp.n).fill(-1), key: null};
+  const state = {part: tp, order: new Int32Array(capacity), slot: new Int32Array(tp.n), version: -1};
+  if (full) {
+    // Copy once. Culling will reorder these buffers, so they cannot alias the shared source arrays.
+    mesh.instanceMatrix = new THREE.InstancedBufferAttribute(tp.src.slice(), 16);
+    if (tp.colors) mesh.instanceColor = new THREE.InstancedBufferAttribute(tp.colors.slice(), 3);
+    for (let i = 0; i < tp.n; i++) state.order[i] = state.slot[i] = i;
+    mesh.count = tp.n;
+  } else {
+    state.slot.fill(-1);
+    if (tp.colors) mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3), 3);
+    mesh.count = 0;
+  }
+  mesh.visible = mesh.count > 0;
   _state.set(mesh, state);
   mesh.userData.featureAt = (hit) => tp.trees[state.order[hit.instanceId]]?.feature;
   return mesh;
@@ -373,19 +434,50 @@ function grow(mesh, tp, state, count) {
 // Culling margin before a shown tree is dropped (hysteresis): a tree joins when its bounding sphere
 // touches the view, and leaves only when it is this far outside it.
 const KEEP_MARGIN_M = 20;
+// Large tiles already group trees by nearby source features. Keep consecutive
+// indices together so culling never changes insertion order or picking IDs.
+const BLOCK_SIZE = 64;
+function blockVisibility(boxes, offset, planes) {
+  const x0 = boxes[offset], y0 = boxes[offset + 1], z0 = boxes[offset + 2];
+  const x1 = boxes[offset + 3], y1 = boxes[offset + 4], z1 = boxes[offset + 5];
+  let inside = 1;
+  for (let k = 0; k < planes.length; k++) {
+    const {normal, constant} = planes[k], {x, y, z} = normal;
+    if (x * (x < 0 ? x0 : x1) + y * (y < 0 ? y0 : y1) + z * (z < 0 ? z0 : z1) + constant < 0) return -1;
+    if (inside && x * (x < 0 ? x1 : x0) + y * (y < 0 ? y1 : y0) + z * (z < 0 ? z1 : z0) + constant < 0) inside = 0;
+  }
+  return inside;
+}
 let _touched = new Int32Array(0);
-// Keeps the mesh's instances equal to the flagged trees inside the view (all flagged trees for view null).
+function clearInstances(mesh) {
+  const state = _state.get(mesh);
+  state.inside = false;
+  state.blocks?.fill(0);
+  if (!mesh.count) return;
+  state.slot.fill(-1);
+  mesh.count = 0;
+  mesh.visible = false;
+}
+
+// Keeps the mesh's instances equal to the flagged trees inside the view (all flagged trees before attachment).
 // Incremental: leaving trees are replaced by the last instance (swap-remove), joining trees are appended, and
 // only the changed instances are uploaded (attribute update ranges). A whole-list rewrite on every camera move
 // re-uploaded the group's buffers every frame: 4 s of bufferSubData in an 8 s orbit of the frozen pilot,
 // a version 1 scene that is one group. The instance order therefore depends on the history, not the view.
-function fill(mesh, tp, flags, view, key) {
-  key = key + '|' + tp.version;
+function fill(mesh, tp, flags, planes = null, moved = true) {
   const state = _state.get(mesh);
-  if (state.key === key) return;
-  state.key = key;
-  if (view) _frustum.setFromProjectionMatrix(view);
-  const planes = _frustum.planes, sp = tp.spheres, slot = state.slot;
+  if (!moved && state.version === tp.version) return;
+  // Near and shadow-only levels often stay empty for many camera moves.
+  const changed = state.version !== tp.version;
+  if (changed) state.active = flags?.includes(1);
+  // A part created while the camera is still needs its first culling pass.
+  state.version = planes ? tp.version : -1;
+  if (!state.active) return clearInstances(mesh);
+  // A wholly visible group keeps exactly the flagged instances as the view moves.
+  const inside = planes?.length === 0;
+  if (inside && state.inside && !changed) return;
+  state.inside = inside;
+  const sp = tp.spheres, slot = state.slot;
   if (_touched.length < tp.n * 2) _touched = new Int32Array(tp.n * 2);
   let touched = 0, count = mesh.count;
   const move = (from, to) => {
@@ -397,17 +489,30 @@ function fill(mesh, tp, flags, view, key) {
     _touched[touched++] = to;
   };
   const leaving = [], joining = [];
-  for (let i = 0; i < tp.n; i++) {
-    const shown = slot[i] >= 0;
-    let want = Boolean(flags && flags[i]);
-    if (want && view) {
-      const x = sp[i * 4], y = sp[i * 4 + 1], z = sp[i * 4 + 2], r = sp[i * 4 + 3] + (shown ? KEEP_MARGIN_M : 0);
-      for (let k = 0; k < 6 && want; k++) {
-        const {normal, constant} = planes[k];
-        want = normal.x * x + normal.y * y + normal.z * z + constant >= -r;
-      }
+  const boxes = planes && tp.boxes;
+  // Each camera has independent slots and history. Only a crossing block
+  // needs individual sphere tests, including its per-tree exit margin.
+  const history = boxes && (state.blocks ??= new Int8Array(boxes.length / 6));
+  const stride = boxes ? BLOCK_SIZE : tp.n;
+  for (let start = 0, block = 0; start < tp.n; start += stride, block++) {
+    const side = boxes ? blockVisibility(boxes, block * 6, planes) : 0;
+    if (history) {
+      if (side && side === history[block] && (side < 0 || !changed)) continue;
+      history[block] = side;
     }
-    if (want !== shown) (want ? joining : leaving).push(i);
+    const end = Math.min(start + stride, tp.n);
+    for (let i = start; i < end; i++) {
+      const shown = slot[i] >= 0;
+      let want = side >= 0 && Boolean(flags[i]);
+      if (want && !side && planes) {
+        const x = sp[i * 4], y = sp[i * 4 + 1], z = sp[i * 4 + 2], r = sp[i * 4 + 3] + (shown ? KEEP_MARGIN_M : 0);
+        for (let k = 0; k < planes.length && want; k++) {
+          const {normal, constant} = planes[k];
+          want = normal.x * x + normal.y * y + normal.z * z + constant >= -r;
+        }
+      }
+      if (want !== shown) (want ? joining : leaving).push(i);
+    }
   }
   if (!leaving.length && !joining.length) return;
   for (const tree of leaving) {
@@ -454,7 +559,7 @@ function touch(tp) {
   tp.version++;
   // Before the group is hooked into a scene, keep the main mesh showing every flagged tree; afterwards
   // the next render fills it for its camera.
-  if (tp.main && tp.flags && !tp.shadowsMade) fill(tp.main, tp, tp.flags, null, 'all');
+  if (tp.main && tp.flags && !tp.shadowsMade) fill(tp.main, tp, tp.flags);
 }
 // The scene's render hook for vegetation, made outside attach on purpose: inside, the closure shared attach's
 // context and kept the first tile with trees, and through it its whole group, alive for the session (REPORT.md
@@ -466,6 +571,12 @@ function installSceneHooks(root) {
     previous.call(this, renderer, scene, camera, target);
     for (const hook of hooks) hook(camera);
   };
+}
+// A cached tile can stay attached but hidden after a turn. Three.js skips its
+// subtree when drawing, but our scene and shadow hooks run outside that traversal.
+function visibleGroup(group) {
+  for (let node = group; node; node = node.parent) if (!node.visible) return false;
+  return true;
 }
 // Hooks a group into the scene's main renders and the cascades. Returns false when the group is not in
 // a scene yet. Called from updateVegetation; idempotent.
@@ -483,12 +594,41 @@ function attach(group, state) {
     while (o.parent) o = o.parent;
     return o === root;
   };
+  // Parts share the group's local frustum. Each pass has its own meshes, so
+  // compare the matrix once per pass and check only the flags on each mesh.
+  const views = [], crossing = [];
+  function cull(camera, cascade = -1) {
+    _view.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(group.matrixWorld);
+    const previous = views[cascade + 1] ??= new THREE.Matrix4();
+    const moved = !previous.equals(_view);
+    if (moved) previous.copy(_view);
+    _frustum.setFromProjectionMatrix(_view);
+    // Drop planes that contain the entire group, including the exit margin.
+    // Each cascade uses its own camera and retains its own instance slots.
+    const {min, max} = state.bounds;
+    let outside = false;
+    crossing.length = 0;
+    for (const plane of _frustum.planes) {
+      const {x, y, z} = plane.normal;
+      if (x * (x < 0 ? min.x : max.x) + y * (y < 0 ? min.y : max.y) +
+          z * (z < 0 ? min.z : max.z) + plane.constant < 0) {
+        outside = true;
+        break;
+      }
+      if (x * (x < 0 ? max.x : min.x) + y * (y < 0 ? max.y : min.y) +
+          z * (z < 0 ? max.z : min.z) + plane.constant < 0) crossing.push(plane);
+    }
+    for (const tp of state.parts) {
+      const mesh = cascade < 0 ? tp.main : tp.shadows[cascade];
+      if (!mesh) continue;
+      if (outside) clearInstances(mesh);
+      else fill(mesh, tp, cascade < 0 ? tp.flags : tp.cast[cascade], crossing, moved);
+    }
+  }
   const main = (camera) => {
     if (!alive()) return root.userData.vegetationRenders.delete(main);
-    if (!group.visible) return;
-    _view.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(group.matrixWorld);
-    const key = 'm' + _view.elements.join();
-    for (const tp of state.parts) if (tp.main && tp.flags) fill(tp.main, tp, tp.flags, _view, key);
+    if (!visibleGroup(group)) return;
+    cull(camera);
   };
   root.userData.vegetationRenders.add(main);
   // Unhooked when the tile is disposed (tile-build.js): the hooks hold the group, and through its parent the
@@ -502,14 +642,10 @@ function attach(group, state) {
   if (cascades) {
     const shadow = (index, camera) => {
       if (!alive()) return cascades.delete(shadow);
-      if (!group.visible) return;
+      if (!visibleGroup(group)) return;
+      state.hadShadowPass = true;
       group.updateWorldMatrix(true, false);
-      _view.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(group.matrixWorld);
-      const key = 's' + _view.elements.join();
-      for (const tp of state.parts) {
-        const mesh = tp.shadows[index];
-        if (mesh) fill(mesh, tp, tp.cast[index], _view, key);
-      }
+      cull(camera, index);
     };
     cascades.add(shadow);
     state.shadowHook = shadow;
@@ -535,6 +671,28 @@ function shadowCopies(group, state, tp) {
   });
 }
 function addPart(group, state, tp) {
+  // Enclose the same rounded spheres as fill(), including trees kept just
+  // outside the view. New detail and shadow parts can only widen the box.
+  const bounds = new THREE.Box3();
+  // One box per 64 trees, shared by all passes. Keep full precision when
+  // adding the radius to a large coordinate at the edge of a frustum.
+  if (tp.n >= 4 * BLOCK_SIZE) tp.boxes = new Float64Array(Math.ceil(tp.n / BLOCK_SIZE) * 6);
+  const stride = tp.boxes ? BLOCK_SIZE : tp.n;
+  for (let start = 0, offset = 0; start < tp.n; start += stride, offset += 6) {
+    bounds.makeEmpty();
+    let radius = 0;
+    const end = Math.min(start + stride, tp.n) * 4;
+    for (let i = start * 4; i < end; i += 4) {
+      bounds.expandByPoint(_sphere.center.fromArray(tp.spheres, i));
+      radius = Math.max(radius, tp.spheres[i + 3]);
+    }
+    bounds.expandByScalar(radius + KEEP_MARGIN_M);
+    state.bounds.union(bounds);
+    if (tp.boxes) {
+      bounds.min.toArray(tp.boxes, offset);
+      bounds.max.toArray(tp.boxes, offset + 3);
+    }
+  }
   state.parts.push(tp);
   if (tp.main) group.add(tp.main);
   shadowCopies(group, state, tp);
@@ -638,29 +796,52 @@ export function packVegetation(cells, ref, sparse = false) {
   return {cells: packed, transfer};
 }
 
+// Synchronous scene construction and tests consume the same steps without
+// yielding to the browser. Streamed tiles share the tile builder's time slice.
+function complete(steps) {
+  for (let result = steps.next(); ; result = steps.next()) if (result.done) return result.value;
+}
+
 export function unpackVegetation(packed, resolve) {
-  return packed.map(cell => {
+  return complete(readCells(packed, resolve, false));
+}
+
+function* readCells(packed, resolve, views) {
+  const cells = [];
+  for (const cell of packed) {
     const entries = [];
     // Dense legacy and baked cells keep their original indexing.
     const sparseStems = cell.stem.length < cell.n * 16;
     const sparsePits = cell.pit.length < cell.n * 16;
     let stemAt = 0, pitAt = 0;
     for (let i = 0; i < cell.n; i++) {
-      entries.push({
+      const stem = sparseStems && cell.noTrunk[i] ? undefined : stemAt++;
+      const pit = cell.hasPit[i] ? (sparsePits ? pitAt++ : i) : undefined;
+      const tree = {
         feature: resolve(cell.refs[i]),
         form: formNames[cell.forms[i]],
         x: cell.position[i * 3], y: cell.position[i * 3 + 1], z: cell.position[i * 3 + 2],
-        matrix: new THREE.Matrix4().fromArray(cell.matrix, i * 16),
-        stem: sparseStems && cell.noTrunk[i] ? undefined : new THREE.Matrix4().fromArray(cell.stem, stemAt++ * 16),
-        pit: cell.hasPit[i] ? new THREE.Matrix4().fromArray(cell.pit, (sparsePits ? pitAt++ : i) * 16) : undefined,
         paving: cell.hasPit[i] ? true : undefined,
         noTrunk: cell.noTrunk?.[i] ? true : undefined,
-        leaf: new THREE.Color().fromArray(cell.leaf, i * 3),
-        bark: new THREE.Color().fromArray(cell.bark, i * 3),
-      });
+      };
+      if (views) {
+        tree.packed = cell;
+        tree.index = i;
+        tree.stem = stem;
+        tree.pit = pit;
+      } else {
+        tree.matrix = new THREE.Matrix4().fromArray(cell.matrix, i * 16);
+        tree.stem = stem === undefined ? undefined : new THREE.Matrix4().fromArray(cell.stem, stem * 16);
+        tree.pit = pit === undefined ? undefined : new THREE.Matrix4().fromArray(cell.pit, pit * 16);
+        tree.leaf = new THREE.Color().fromArray(cell.leaf, i * 3);
+        tree.bark = new THREE.Color().fromArray(cell.bark, i * 3);
+      }
+      entries.push(tree);
+      if ((i & 4095) === 4095) yield;
     }
-    return {tx: cell.tx, tz: cell.tz, size: cell.size, entries};
-  });
+    cells.push({tx: cell.tx, tz: cell.tz, size: cell.size, entries});
+  }
+  return cells;
 }
 
 // Materials, shapes and per-form recipes; tiles share one set (tile-build.js).
@@ -824,48 +1005,64 @@ export function buildVegetation(features, project, elevation, pavingAt = () => u
 // updateVegetation. The camera is compared in the group's own frame, so a tile group placed at its origin
 // works unchanged.
 export function makeVegetation(cellList, resources = vegetationResources()) {
+  return complete(vegetationSteps(cellList, resources, false));
+}
+
+export function* streamedVegetation(packed, resolve, resources) {
+  const cells = yield* readCells(packed, resolve, true);
+  yield;
+  return yield* vegetationSteps(cells, resources, true);
+}
+
+function* vegetationSteps(cellList, resources, streamed) {
   const group = new THREE.Group();
   group.name = 'Vegetation';
   const {wood, pitMaterial, stemShape, pitShape, recipe} = resources;
-  const state = {parts: [], attached: false, cascaded: false};
-  const cells = new Map(cellList.map(({tx, tz, size = tileSize, entries}) => {
+  const state = {parts: [], bounds: new THREE.Box3(), attached: false, cascaded: false, hadShadowPass: false};
+  const settings = resources.trees ?? {mode: 'two', detailDistance};
+  const prepareLevels = streamed && settings.mode === 'impostor' && settings.impostors?.ready;
+  const cells = new Map();
+  for (const {tx, tz, size = tileSize, entries} of cellList) {
     // The near test uses the trees' own extent (cells may be unbounded).
     const box = {x0: Infinity, z0: Infinity, x1: -Infinity, z1: -Infinity};
-    for (const t of entries) {
+    const byForm = new Map();
+    for (let i = 0; i < entries.length; i++) {
+      if (i && !(i & 8191)) yield;
+      const t = entries[i];
       box.x0 = Math.min(box.x0, t.x); box.x1 = Math.max(box.x1, t.x);
       box.z0 = Math.min(box.z0, t.z); box.z1 = Math.max(box.z1, t.z);
+      if (t.form === 'stump') continue;
+      if (!byForm.has(t.form)) byForm.set(t.form, []);
+      byForm.get(t.form).push(t);
     }
-    return [tx + ',' + tz, {tx, tz, size, box, entries, lod: [], forms: [], hadNear: false}];
-  }));
-  const none = [null, null, null];
-  for (const cell of cells.values()) {
-    const {entries} = cell;
+    const cell = {tx, tz, size, box, entries, lod: [], forms: [], hadNear: false};
+    cells.set(tx + ',' + tz, cell);
+    yield;
     const stems = entries.some(t => t.noTrunk) ? entries.filter(t => !t.noTrunk) : entries;
     if (stems.length) cell.trunks = addPart(group, state, part(stemShape, wood, stems, 'stem', 'bark', 'Trunks'));
+    yield;
     const pits = entries.filter((t) => t.paving);
-    if (pits.length) addPart(group, state, part(pitShape, pitMaterial, pits, 'pit', null, 'Tree pits', {cast: none}));
-    const byForm = new Map();
-    for (const tree of entries) {
-      if (tree.form === 'stump') continue;
-      if (!byForm.has(tree.form)) byForm.set(tree.form, []);
-      byForm.get(tree.form).push(tree);
-    }
+    if (pits.length) addPart(group, state, part(pitShape, pitMaterial, pits, 'pit', null, 'Tree pits', {cast: [null, null, null]}));
     for (const [form, trees] of byForm) {
+      yield;
       const model = recipe(form);
+      // When the atlas is ready the first camera pass chooses every level.
+      // No full overview buffer is needed just to clear it again.
       const distant = addPart(group, state, part(model.far ?? model.branches, model.far ? model.material : wood, trees,
-        'matrix', model.far ? 'leaf' : 'bark', form + ' overview'));
+        'matrix', model.far ? 'leaf' : 'bark', form + ' overview', prepareLevels ? {flags: new Uint8Array(trees.length)} : undefined));
       if (model.far) cell.lod.push({form, trees, model, distant, near: []});
       cell.forms.push({form, trees, model, distant});
     }
   }
   let previous = vector(Infinity, Infinity, Infinity);
   const eye = new THREE.Vector3();
-  const settings = resources.trees ?? {mode: 'two', detailDistance};
-  let levels = null;
+  let levels = prepareLevels ? yield* impostorLevels(group, state, cells, resources) : null;
   function updateVegetation(camera) {
     attach(group, state);
-    // The camera (a scene child) in the group's own frame, through every parent (tile groups).
-    group.updateWorldMatrix(true, false);
+    // Let a new group set up its meshes for shader warm-up. Once ready, leave
+    // its last eye and flags intact until the tile is drawn again.
+    if (levels && !visibleGroup(group)) return;
+    // worldToLocal updates the group's matrix through every parent (tile groups).
     eye.copy(camera.position);
     group.worldToLocal(eye);
     if (settings.mode === 'impostor' && settings.impostors && !settings.impostors.ready) {
@@ -875,11 +1072,11 @@ export function makeVegetation(cellList, resources = vegetationResources()) {
     }
     if (settings.mode === 'impostor' && settings.impostors?.ready) {
       if (!group.visible) return;
-      levels ??= impostorLevels(group, state, cells, resources);
+      levels ??= complete(impostorLevels(group, state, cells, resources));
       return levels.update(eye, camera);
     }
     const detailDistance = settings.detailDistance;
-    if (!group.visible || previous.distanceToSquared(eye) < 9) return;
+    if (!visibleGroup(group) || previous.distanceToSquared(eye) < 9) return;
     previous.copy(eye);
     for (const cell of cells.values()) {
       const dx = eye.x - THREE.MathUtils.clamp(eye.x, cell.box.x0, cell.box.x1);
@@ -924,6 +1121,14 @@ export function makeVegetation(cellList, resources = vegetationResources()) {
   return {vegetation: group, updateVegetation, pickVegetation, detach: () => state.detach?.()};
 }
 
+// A retired mesh leaves the tile, so the tile's later dispose traversal
+// cannot release its instance buffers. Geometry and materials stay shared.
+function retireInstances(mesh) {
+  if (!mesh) return;
+  mesh.removeFromParent();
+  mesh.dispose();
+}
+
 // Impostor quality for one vegetation group: converts the default parts once, then keeps near, mid,
 // impostor and shadow-only sets per form. The dither shaders decide every pixel; the sets only have to
 // contain each tree wherever its level can be visible, so they are widened by `slack` metres and rebuilt
@@ -931,7 +1136,7 @@ export function makeVegetation(cellList, resources = vegetationResources()) {
 // trunks cast into cascade 0 only (below one texel of cascade 1), near and mid crowns into 0-1,
 // impostor-level trees within shadowReach into 0-1 through stand-ins, and every tree into cascade 2
 // through the far caster slices.
-function impostorLevels(group, state, cells, resources) {
+function* impostorLevels(group, state, cells, resources) {
   const settings = resources.trees;
   const {fade, perForm, atlas} = settings.impostors;
   const {wood, recipe} = resources;
@@ -941,17 +1146,19 @@ function impostorLevels(group, state, cells, resources) {
     if (cell.trunks) {
       const all = cell.trunks.flags;
       cell.trunks.cast = [all, null, null];
-      for (const mesh of cell.trunks.shadows.splice(1)) mesh?.removeFromParent();
+      for (const mesh of cell.trunks.shadows.splice(1)) retireInstances(mesh);
     }
     // Two-level near detail made before the switch is dropped; impostor mode keeps its own.
     for (const old of cell.lod) {
       for (const tp of [old.branches, old.sprays]) {
         if (!tp) continue;
         state.parts.splice(state.parts.indexOf(tp), 1);
-        for (const mesh of [tp.main, ...tp.shadows]) mesh?.removeFromParent();
+        for (const mesh of [tp.main, ...tp.shadows]) retireInstances(mesh);
       }
     }
+    cell.lod.length = 0;
     for (const entry of cell.forms) {
+      yield;
       const {form, trees, distant} = entry;
       const set = perForm.get(form);
       const model = recipe(form);
@@ -961,15 +1168,17 @@ function impostorLevels(group, state, cells, resources) {
       distant.material = set.mid;
       distant.flags.fill(0);
       distant.cast = [distant.flags, distant.flags, null];
-      for (const mesh of distant.shadows.splice(2)) mesh?.removeFromParent();
+      for (const mesh of distant.shadows.splice(2)) retireInstances(mesh);
       touch(distant);
       const near = new Uint8Array(n), impostor = new Uint8Array(n), shadow = new Uint8Array(n), all = new Uint8Array(n).fill(1);
       const casterShape = casterPartsFor(atlas, form);
       const make = (shape, material, name, transformTint, options) => addPart(group, state, part(shape, material, trees, 'matrix', transformTint, name, options));
+      const branches = set.live ? make(model.branches, set.nearBranches, form + ' branches', 'bark', {flags: near, cast: [near, near, null]}) : null;
+      const sprays = set.live ? make(model.sprays, set.nearSprays, form + ' leaf sprays', 'leaf', {flags: near, cast: [near, near, null]}) : null;
+      yield;
       const item = {
-        form, trees, live: set.live, distant,
-        branches: set.live ? make(model.branches, set.nearBranches, form + ' branches', 'bark', {flags: near, cast: [near, near, null]}) : null,
-        sprays: set.live ? make(model.sprays, set.nearSprays, form + ' leaf sprays', 'leaf', {flags: near, cast: [near, near, null]}) : null,
+        form, trees, live: set.live, distant, branches, sprays,
+        crowns: new Float64Array(4 * n), bounds: new THREE.Box3(), tallest: 0, allFar: false,
         impostor: make(impostorGeometryFor(atlas, form), set.impostor, form + ' impostors', tint, {flags: impostor, cast: [null, null, null]}),
         // Shadow-only stand-ins for impostor-level trees in cascades 0-1: the far caster slices (default,
         // 6 triangles) or the full mid crown (`shadowNear: 'mid'`, about 155).
@@ -980,29 +1189,42 @@ function impostorLevels(group, state, cells, resources) {
         // crowns (instance colour is part of the program key), so no program links at the switch.
         caster: make(casterShape.geometry, casterShape.material, form + ' impostor casters', tint, {flags: null, cast: [null, null, all]}),
         flags: {near, impostor, shadow},
-        last: null,
       };
       // Per tree: crown height and centre (shader: span * |instance y axis| and the transformed bounds
       // centre) and the near-distance point (origin raised 5 m, as the two-level code measures it).
-      for (const t of trees) {
-        if (t.crownHeight) continue;
-        t.crownHeight = set.bounds.span * scratch.setFromMatrixColumn(t.matrix, 1).length();
-        t.crownCentre = set.bounds.center.clone().applyMatrix4(t.matrix);
+      yield;
+      for (let i = 0; i < trees.length; i++) {
+        if (i && !(i & 8191)) yield;
+        const t = trees[i];
+        const matrix = transformOf(t, 'matrix');
+        const height = set.bounds.span * scratch.setFromMatrixColumn(matrix, 1).length();
+        scratch.copy(set.bounds.center).applyMatrix4(matrix).toArray(item.crowns, 4 * i);
+        item.crowns[4 * i + 3] = height;
+        item.tallest = Math.max(item.tallest, height);
+        item.bounds.expandByPoint(scratch);
+        item.bounds.expandByPoint(scratch.set(t.x, t.y + 5, t.z));
       }
       data.push(item);
     }
+    // All parts and crown tests have their own arrays now. The two-level
+    // path still needs its source until this one-way switch has finished.
+    if (cell.entries[0]?.packed) for (const tree of cell.entries) tree.packed = null;
   }
-  // The cascades hold shadows of the two-level casters: render them again with the impostor-mode ones.
-  let root = group;
-  while (root.parent) root = root.parent;
-  const cascadeGroup = root.getObjectByName?.('sun-cascades');
-  // Queued through cascades.js (one cascade per frame); setting every light's needsUpdate would draw
-  // them all in one frame.
-  if (cascadeGroup?.userData.invalidate) cascadeGroup.userData.invalidate('all');
-  else if (cascadeGroup) {
-    for (const light of cascadeGroup.children) if (light.isDirectionalLight) light.shadow.needsUpdate = true;
-    settings.impostors.renderer.shadowMap.needsUpdate = true;
+  // New tiles can finish shader preparation before their first shadow pass.
+  // Only an earlier pass can leave old casters behind, even for a tile now hidden.
+  // Without cascade hooks, retain the original refresh for custom renderers.
+  if (state.attached && (!state.cascaded || state.hadShadowPass)) {
+    let root = group;
+    while (root.parent) root = root.parent;
+    const cascadeGroup = root.getObjectByName?.('sun-cascades');
+    if (cascadeGroup?.userData.invalidate) cascadeGroup.userData.invalidate('all');
+    else if (cascadeGroup) {
+      for (const light of cascadeGroup.children) if (light.isDirectionalLight) light.shadow.needsUpdate = true;
+      settings.impostors.renderer.shadowMap.needsUpdate = true;
+    }
   }
+  const lastEye = new THREE.Vector3();
+  let lastKey;
   function update(eye, camera) {
     const pxScale = updateFadeUniforms(fade, settings.impostors.renderer, camera);
     const {detailDistance: D, nearBand: nb, band, slack: M, shadowReach} = settings;
@@ -1012,28 +1234,49 @@ function impostorLevels(group, state, cells, resources) {
     fade.lodThreshold.value = threshold;
     fade.lodNearDistance.value = D;
     fade.lodNearBand.value = nb;
-    const key = [pxScale, D, nb, threshold, band].join();
+    const key = [pxScale, D, nb, threshold, band, M, shadowReach].join();
+    // Every form in this group uses the same eye and detail thresholds.
+    if (key === lastKey && lastEye.distanceTo(eye) < M) return;
+    lastKey = key;
+    lastEye.copy(eye);
+    const nearEnd = D + nb / 2 + M, midStart = D - nb / 2 - M;
+    const limit = Math.max(nearEnd, midStart);
+    const midScale = Math.max(threshold - band / 2, 1e-3), farScale = threshold + band / 2;
     for (const item of data) {
-      if (item.last && item.last.key === key && item.last.eye.distanceTo(eye) < M) continue;
-      item.last = {key, eye: eye.clone()};
       const {near, impostor, shadow} = item.flags, mid = item.distant.flags;
+      // The box contains both distance-test points for every tree. Even the
+      // tallest crown must be past both fades and the last near shadow.
+      const closest = item.bounds.distanceToPoint(eye);
+      const span = item.tallest * pxScale;
+      const allFar = closest > Math.max(limit, shadowReach, span / midScale + M, span / farScale - M);
+      if (allFar && item.allFar) continue;
+      item.allFar = allFar;
       let changed = false;
-      item.trees.forEach((t, i) => {
-        const dN = Math.hypot(t.x - eye.x, t.y + 5 - eye.y, t.z - eye.z);
-        const dC = t.crownCentre.distanceTo(eye);
-        // fI = 0 beyond dMid (mid fully replaced), fI = 1 within dImpostor (no impostor pixels).
-        const dMid = (t.crownHeight * pxScale) / Math.max(threshold - band / 2, 1e-3);
-        const dImpostor = (t.crownHeight * pxScale) / (threshold + band / 2);
-        const isNear = item.live && dN <= D + nb / 2 + M ? 1 : 0;
-        const isMid = (!item.live || dN >= D - nb / 2 - M) && dC <= dMid + M ? 1 : 0;
-        const isImpostor = dC >= dImpostor - M ? 1 : 0;
-        const isShadow = !isMid && !isNear && dC <= shadowReach ? 1 : 0;
-        if (near[i] !== isNear || mid[i] !== isMid || impostor[i] !== isImpostor || shadow[i] !== isShadow) changed = true;
-        near[i] = isNear;
-        mid[i] = isMid;
-        impostor[i] = isImpostor;
-        shadow[i] = isShadow;
-      });
+      if (allFar) {
+        near.fill(0); mid.fill(0); shadow.fill(0); impostor.fill(1);
+        changed = true;
+      } else {
+        const {trees, crowns} = item;
+        const checkNear = item.live && closest <= limit;
+        for (let i = 0; i < trees.length; i++) {
+          let dN = Infinity;
+          if (checkNear) {
+            const t = trees[i], dx = t.x - eye.x, dz = t.z - eye.z;
+            if (Math.abs(dx) <= limit && Math.abs(dz) <= limit) dN = Math.hypot(dx, t.y + 5 - eye.y, dz);
+          }
+          const dC = scratch.fromArray(crowns, 4 * i).distanceTo(eye);
+          const pixels = crowns[4 * i + 3] * pxScale;
+          const isNear = dN <= nearEnd ? 1 : 0;
+          const isMid = dN >= midStart && dC <= pixels / midScale + M ? 1 : 0;
+          const isImpostor = dC >= pixels / farScale - M ? 1 : 0;
+          const isShadow = !isMid && !isNear && dC <= shadowReach ? 1 : 0;
+          if (near[i] !== isNear || mid[i] !== isMid || impostor[i] !== isImpostor || shadow[i] !== isShadow) changed = true;
+          near[i] = isNear;
+          mid[i] = isMid;
+          impostor[i] = isImpostor;
+          shadow[i] = isShadow;
+        }
+      }
       if (!changed) continue;
       for (const tp of [item.distant, item.branches, item.sprays, item.impostor, item.shadow]) if (tp) touch(tp);
     }

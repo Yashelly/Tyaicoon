@@ -59,6 +59,26 @@ For a linked application, keep the same directory layout and supply a local [cit
 
 With file links, set Vite `resolve.preserveSymlinks` and esbuild `preserveSymlinks` to true. Use `node --preserve-symlinks` for direct Node imports. That keeps scene profiles, local addresses, workers and dependencies relative to the application. Test a clean checkout before updating the pin. Contribute reusable changes [in the shared source](../AGENTS.md#when-a-module-is-missing).
 
+### Precompute geometry for a local city preview
+
+From the application's game directory, run the following command on a separate local copy of a version 3 bundle. Use the same city profiles and engine source for the script and the viewer build.
+
+```sh
+node scripts/bake-parents.mjs path/to/preview-tiles --min-level 1 --max-level 3 --fast --workers 4 --write-manifest
+```
+
+This replaces the copy's `scene.json` HLOD section and writes compressed binary files alongside it. The fast mode stores full precision arrays and uses more disk space. Add `--available-only` for a partial local download. Omit `--write-manifest` to print the result without installing it. Rebuild the viewer after changing geometry code. Serve the binary files as raw bytes with no additional gzip content encoding.
+
+The viewer downloads groups on demand and builds missing or incompatible ones from the original tiles. During camera movement the default desktop scheduler admits new jobs when fewer than two workers are busy. This keeps several large mesh assemblies from arriving at once. The full pool resumes after 180 ms at rest. Explicit `?workers=N` and ordered capture bypass that scheduling. Use `?keepRecent=0` to disable the reversal cache for comparison.
+
+### Panning across districts
+
+The desktop scheduler shares one main-thread assembly turn per frame between tiles while moving. This gives the browser a chance to paint between chunks of a large forest. Individual chunks can still exceed the target time. The ordinary task scheduler takes over when the camera rests.
+
+Trees use conservative bounds for blocks of 64 instances. Parts touching a view boundary still test individual trees and keep the existing exit margin. A lamp batch draws its visible instances first and retains the original feature IDs for selection. Its light pools remain active. Large static meshes skip leading and trailing runs of triangles outside the camera, with their original draw ranges restored after each draw. These changes leave the camera distances, shadow settings and model detail intact.
+
+To check smoothness, repeat a sideways pan at the same camera distance and viewport size. Record long frame intervals separately for the first pass and the return. The first pass can include new tile builds, uploads and shader compilation. The return often reuses already prepared data.
+
 ## Camera and links
 
 Drag the ground or use WASD and arrow keys. Scroll or pinch to zoom. Alt+drag or the middle mouse button rotates and tilts. Q and E rotate, R and F tilt, N points north and Home returns to the opening view. Double-click to fly to a point.

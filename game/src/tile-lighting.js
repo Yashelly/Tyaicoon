@@ -13,6 +13,7 @@
 import * as THREE from 'three';
 import {fieldLattice, lampDecks, lampMaterials, lampMeshes, lampParts, lampShapes, lightField} from './street-lighting.js';
 import {releaseAfterUpload, textureUploader} from './gpu-upload.js';
+import {lampCuller} from './lamp-culling.js';
 
 const REACH_M = 60;         // farther than any light pool radius (2.45 × the highest optical height)
 const SPILL_M = 1000;       // a field covers at most this much beyond its tile square
@@ -232,6 +233,7 @@ export function createTileLighting({frame, manifest, model}) {
       }, none);
     }
     state.meshes = lampMeshes(batches.values(), shapes, materials, color);
+    state.cull = lampCuller(state.meshes);
     // Lamps (world coordinates) live in the tile group, offset back, so they show and fade with their tile.
     for (const mesh of state.meshes) {
       mesh.position.copy(result.group.position).negate();
@@ -285,6 +287,7 @@ export function createTileLighting({frame, manifest, model}) {
 
   return {
     add, remove,
+    cull(camera) { for (const state of tiles.values()) state.cull?.(camera); },
     get meshes() { return [...tiles.values()].flatMap(state => state.meshes); },
     setIntensity(value) { intensity.value = value; },
     tick,

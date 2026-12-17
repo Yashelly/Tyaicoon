@@ -1,0 +1,164 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as THREE from 'three';
+import {createTileManager} from '../src/tiles.js';
+
+function fixture(options = {}) {
+  const tiles = [0, 1].map(column => ({column, row: 0, file: column + '.json', bytes: column ? 300 : 10}));
+  const manifest = {version: 3, kind: 'city-tiles', origin: [0,0], bbox: [-.01,-.01,.01,.01], tile_size_m: 500, tiles};
+  const camera = new THREE.PerspectiveCamera(20, 1, 1, 200);
+  let time = 0;
+  const manager = createTileManager({manifest, now: () => time, budgetBytes: 12000,
+    fetchJson: async () => ({version: 3, buildings: []}),
+    builder: {
+      async build(render, {entry}) { return {group: new THREE.Group(), bytes: entry.column ? 100 : 900}; },
+      buildParent() { throw new Error('unexpected parent'); },
+    }, ...options});
+  async function move(x, ms) {
+    time = ms;
+    const target = new THREE.Vector3(x, 0, 250);
+    camera.position.set(x, 100, 251);
+    camera.lookAt(target);
+    camera.updateMatrixWorld(true);
+    manager.update(camera, target, 130);
+    await manager.ready();
+    assert.equal(manager.stats().failed, 0);
+  }
+  return {manager, move, left: manager.records.get('0,0')};
+}
+
+test('a short reversal reuses the prepared mesh without a second upload, then releases it on expiry', async () => {
+  const {manager, move, left} = fixture();
+  await move(425, 0);
+  const mesh = left.result.group;
+  await move(690, 100);
+  assert.equal(left.displayed, false);
+  await move(425, 8300);
+  assert.equal(left.result.group, mesh);
+  assert.equal(manager.stats().preparedReturns, 1);
+  assert.equal(manager.stats().rebuilt, 0);
+  await move(690, 8400);
+  await move(690, 20300);
+  assert.equal(left.state, 'idle');
+  manager.dispose();
+});
+
+test('independent desktop GPU and heap budgets protect complementary tiles and respond to pressure', async () => {
+  const {manager, move, left} = fixture({unloadFactor: 100, budgetBytes: 1050});
+  await move(425, 0);
+  await move(690, 5000);
+  assert.equal(manager.stats().gpuBytes, 1000);
+  assert.equal(manager.stats().heapBytes, 930);
+  assert.equal(manager.totalBytes(), 1000);
+  manager.setBudget(690);
+  assert.equal(left.state, 'idle');
+  assert.equal(manager.totalBytes(), 900);
+  manager.dispose();
+});
+
+test('a long move, a finite ceiling, deterministic captures and disabled retention release distant tiles immediately', async () => {
+  for (const options of [{}, {ceilingBytes: 100000}, {ordered: true}, {keepRecentSelections: false}]) {
+    const {manager, move, left} = fixture(options);
+    await move(425, 0);
+    await move(Object.keys(options).length ? 690 : 940, 100);
+    assert.equal(left.state, 'idle');
+    manager.dispose();
+  }
+});
+
+test('a late upload rejection cannot evict the replacement after a turn', async () => {
+  let fail;
+  const {manager, move, left} = fixture({
+    prepare(record) {
+      if (!record.column && !fail) return new Promise((resolve, reject) => { fail = reject; });
+    },
+  });
+  const first = move(425, 0);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(left.prepared, false);
+  await move(940, 100);
+  await first;
+  assert.equal(left.state, 'idle');
+  await move(425, 200);
+  const current = left.result;
+  fail(new DOMException('Stale upload', 'AbortError'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(left.result, current);
+  assert.equal(left.prepared, true);
+  assert.equal(manager.stats().rebuilt, 1);
+  manager.dispose();
+});
+
+test('an attached texture and fixed light field count toward the GPU budget after upload', async () => {
+  const {manager, move} = fixture({
+    builder: {
+      async build() { return {group: new THREE.Group(), lightField: {pixels: new Uint8Array(64)}}; },
+      buildParent() { throw new Error('unexpected parent'); },
+    },
+    onChange({type, record}) {
+      if (type !== 'added') return;
+      const map = new THREE.DataTexture(new Uint8Array(256), 8, 8);
+      record.result.group.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({map})));
+      record.result.lightField.pixels = null;
+    },
+    prepare(record) { record.result.group.children[0].material.map.image.data = null; },
+  });
+  await move(425, 0);
+  assert.equal(manager.stats().gpuBytes, 320);
+  assert.equal(manager.stats().heapBytes, 30);
+  manager.dispose();
+});
+
+test('turning away cancels posted downloads but preserves runtime merges', async () => {
+  for (const baked of [false, true]) {
+    const tiles = Array.from({length: 6}, (_, column) => ({column, row: 0, file: column + '.json'}));
+    const manifest = {version: 3, kind: 'city-tiles', origin: [0,0], bbox: [-.01,-.01,.01,.01], tile_size_m: 500, tiles};
+    let active, finish;
+    const manager = createTileManager({manifest, builder: {
+      buildParent(spec, {signal, onPosted}) {
+        active = signal;
+        onPosted(baked);
+        return new Promise(resolve => { finish = resolve; });
+      },
+    }});
+    const camera = new THREE.PerspectiveCamera(20, 1, 1, 1400);
+    camera.userData.viewportHeight = 1;
+    const point = x => {
+      const target = new THREE.Vector3(x, 0, 250);
+      camera.position.set(x, 900, 251);
+      camera.lookAt(target);
+      camera.updateMatrixWorld(true);
+      manager.update(camera, target, 1200);
+    };
+    point(500);
+    assert.equal(active.aborted, false);
+    point(-2500);
+    assert.equal(active.aborted, baked);
+    finish({group: new THREE.Group()});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(manager.stats().built, Number(!baked));
+    manager.dispose();
+  }
+});
+
+test('a known destination prioritizes six nearby blocks without changing the displayed view', async () => {
+  const tiles = Array.from({length: 9}, (_, i) => ({column: i % 3, row: Math.floor(i / 3), file: i + '.json'}));
+  const manifest = {version: 3, kind: 'city-tiles', origin: [0,0], bbox: [-.01,-.01,.01,.01], tile_size_m: 500, tiles};
+  const camera = new THREE.PerspectiveCamera(90, 1, 1, 1600);
+  camera.userData.viewportHeight = 3000;
+  const target = new THREE.Vector3(250, 0, 250);
+  camera.position.set(250, 80, 251);
+  camera.lookAt(target);
+  camera.updateMatrixWorld(true);
+  const goal = {target: {x: 750, y: 0, z: 750}, distance: 650, polar: .01, azimuth: 0};
+  for (const [options, expected] of [[{}, 6], [{keepRecentSelections: false}, 4], [{ordered: true}, 0]]) {
+    const {manager} = fixture({manifest, ...options});
+    manager.update(camera, target, 100, goal);
+    await manager.ready();
+    assert.deepEqual(manager.wanted().map(record => record.key), ['0,0']);
+    const priority = [...manager.records.values()].filter(record => manager.uploadPriority(record) < 0);
+    assert.equal(priority.length, expected);
+    assert.ok(priority.every(record => !record.entry.parent));
+    manager.dispose();
+  }
+});
