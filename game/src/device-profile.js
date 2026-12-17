@@ -14,6 +14,8 @@ export const PROFILES = Object.freeze({
     name: 'high',
     pixelRatioMax: 2,                 // renderer pixel ratio cap
     loadRadius: Object.freeze({min: 2700, perDistance: 32, max: Infinity}),  // metres: clamp(perDistance · d, min, max)
+    // Balanced shortens the detailed horizon while keeping desktop traffic, tree detail and resolution.
+    massingDetail: Object.freeze({loadRadius: Object.freeze({min: 1200, perDistance: 3, max: 4000}), maxParentLevel: 2}),
     tileBudgetMb: 1024,               // tiles above this are evicted when not wanted
     tileCeilingMb: Infinity,          // no new tile starts above this (Infinity: never stop)
     idleUnloadSeconds: Infinity,      // unload a tile neither wanted nor drawn for this long (Infinity: budget decides)
@@ -240,7 +242,7 @@ export function crashGuard(storage = globalThis.sessionStorage, env = globalThis
 export function chooseProfile({search = '', survey = false, signals = null, guard = null} = {}) {
   const params = new URLSearchParams(search);
   const forced = params.get('profile');
-  if (forced && PROFILES[forced]) return {...PROFILES[forced], reasons: [`?profile=${forced}`], signals, forced: true};
+  if (Object.hasOwn(PROFILES, forced)) return {...PROFILES[forced], reasons: [`?profile=${forced}`], signals, forced: true};
   if (survey) return {...PROFILES.high, reasons: ['Survey mode'], signals, forced: false};
   const {name, reasons} = classify(signals ?? {});
   if (guard?.previous && name !== 'high') {
