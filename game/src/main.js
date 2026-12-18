@@ -57,6 +57,7 @@ import { ensurePickBVH as queuePickBVH, releasePickBVH } from './pick-bvh.js';
 import { GUARD_KEY, PROFILES, crashGuard, onPageDiscard, drawingHeight, hazeFor, loadRadiusFor, readSignals, trafficMode } from './device-profile.js';
 import { graphicsSettings, motionMeter, readGraphics, withoutMassing } from './graphics.js';
 import { BUILD, buildLabel } from './build-id.js';
+import { runReport } from './perf-report.js';
 import { carryOver, decide, fetchLatest, reloadUrl, restoreHop } from './version-check.js';
 import { setLeanTiles, workerCount } from './tile-build.js';
 import { fadePartner } from './hlod-fade.js';
@@ -2854,6 +2855,19 @@ async function loadViewer(data, baseUrl) {
 
   const benchData = streaming.v1Scene ?? {...data, buildings: {features: model.buildingFeatures()}};
   if (perfFlags.bench) runBench(perf, {renderer, camera, controls, model, data: benchData, roads, setView, cascades});
+  // ?perf=report: the same route in the game view, then the on-device report (perf-report.js). The view presets
+  // jump instead of flying, as they do in the benchmark; the device profile stays the one chosen for this device.
+  if (perfFlags.report) runReport(perf, {renderer, camera, controls, model, data: benchData, roads, cascades,
+    setView: (key, useApproach) => setView(key, useApproach, true)}, () => {
+    const tileStats = streaming.manager.stats();
+    return {
+      build: BUILD, label: buildLabel(), profile,
+      scene: {url: new URL(sceneUrl, location.href).pathname, version: data.version ?? null, hash: data.sha256 ?? data.hash ?? null},
+      tiles: {mb: Math.round(streaming.manager.totalBytes() / 1048576), built: tileStats.loaded, pending: tileStats.inFlight,
+        held: tileStats.limited, failed: tileStats.failed, retried: tileStats.retried},
+      clock: document.getElementById('city-time')?.value || null,
+    };
+  });
 }
 
 // Scene format v3 streaming (game/src/tiles.js); tiles are built by tile-build.js in workers.
