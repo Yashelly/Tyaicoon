@@ -30,12 +30,13 @@ def component(value):
     return value
 
 
-def process(scene, key, profile, passes, facts=None):
+def process(scene, key, profile, passes, facts=None, fabric=None):
+    """`fabric` holds the options of the fabric pass: `derive_context` and `notable` (see visible_fabric.apply)."""
     logs = {}
     # Fabric first: the reviewed passes below read and overlay the family it decides.
     if "fabric" in passes:
         from .visible_fabric import apply
-        logs["fabric"] = apply(scene, profile["fabric"], window=key, facts=facts)
+        logs["fabric"] = apply(scene, profile["fabric"], window=key, facts=facts, **(fabric or {}))
     if "sites" in passes:
         from .visible_sites import apply
         logs["sites"] = apply(scene, profile["sites"])
@@ -55,6 +56,29 @@ def process(scene, key, profile, passes, facts=None):
         from .visible_power import apply
         logs["power"] = apply(scene, profile["power"], window=key)
     return logs
+
+
+def fabric_options(settings, config, base, city):
+    """The fabric pass keeps the contexts a joined atlas already carries and the notable buildings, unless the settings
+    say `"fabric_context": "derive"` or `"fabric_notable": "derive"`. The notable buildings come from the city facts
+    bundle: `notable_facts` (relative to the settings file), else `BASE/<city>-facts` when it exists."""
+    modes = {}
+    for name in ("fabric_context", "fabric_notable"):
+        modes[name] = settings.get(name, "keep")
+        if modes[name] not in ("keep", "derive"):
+            raise ValueError(f"{name} must be 'keep' or 'derive'")
+    options = dict(derive_context=modes["fabric_context"] == "derive", notable=set())
+    if modes["fabric_notable"] == "keep":
+        folder = config.parent / settings["notable_facts"] if settings.get("notable_facts") else base / (city + "-facts")
+        if settings.get("notable_facts") and not folder.is_dir():
+            raise ValueError(f"notable_facts: no facts bundle at {folder}")
+        if folder.is_dir():
+            from .visible_fabric import load_notable
+            options["notable"] = load_notable(folder)
+            print("Notable buildings kept:", len(options["notable"]), "from", folder, flush=True)
+        else:
+            print("No facts bundle at", folder, "- notable buildings are not protected", flush=True)
+    return options
 
 
 def validate_targets(profile, passes, owners, models):
@@ -106,6 +130,7 @@ def _assemble(config, base, out, passes):
     if "fabric" in passes and settings.get("building_facts"):
         from .visible_fabric import load_facts
         facts = load_facts(config.parent / settings["building_facts"])
+    options = fabric_options(settings, config, base, city) if "fabric" in passes else None
     old, src = base/city, base/(city+"-tiles")
     atlas, dest = out/old.name, out/src.name
     joined, manifest = read(old/"scene.json"), read(src/"scene.json")
@@ -150,7 +175,7 @@ def _assemble(config, base, out, passes):
         old_views = {v["id"]:encode(v) for v in scene.get("monument_views",[])}
         trees = scene.get("vegetation", {}).get("features", [])
         prior_trees = {f["id"] for f in trees}
-        result = process(scene,key,profile,passes,facts)
+        result = process(scene,key,profile,passes,facts,options)
         cleared.update(prior_trees.difference(f["id"] for f in trees))
         dirty = set()
         for f in bs:
