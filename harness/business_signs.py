@@ -18,7 +18,7 @@ import unicodedata
 from shapely.geometry import LineString, Point, shape
 
 from .architecture import Model
-from .geo import METRES_PER_DEGREE_LAT, metres_per_degree_lon
+from .geo import NorthFrame
 
 AMENITY = {
     "cafe",
@@ -365,18 +365,6 @@ def vertices_of(part):
     return 0
 
 
-class Frame:
-    def __init__(self, lon, lat):
-        self.lon, self.lat = lon, lat
-        self.kx, self.ky = metres_per_degree_lon(lat), METRES_PER_DEGREE_LAT
-
-    def to(self, c):
-        return ((c[0] - self.lon) * self.kx, (c[1] - self.lat) * self.ky)
-
-    def back(self, xy):
-        return [round(xy[0] / self.kx + self.lon, 7), round(xy[1] / self.ky + self.lat, 7)]
-
-
 def compile_signs(
     scene,
     premises,
@@ -440,7 +428,7 @@ def _compile_signs(
 ):
     """Add one architecture model per premise (its target a new geography point on the facade). Returns metrics."""
     lon0, lat0 = (scene["bbox"][0] + scene["bbox"][2]) / 2, (scene["bbox"][1] + scene["bbox"][3]) / 2
-    frame = Frame(lon0, lat0)
+    frame = NorthFrame(lon0, lat0, digits=7)
     buildings = []
     for f in scene["buildings"]["features"]:
         if f["geometry"]["type"] != "Polygon":

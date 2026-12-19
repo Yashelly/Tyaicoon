@@ -7,6 +7,8 @@ from shapely.geometry import Polygon
 from harness.geo import (
     METRES_PER_DEGREE_LAT,
     METRES_PER_DEGREE_LON_EQUATOR,
+    LocalFrame,
+    NorthFrame,
     cumulative,
     metres_per_degree_lon,
     polygon_rings,
@@ -32,6 +34,25 @@ class GeoTest(unittest.TestCase):
         self.assertGreater(Polygon(outside).exterior.is_ccw, 0)
         self.assertFalse(Polygon(hole).exterior.is_ccw)
 
+
+
+class FrameTest(unittest.TestCase):
+    def test_local_frame_is_the_game_frame(self):
+        frame = LocalFrame([25.28, 54.69])
+        self.assertEqual(frame.metres_lon, 111320 * math.cos(54.69 * math.pi / 180))
+        x, z = frame.project(25.29, 54.68)
+        self.assertGreater(x, 0)
+        self.assertGreater(z, 0)  # z grows south
+        lon, lat = frame.unproject(x, z)
+        self.assertAlmostEqual(lon, 25.29, places=12)
+        self.assertAlmostEqual(lat, 54.68, places=12)
+
+    def test_north_frame_rounds_on_the_way_back(self):
+        frame = NorthFrame(21.0, 52.25, digits=7)
+        x, y = frame.to((21.001, 52.251))
+        self.assertGreater(y, 0)  # y grows north
+        self.assertEqual(frame.back((x, y)), [21.001, 52.251])
+        self.assertEqual(NorthFrame(21.0, 52.25).digits, 8)
 
 if __name__ == "__main__":
     unittest.main()
