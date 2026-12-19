@@ -386,7 +386,10 @@ def collect_dependencies(recorder, args):
     config = recorder.config
     config_root = config.get("_directory")
     files = {}
+    derived = getattr(context, "build_cache", None)
     for path in sorted(recorder.files):
+        if derived and Path(path).is_relative_to(derived):
+            continue  # Model receipts are results, not inputs.
         if (label := _file_label(path, cache_root, config_root, recorder.catalogues)) is not None:
             files[label] = _file_state(path, cache_root)
     receipts = {k: context.records[k].get("sha256") for k in sorted(recorder.fetched) if k in context.records}
@@ -555,7 +558,9 @@ class Pipeline:
         code, _ = stage.code()
         read_names = sorted(hashes) if ALL in stage.reads else sorted(k for k in stage.reads if k in hashes)
         inputs = {k: hashes[k] for k in read_names}
-        static = value_hash([REGISTRY_VERSION, self.name, stage.name, stage.version, code, inputs])
+        # A cached recipe can hide a lazy import from the stage's code recorder.
+        scope = getattr(context, "build_cache", None)
+        static = value_hash([REGISTRY_VERSION, self.name, stage.name, stage.version, code, inputs, scope])
         started = time.perf_counter()
         row = dict(
             name=stage.name,
