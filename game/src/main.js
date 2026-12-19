@@ -30,7 +30,7 @@ import { createSelectionName } from './hud/selection-name.js';
 import { selectableType, describe as describeSelection, nearestOnLine, isClick } from './hud/selectable.js';
 import { footprintsOf, roofCentre, tallestPart } from './hud/landmark-anchor.js';
 import { createHud } from './hud/hud.js';
-import { decodeCamera } from './hud/share.js';
+import { decodeCamera, decodePhoto, photoOf } from './hud/share.js';
 import { createBaseLayer, releaseBaseWorker, warmBaseWorker } from './base-layer.js';
 import { setGroundPatch, setNearGround } from './land-cover.js';
 import { createNearGround } from './near-ground.js';
@@ -112,7 +112,11 @@ const pageTitle = () => citySettings.title + (surveyMode ? ' · City survey' : '
 document.title = pageTitle();
 // A shared link carries the camera (cam=lon,lat,distance,heading,tilt; hud/share.js). The game opens there instead of
 // at the home view; Home still goes home.
-const sharedCamera = surveyMode ? null : decodeCamera(params.get('cam'));
+// `photo=lon,lat,height,heading,tilt,fov,roll` stands at a point instead, with any lens (camera-rig.js hold).
+const sharedPhoto = surveyMode ? null : decodePhoto(params.get('photo'));
+const sharedCamera = surveyMode ? null : sharedPhoto
+  ? {lon: sharedPhoto.lon, lat: sharedPhoto.lat, distance: 200, azimuth: -sharedPhoto.heading, polar: 1.4}
+  : decodeCamera(params.get('cam'));
 if (params.get('hud') === '0') document.body.classList.add('no-hud');
 function openingHome(resolved, project) {
   if (!sharedCamera) return resolved.home;
@@ -2722,9 +2726,16 @@ async function loadViewer(data, baseUrl) {
     startWalk({bounds:data.bbox, controls, project: point => model.project(point), minutes: Number(params.get('walkMinutes')) || 12,
       home: () => setView('home'), onStep: step => console.info(`walk: ${step}`)});
   }
+  const standAt = ({lon, lat, height, ...look}) => {
+    const [x, z] = model.project([lon, lat]);
+    controls.hold({position: {x, y: model.elevation(x, z) + height, z}, ...look});
+  };
+  if (sharedPhoto) standAt(sharedPhoto);
   // Camera hooks for scripted input tests and camera-path captures (game/scripts/check-camera.mjs,
   // camera-path.mjs). Coordinates are CSS pixels of the page and scene metres.
   window.__viewer.camera = {
+    stand: photo => standAt(photo),
+    standing: () => photoOf(controls.held(), model),
     mode: surveyMode ? 'survey' : 'game',
     hud,
     experience: {...experience, manifest: data.experience ?? null},
