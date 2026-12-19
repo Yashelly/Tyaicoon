@@ -12,7 +12,7 @@ test('the desktop profile keeps the values the viewer had before profiles', () =
   for (const d of [6, 40, 84.375, 300, 900, 2500, 40000]) {
     // Beyond farDetail.beyondMetres the bounded rule takes over (tested below); without it, as before.
     assert.equal(loadRadiusFor({...high, farDetail: null}, d), Math.max(2700, 32 * d));
-    if (d <= 1500) assert.equal(loadRadiusFor(high, d), Math.max(2700, 32 * d));
+    if (d <= 12000) assert.equal(loadRadiusFor(high, d), Math.max(2700, 32 * d));
     assert.deepEqual(hazeFor(high, d), {near: Math.max(350, 6 * d), far: Math.max(2200, 30 * d)});
   }
   assert.equal(high.pixelRatioMax, 2);
@@ -164,14 +164,14 @@ test('short phone profiles keep less detail than desktop and omit parent tiles',
 test('the desktop profile bounds its detail when the camera is far from its target', () => {
   const high = PROFILES.high;
   // Near views keep the full rule; the far rule is the short desktop radius the massing stands beyond.
-  assert.deepEqual([185, 900, 1500].map(d => loadRadiusFor(high, d)), [5920, 28800, 48000]);
-  assert.deepEqual([1501, 6000, 46000].map(d => loadRadiusFor(high, d)), [4000, 4000, 4000]);
-  assert.deepEqual([900, 1500, 1501, 46000].map(d => parentLevelFor(high, d)), [Infinity, Infinity, 2, 2]);
+  assert.deepEqual([185, 900, 12000].map(d => loadRadiusFor(high, d)), [5920, 28800, 384000]);
+  assert.deepEqual([12001, 24000, 46000].map(d => loadRadiusFor(high, d)), [4000, 4000, 4000]);
+  assert.deepEqual([900, 12000, 12001, 46000].map(d => parentLevelFor(high, d)), [Infinity, Infinity, 2, 2]);
   // The haze still reaches the horizon the massing draws.
   assert.deepEqual(hazeFor(high, 6000), {near: 36000, far: 180000});
   // Without the rule (no massing to stand beyond it) the profile loads as before.
   const plain = {...high, farDetail: null};
-  assert.equal(loadRadiusFor(plain, 6000), 192000);
-  assert.equal(parentLevelFor(plain, 6000), Infinity);
+  assert.equal(loadRadiusFor(plain, 24000), 768000);
+  assert.equal(parentLevelFor(plain, 24000), Infinity);
   for (const name of ['low', 'minimal']) assert.equal(PROFILES[name].farDetail, undefined, name);
 });

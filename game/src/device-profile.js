@@ -18,8 +18,8 @@ export const PROFILES = Object.freeze({
     massingDetail: Object.freeze({loadRadius: Object.freeze({min: 1200, perDistance: 3, max: 4000}), maxParentLevel: 2}),
     // With the city massing drawn, a camera farther than beyondMetres from its target loads detail by this rule
     // instead: the unbounded radius and parent levels above asked for every leaf of the city when zoomed out
-    // (3 GB of tiles at 6 km, a dead tab from 24 km; docs/PERFORMANCE.md). Closer views are unchanged.
-    farDetail: Object.freeze({beyondMetres: 1500, loadRadius: Object.freeze({min: 1200, perDistance: 3, max: 4000}), maxParentLevel: 2}),
+    // (a dead tab from 24 km; docs/PERFORMANCE.md). Closer views are unchanged and still cost up to 4 GB of tiles.
+    farDetail: Object.freeze({beyondMetres: 12000, loadRadius: Object.freeze({min: 1200, perDistance: 3, max: 4000}), maxParentLevel: 2}),
     tileBudgetMb: 1024,               // tiles above this are evicted when not wanted
     tileCeilingMb: Infinity,          // no new tile starts above this (Infinity: never stop)
     idleUnloadSeconds: Infinity,      // unload a tile neither wanted nor drawn for this long (Infinity: budget decides)
