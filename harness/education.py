@@ -10,6 +10,7 @@ from shapely.geometry import box, shape
 
 from .building_fabric import fabric_metrics
 from .context import digest
+from .geo import METRES_PER_DEGREE_LAT, METRES_PER_DEGREE_LON_EQUATOR
 
 OSM = "https://www.openstreetmap.org/"
 DROPPED = {"review", "variant", "label", "wall_color"}  # decided by a fabric rule the education model replaces
@@ -127,7 +128,7 @@ class EducationCatalog:
             family = props["fabric"]["family"]
             bounds = outlines[n].bounds
             extent = max(
-                (bounds[2] - bounds[0]) * 111320 * math.cos(math.radians(y)), (bounds[3] - bounds[1]) * 111132
+                (bounds[2] - bounds[0]) * METRES_PER_DEGREE_LON_EQUATOR * math.cos(math.radians(y)), (bounds[3] - bounds[1]) * METRES_PER_DEGREE_LAT
             )
             d = max(33, extent * 0.87)
             view = dict(

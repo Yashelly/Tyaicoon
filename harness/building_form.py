@@ -6,6 +6,8 @@ import math
 from shapely import STRtree, affinity
 from shapely.geometry import Polygon, shape
 
+from .geo import METRES_PER_DEGREE_LAT, metres_per_degree_lon
+
 FORMS = ("detached", "row", "perimeter", "slab", "point", "big-box", "block")
 THRESHOLDS = dict(
     small_area_m2=250,
@@ -111,11 +113,11 @@ def classify_footprints(items, thresholds_=None):
 
 def classify_forms(features, latitude, thresholds_=None):
     """Forms of version 1 scene features (WGS84 footprints), projected to local metres at `latitude`."""
-    scale_x = 111320 * math.cos(math.radians(latitude))
+    scale_x = metres_per_degree_lon(latitude)
     items = [
         (
             feature["id"],
-            affinity.scale(shape(feature["geometry"]), xfact=scale_x, yfact=111132, origin=(0, 0)),
+            affinity.scale(shape(feature["geometry"]), xfact=scale_x, yfact=METRES_PER_DEGREE_LAT, origin=(0, 0)),
             (feature.get("properties") or {}).get("height_m"),
         )
         for feature in features

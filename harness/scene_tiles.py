@@ -24,6 +24,7 @@ from shapely.geometry import LineString, Point, box, mapping, shape
 from .atlas_io import read_detail
 from .buildings import _as_polygon
 from .context import ROOT, area, write_json
+from .geo import METRES_PER_DEGREE_LAT as METRES_LAT, METRES_PER_DEGREE_LON_EQUATOR as METRES_LON_EQUATOR
 
 VERSION = 3
 KIND = "city-tiles"
@@ -31,8 +32,6 @@ TILE_SIZE_M = 500
 CONTEXT_RADIUS_M = 30
 # transport-stops.js curbFrame looks for the nearest road within 38 m of a stop.
 PLATFORM_CONTEXT_RADIUS_M = 40
-METRES_LAT = 111132
-METRES_LON_EQUATOR = 111320
 COMPRESSED_BUDGET = 1.5 * 1024 * 1024
 # Radius queries run from these owned features (street-space.js, vegetation.js) ...
 QUERY_KINDS = {"road", "path", "platform", "crossing", "signal", "sign"}
@@ -589,7 +588,7 @@ def terrain_weld_sampler(terrain, detail, frame):
             )
             / 100
         )
-        mx = 111320 * math.cos((s + n) * math.pi / 360)
+        mx = METRES_LON_EQUATOR * math.cos((s + n) * math.pi / 360)
         distance = min((lon - w) * mx, (e - lon) * mx, (lat - s) * METRES_LAT, (n - lat) * METRES_LAT)
         t = min(1, distance / detail["fade_m"])
         return h + (z - h) * t * t * (3 - 2 * t)
@@ -958,6 +957,7 @@ def export(
     name_link_m=None,
     origin_kind="city",
     experience=None,
+    geometry=None,
     city_fountains=None,
     city_fountain_views=None,
     terrain_fallback=None,
@@ -1668,6 +1668,12 @@ def export(
         manifest["experience"] = derive_experience(manifest, experience, load_districts(directory))
     for warning in validate_experience(manifest["experience"], manifest):
         print(f"experience: {warning}", flush=True)
+    # Viewer geometry settings come from the configuration only: a rebuild without them drops the block.
+    settings = geometry_settings(geometry)
+    if settings:
+        manifest["geometry"] = settings
+    else:
+        manifest.pop("geometry", None)
     previous = directory / "scene.json"
     if previous.is_file():
         try:
@@ -1730,9 +1736,36 @@ GLOBAL_REASONS = {
     "unplaced": "features without geometry (separate file)",
     "collections": "FeatureCollection-level fields of the tiled sections (type, version)",
     "experience": "game home view, camera bounds, zoom range and opening hour (harness/experience.py)",
+    "geometry": "viewer geometry settings from the configuration (GEOMETRY_SETTINGS)",
     "base": "optional external base layer",
     "hlod": "optional precomputed parent geometry",
 }
+# Viewer geometry settings a configuration may set in its `geometry` block; they are copied to the manifest, where
+# game/src/tile-build.js (tileInfo) reads them (docs/GEOMETRY-AUDIT.md). Each check returns True for a valid value.
+GEOMETRY_SETTINGS = {
+    "roof_detail": lambda value: value in ("exact",),
+    "roof_tolerance_m": lambda value: (
+        isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+    ),
+}
+
+
+def geometry_settings(block):
+    """The `geometry` block of a configuration, validated. None or empty gives None (no manifest block)."""
+    if not block:
+        return None
+    if not isinstance(block, dict):
+        raise ValueError("geometry must be an object")
+    for key, value in block.items():
+        if key not in GEOMETRY_SETTINGS:
+            raise ValueError(
+                f"Unknown geometry setting: {key} (known: {', '.join(sorted(GEOMETRY_SETTINGS))})"
+            )
+        if not GEOMETRY_SETTINGS[key](value):
+            raise ValueError(f"Invalid geometry.{key}: {value!r}")
+    return dict(sorted(block.items()))
+
+
 MANIFEST_FIELDS = {
     "version",
     "kind",
@@ -1976,9 +2009,11 @@ def export_path(scene_path, out, city=DEFAULT_CITY, origin_kind=None, cache=None
             sources[0].scene[key] = reference
     if defaults.CITY:
         from .experience import config_overrides
-        overrides, _ = config_overrides(Path(scene_path).parent.name, city if len(sources) > 1 else None)
+        overrides, used = config_overrides(Path(scene_path).parent.name, city if len(sources) > 1 else None)
+        geometry = area(used).get("geometry") if used else None
     else:
         overrides = area(city).get("experience") if city else None
+        geometry = area(city).get("geometry") if city else None
     fallback = None
     config = area(city) if city else {}
     if len(sources) > 1 and config.get("terrain_fallback_source") == "skadi":
@@ -2040,6 +2075,7 @@ def export_path(scene_path, out, city=DEFAULT_CITY, origin_kind=None, cache=None
         size=size,
         origin_kind=origin_kind,
         experience=overrides,
+        geometry=geometry,
         city_fountains=primary.get("fountains"),
         city_fountain_views=primary.get("fountain_views"),
         terrain_fallback=fallback,

@@ -14,6 +14,7 @@ from shapely.prepared import prep
 
 from .building_form import FORMS, classify_forms
 from .building_form import thresholds as form_thresholds
+from .geo import METRES_PER_DEGREE_LAT, metres_per_degree_lon
 
 RESIDENTIAL = {"apartments", "residential", "dormitory", "house", "detached", "terrace", "semidetached_house"}
 FAMILIES = ("plaster", "brick", "timber", "panel", "office", "hall", "service", "canopy", "shopfront")
@@ -483,10 +484,10 @@ def fabric_decision(district, props, form=None, profile=None, identifier=None, a
 
 
 def validate_roof_plan(feature, plan, latitude):
-    scale_x = 111320 * math.cos(math.radians(latitude))
+    scale_x = metres_per_degree_lon(latitude)
 
     def metres(geometry):
-        return affinity.scale(geometry, xfact=scale_x, yfact=111132, origin=(0, 0))
+        return affinity.scale(geometry, xfact=scale_x, yfact=METRES_PER_DEGREE_LAT, origin=(0, 0))
 
     footprint = metres(shape(feature["geometry"]))
     for run in plan["runs"]:
