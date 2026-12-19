@@ -2395,7 +2395,7 @@ async function loadViewer(data, baseUrl) {
   // Height colours apply to the fabric batches of every loaded tile, including tiles that arrive later.
   // 'Color by facade evidence' wins over height evidence; both swap in the vertex colour material.
   function applyHeightColors(buildings = model.buildings) {
-    const facade = element('facade-colors').checked, checked = facade || element('height-colors').checked;
+    const facade = element('facade-colors')?.checked, checked = facade || element('height-colors').checked;
     for (const mesh of buildings) {
       if (!mesh.userData.fabricMaterials) continue;
       mesh.material = checked ? mesh.userData.heightMaterial : mesh.userData.fabricMaterials;
@@ -2404,11 +2404,17 @@ async function loadViewer(data, baseUrl) {
       else if (colors) mesh.geometry.setAttribute('color', checked ? colors.height : colors.fabric);
     }
   }
-  for (const id of ['height-colors', 'facade-colors']) element(id).addEventListener('change', () => {
+  // A host page may leave out the facade evidence control; the mode then stays off.
+  for (const id of ['height-colors', 'facade-colors']) element(id)?.addEventListener('change', () => {
     applyHeightColors();
     render();
   });
-  if (fabricMeshes.length) element('height-colors-label').hidden = element('facade-colors-label').hidden = false;
+  const showEvidenceLabels = () => {
+    element('height-colors-label').hidden = false;
+    const facadeLabel = element('facade-colors-label');
+    if (facadeLabel) facadeLabel.hidden = false;
+  };
+  if (fabricMeshes.length) showEvidenceLabels();
   const legend = element('legend');
   // Legend counts: manifest metrics for tiled scenes, the loaded features for a wrapped version 1 scene.
   const counts = Object.fromEntries(Object.keys(statuses).map(status => [status, 0]));
@@ -2461,7 +2467,7 @@ async function loadViewer(data, baseUrl) {
       selectMesh(null);
       element('inspection').textContent = 'The selected object’s tile has unloaded.';
     }
-    if (event.type === 'added' && event.record.result.buildingBatches?.some(mesh => mesh.userData.fabricMaterials)) element('height-colors-label').hidden = element('facade-colors-label').hidden = false;
+    if (event.type === 'added' && event.record.result.buildingBatches?.some(mesh => mesh.userData.fabricMaterials)) showEvidenceLabels();
     // A removed record has its box reset to the nominal tile box; use the built bounds kept on arrival.
     const box = event.type === 'added' ? event.record.box?.clone() : tileShadowBoxes.get(event.record) ?? event.record.box;
     if (event.type === 'added') tileShadowBoxes.set(event.record, box); else tileShadowBoxes.delete(event.record);

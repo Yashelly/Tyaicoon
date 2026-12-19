@@ -40,7 +40,7 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
   const finish = feature.properties.finish ?? {};
   const plan = feature.properties.roof_plan;
   const roofFinish = plan?.finish ?? (finish.roof_material === 'roof_tiles' ? 'tile' : finish.roof_material ? 'metal'
-    : flat ? 'felt' : (family === 'academic-court' || ['plaster', 'brick'].includes(family) && (seed >>> 12) % 6) ? 'tile' : 'metal');
+    : flat ? 'felt' : (family === 'academic-court' || ['plaster', 'brick', 'shopfront'].includes(family) && (seed >>> 12) % 6) ? 'tile' : 'metal');
   const palette = roofFinish === 'felt' ? felt : roofFinish === 'tile' ? tile : sheet;
   const roofColor = new THREE.Color(mappedColor(finish.roof_color) ?? plan?.color ?? palette[(seed >>> 8) % palette.length]);
   const trim = new THREE.Color(family === 'timber' ? '#cac2aa' : flat ? '#a4a7a3' : '#c9bdab');

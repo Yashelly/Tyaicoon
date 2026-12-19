@@ -67,7 +67,7 @@ def roof_finish(props, family, roof, seed):
         return "metal"
     if roof == "flat":
         return "felt"
-    if family == "academic-court" or (family in {"plaster", "brick"} and (seed >> 12) % 6):
+    if family == "academic-court" or (family in {"plaster", "brick", "shopfront"} and (seed >> 12) % 6):
         return "tile"
     return "metal"
 

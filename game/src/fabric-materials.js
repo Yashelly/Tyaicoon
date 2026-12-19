@@ -164,7 +164,7 @@ function paintShop(ctx, rect, ground) {
     return fill;
   };
   if (!ground) {
-    for (let y = 0; y < 128; y += 16) rect(0, y, 384, 1, '#46392d14');
+    // A smooth rendered wall: no course lines, which read as board siding at close range.
     for (let bay = 0; bay < 3; bay++) {
       const x = bay * 128 + 38;
       rect(x - 4, 26, 60, 73, '#dbd5c6');

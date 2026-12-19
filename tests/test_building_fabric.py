@@ -28,7 +28,7 @@ from harness.building_fabric import (
     use_of,
 )
 from harness.building_form import classify_footprints, classify_forms, thresholds
-from harness.city_classify import seed_for
+from harness.city_classify import roof_finish, seed_for
 from harness.osm_attributes import mapped_year
 
 # The decision tree before the rules moved into data (harness/fabric_rules.json), kept here as the oracle.
@@ -1453,6 +1453,28 @@ class MassingLevel(unittest.TestCase):
         )
         # Without a profile no building has a variant colour.
         self.assertTrue(all(c["wall_status"] != "Derived" for c in self.classify().values()))
+
+
+class RoofFinish(unittest.TestCase):
+    """The far city ports building-fabric.js: a pitched shopfront roof is tiled like a plastered or brick one."""
+
+    def test_a_pitched_shopfront_follows_the_tile_chance_of_plaster_and_brick(self):
+        # Mirrored in game/tests/fabric-shopfront.test.js with the same ids and results.
+        for identifier, finish in [("shop-1", "metal"), ("shop-2", "tile"), ("shop-6", "metal"), ("shop-8", "tile")]:
+            seed = seed_for(identifier)
+            for family in ("shopfront", "plaster", "brick"):
+                self.assertEqual(roof_finish({}, family, "gabled", seed), finish, (identifier, family))
+            self.assertEqual(roof_finish({}, "shopfront", "hipped", seed), finish)
+
+    def test_flat_mapped_and_other_families_are_unchanged(self):
+        seed = seed_for("shop-2")
+        self.assertEqual(roof_finish({}, "shopfront", "flat", seed), "felt")
+        self.assertEqual(roof_finish({"finish": {"roof_material": "metal"}}, "shopfront", "gabled", seed), "metal")
+        self.assertEqual(roof_finish({"finish": {"roof_material": "roof_tiles"}}, "shopfront", "gabled", seed_for("shop-1")), "tile")
+        self.assertEqual(roof_finish({"roof_plan": {"finish": "metal"}}, "shopfront", "gabled", seed), "metal")
+        for family in ("timber", "panel", "office", "hall", "service"):
+            self.assertEqual(roof_finish({}, family, "gabled", seed), "metal", family)
+        self.assertEqual(roof_finish({}, "academic-court", "gabled", seed_for("shop-1")), "tile")
 
 
 if __name__ == "__main__":

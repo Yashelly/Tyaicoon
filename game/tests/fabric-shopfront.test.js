@@ -157,6 +157,29 @@ function recorder() {
   }};
 }
 
+test('a pitched shopfront follows the tile chance of the plastered and brick families, a flat one is felt', () => {
+  // Mirrored in tests/test_building_fabric.py (RoofFinish) with the same ids and results.
+  const finish = (family, roof, id, properties = {}) => appendOrdinaryBuilding(
+    {id, properties: {height_m: 8, fabric: {family, roof}, ...properties}}, rect(), 2, () => 1.5, {positions: [], uvs: [], colors: []}).roofFinish;
+  for (const [id, expected] of [['shop-1', 'metal'], ['shop-2', 'tile'], ['shop-6', 'metal'], ['shop-8', 'tile']]) {
+    for (const family of ['shopfront', 'plaster', 'brick']) for (const roof of ['gabled', 'hipped']) assert.equal(finish(family, roof, id), expected, `${family} ${roof} ${id}`);
+    assert.equal(finish('shopfront', 'flat', id), 'felt');
+    for (const family of ['timber', 'panel', 'office', 'hall', 'service']) assert.equal(finish(family, 'gabled', id), 'metal', family);
+  }
+  assert.equal(finish('shopfront', 'gabled', 'shop-2', {finish: {roof_material: 'metal'}}), 'metal');
+  assert.equal(finish('shopfront', 'gabled', 'shop-1', {finish: {roof_material: 'roof_tiles'}}), 'tile');
+});
+
+test('the shopfront walls are smooth: no full-width course lines in the upper tile or above the ground tile fascia', () => {
+  const upper = recorder();
+  paintFacade('shopfront-upper', '#d3c6ab')(upper.ctx);
+  assert.equal(upper.rects.filter(r => r.w === 384 && r.h < 4).length, 0);
+  const ground = recorder();
+  paintFacade('shopfront', '#d3c6ab')(ground.ctx);
+  // The ground tile has one cornice band and its shadow at the top; nothing else spans the tile above the fascia.
+  assert.deepEqual(ground.rects.filter(r => r.w === 384 && r.y > 0).map(r => r.y), [5]);
+});
+
 test('the shopfront textures paint inside the 384 x 128 tile, and only the glass is in the night mask', () => {
   for (const family of ['shopfront', 'shopfront-upper']) {
     const lit = recorder(), dark = recorder();
