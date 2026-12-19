@@ -34,6 +34,21 @@ class GeoTest(unittest.TestCase):
         self.assertGreater(Polygon(outside).exterior.is_ccw, 0)
         self.assertFalse(Polygon(hole).exterior.is_ccw)
 
+    def test_the_opening_frame_is_the_tile_frame(self):
+        from harness.opening import Frame as OpeningFrame
+        from harness.scene_tiles import Frame as TileFrame
+
+        origin = (21.0122, 52.2498)
+        opening, tiles = OpeningFrame(*origin), TileFrame(origin)
+        for lon, lat in ((21.0, 52.24), (21.03, 52.26), (21.0122, 52.2598)):
+            x, y = opening.xy(lon, lat)
+            tx, tz = tiles.project(lon, lat)
+            self.assertAlmostEqual(x, tx, places=6)
+            self.assertAlmostEqual(y, -tz, places=6)  # y grows north, z south
+            back = opening.lonlat(x, y)
+            self.assertAlmostEqual(back[0], lon, places=12)
+            self.assertAlmostEqual(back[1], lat, places=12)
+
 
 
 class FrameTest(unittest.TestCase):
