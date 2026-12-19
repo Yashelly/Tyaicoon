@@ -16,6 +16,10 @@ export const PROFILES = Object.freeze({
     loadRadius: Object.freeze({min: 2700, perDistance: 32, max: Infinity}),  // metres: clamp(perDistance · d, min, max)
     // Balanced shortens the detailed horizon while keeping desktop traffic, tree detail and resolution.
     massingDetail: Object.freeze({loadRadius: Object.freeze({min: 1200, perDistance: 3, max: 4000}), maxParentLevel: 2}),
+    // With the city massing drawn, a camera farther than beyondMetres from its target loads detail by this rule
+    // instead: the unbounded radius and parent levels above asked for every leaf of the city when zoomed out
+    // (3 GB of tiles at 6 km, a dead tab from 24 km; docs/PERFORMANCE.md). Closer views are unchanged.
+    farDetail: Object.freeze({beyondMetres: 1500, loadRadius: Object.freeze({min: 1200, perDistance: 3, max: 4000}), maxParentLevel: 2}),
     tileBudgetMb: 1024,               // tiles above this are evicted when not wanted
     tileCeilingMb: Infinity,          // no new tile starts above this (Infinity: never stop)
     idleUnloadSeconds: Infinity,      // unload a tile neither wanted nor drawn for this long (Infinity: budget decides)
@@ -132,8 +136,16 @@ export const PROFILES = Object.freeze({
 export const drawingHeight = (profile, cssHeight, devicePixelRatio = 1) =>
   Math.floor(cssHeight * Math.min(devicePixelRatio || 1, profile.pixelRatioMax));
 
-export const loadRadiusFor = (profile, distance) =>
-  Math.min(profile.loadRadius.max, Math.max(profile.loadRadius.min, profile.loadRadius.perDistance * distance));
+// The detail rule at a camera distance: the profile's own, or its farDetail beyond that rule's distance.
+export const detailFor = (profile, distance) =>
+  profile.farDetail && distance > profile.farDetail.beyondMetres ? profile.farDetail : profile;
+
+export function loadRadiusFor(profile, distance) {
+  const {loadRadius} = detailFor(profile, distance);
+  return Math.min(loadRadius.max, Math.max(loadRadius.min, loadRadius.perDistance * distance));
+}
+
+export const parentLevelFor = (profile, distance) => detailFor(profile, distance).maxParentLevel;
 
 // The traffic worker's bounds for a profile (REPORT.md sections 21 and 25), passed to loadTrafficState. A missing
 // field keeps the simulation's own default.

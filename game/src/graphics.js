@@ -58,8 +58,10 @@ export function graphicsSettings({params, survey, signals, guard, saved, massing
   const profile = hasOverride || (manual && !override)
     ? chooseProfile({search: '?profile=' + preset.profile, signals}) : automatic;
   if (manual && !override) profile.reasons = ['Saved graphics setting'];
+  // farDetail stands on the massing beyond it; a short radius is already bounded.
+  if (!massing) profile.farDetail = null;
   if (preset.short || (massing && params.get('detailRadius') === 'short')) {
-    Object.assign(profile, profile.massingDetail);
+    Object.assign(profile, profile.massingDetail, {farDetail: null});
     profile.reasons = [...profile.reasons, 'Short detail radius'];
   }
   return {choice, active, available, recommended, profile};
@@ -78,6 +80,7 @@ export function withoutMassing(settings) {
   const base = PROFILES[profile.name];
   profile.loadRadius = base.loadRadius;
   profile.maxParentLevel = base.maxParentLevel;
+  profile.farDetail = null;
   profile.reasons = profile.reasons.filter(reason => reason !== 'Short detail radius');
 }
 
