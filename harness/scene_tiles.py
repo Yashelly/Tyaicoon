@@ -1750,6 +1750,8 @@ GEOMETRY_SETTINGS = {
     "strip_tolerance_m": lambda value: (
         isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
     ),
+    # Size tiers of leaf landmarks (game/src/landmark-tiers.js): only the boolean true turns them on.
+    "landmark_tiers": lambda value: value is True,
 }
 
 
