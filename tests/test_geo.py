@@ -54,5 +54,15 @@ class FrameTest(unittest.TestCase):
         self.assertEqual(frame.back((x, y)), [21.001, 52.251])
         self.assertEqual(NorthFrame(21.0, 52.25).digits, 8)
 
+    def test_the_old_frame_names_stay_importable(self):
+        from harness import business_signs, signal_supports
+
+        self.assertIs(signal_supports.Frame, NorthFrame)
+        frame = business_signs.Frame(21.0, 52.25)
+        self.assertIsInstance(frame, NorthFrame)
+        self.assertEqual(frame.digits, 7)
+
+
 if __name__ == "__main__":
     unittest.main()
+

@@ -20,6 +20,13 @@ from shapely.geometry import LineString, Point, shape
 from .architecture import Model
 from .geo import NorthFrame
 
+
+class Frame(NorthFrame):
+    """The north-up frame of the signs, rounding to 7 places; kept importable for city code."""
+
+    def __init__(self, lon, lat):
+        super().__init__(lon, lat, digits=7)
+
 AMENITY = {
     "cafe",
     "restaurant",
@@ -428,7 +435,7 @@ def _compile_signs(
 ):
     """Add one architecture model per premise (its target a new geography point on the facade). Returns metrics."""
     lon0, lat0 = (scene["bbox"][0] + scene["bbox"][2]) / 2, (scene["bbox"][1] + scene["bbox"][3]) / 2
-    frame = NorthFrame(lon0, lat0, digits=7)
+    frame = Frame(lon0, lat0)
     buildings = []
     for f in scene["buildings"]["features"]:
         if f["geometry"]["type"] != "Polygon":

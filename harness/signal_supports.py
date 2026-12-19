@@ -27,6 +27,9 @@ from shapely.strtree import STRtree
 from .traffic_controls import InventoryUnavailable, point_feature
 from .geo import NorthFrame
 
+# Kept importable: city code outside this repository imports it from here.
+Frame = NorthFrame
+
 # Coded values of the supports layer ("svfr_Atr_aukstis", "svfr_Atr_g_ilgis", "svfr_Atr_spalva", "svfr_Atr_tipas").
 HEIGHT_M = {1: 1.35, 2: 4.0, 3: 6.0, 4: 8.0}
 ARM_M = {code: 1.0 + 0.5 * code for code in range(1, 12)}
