@@ -83,7 +83,7 @@ To check smoothness, repeat a sideways pan at the same camera distance and viewp
 
 Drag the ground or use WASD and arrow keys. Scroll or pinch to zoom. Alt+drag or the middle mouse button rotates and tilts. Q and E rotate, R and F tilt, N points north and Home returns to the opening view. Double-click to fly to a point.
 
-Use `?cam=longitude,latitude,distance_m,heading_deg,tilt_deg` to share a view. Combine it with `names=1` or `survey=1`. Use `time=13:30` to pause at a fixed instant or `time=13:30&speed=1` to watch vehicles move from that time. Use `traffic=0` for a comparison without traffic and `perf=1` to inspect rendering costs. Enable `ground=2` only when a near-ground index has been built and installed.
+Use `?cam=longitude,latitude,distance_m,heading_deg,tilt_deg` to share a view. Combine it with `names=1` or `survey=1`. Use `time=13:30` to pause at a fixed instant or `time=13:30&speed=1` to watch vehicles move from that time. Use `traffic=0` for a comparison without traffic and `perf=1` to inspect rendering costs ([Measure performance](#measure-performance)). Enable `ground=2` only when a near-ground index has been built and installed.
 
 ## Traffic and public transport
 
@@ -94,6 +94,28 @@ A district with `traffic: true` supplies the lane network. To run cars, add an a
 3. [Shuttle generator](../examples/harbor/timetable.py) reproduces the checked-in fictional GTFS ZIP. The `transit` object supplies `file`, `url`, `terms` and `date`. Match the clock date to the service date. A schedule is a planned trip. Record actual positions separately if you build a live adapter.
 
 At city scale, [estimate trip origins and destinations](../docs/MUNICIPAL.md#where-trips-start-and-end) for the distant traffic layer. For another city, follow [fleet research](../docs/FIELDWORK.md#5-research-the-vehicles) before assigning models. If there are no dependable counts, label the traffic scenario as an estimate. Without schedule data leave scheduled service off.
+
+## Measure performance
+
+Without a `perf` parameter the page runs no instruments and renders exactly as before. All of these are opt-in:
+
+| Parameter | What it does |
+| --- | --- |
+| `?perf=1` | Overlay and `window.__perf.snapshot()`. Renders on demand as usual. |
+| `?perf=loop` | As `perf=1`, but draws every frame, so the CPU render time and GPU time are measured on every frame. |
+| `?bench=1` | Scripted camera route in Survey mode (use `./city municipal bench`, or `node game/scripts/bench.mjs --url …`). The JSON result has per-segment figures and an `overall` block. |
+| `?perf=report` | The route flown by itself in the game view on this device, then a full-screen report with **Copy** and **Share**. |
+
+What the overlay and the snapshot show:
+
+- **Frame interval** (median / p95 / worst of the last 120 animation frames). A display locked to 60 Hz hides headroom in this figure.
+- **`frameCostMs`**: the CPU time of `renderer.render` plus the GPU time of the same frame, per frame, with median and p95. It is not capped by vsync. Where GPU time is unavailable it is the CPU time alone and `basis` says `cpu`.
+- **`gpu`**: the GPU time of the main pass (`gpuMainMs`) and of the shadow pass (`gpuShadowMs`), measured with `EXT_disjoint_timer_query_webgl2` queries. Results arrive a few frames late; a disjoint GPU event discards the queries in flight. The shadow pass only counts frames in which a cascade was drawn. **Caveat:** Safari, most phones and some headless or software GPUs do not offer the extension. Then `gpu` is the string `'unavailable'`, never zero, and the frame cost is CPU only. Browsers may also round the timer.
+- **`long_tasks`**: long tasks (`longtask`, Chromium) and long animation frames (`long-animation-frame`, Chromium 123 and later) from page start: count, total, worst, and the last 20 entries with start and duration. A long animation frame names its slowest scripts. A browser without these entry types reports `'unsupported'`.
+
+The bench keeps the GPU and frame-cost figures per segment (`gpu`, `frame_cost_median_ms`, `frame_cost_p95_ms`, `frames_over_50_ms`) and for the whole route (`overall`). `bench.mjs` prints a one-line summary on stderr and writes the whole result to its JSON.
+
+`?perf=report` is for a phone without a debugger. After the scene is ready it flies the bench route (about 30 s; the screen is kept awake where the browser allows it), keeps the device profile that was chosen for this device (add `&profile=low` only to test another one) and shows a compact JSON summary: build, scene, user agent, device profile and the signals that chose it, canvas size and pixel ratio, per-segment frame intervals, frame cost, GPU time, draw calls and triangles, long tasks, tile memory, JS heap where the browser has one, and the first-frame, playable and scene-ready times. Add `&time=12:00` for a comparable sun. Nothing is uploaded: the report leaves the device only if the person copies or shares it. The same object is in `window.__perf.report` once `window.__perf.reportDone` is true.
 
 ## Check a change
 

@@ -54,7 +54,7 @@ import { startWalk } from './walk-autopilot.js';
 import { installWarmup, registerWarmup, warmObjects } from './warmup.js';
 import { installShaderCompile } from './shader-compile.js';
 import { ensurePickBVH as queuePickBVH, releasePickBVH } from './pick-bvh.js';
-import { GUARD_KEY, PROFILES, crashGuard, onPageDiscard, drawingHeight, hazeFor, loadRadiusFor, readSignals, trafficMode } from './device-profile.js';
+import { GUARD_KEY, PROFILES, crashGuard, onPageDiscard, drawingHeight, hazeFor, loadRadiusFor, parentLevelFor, readSignals, trafficMode } from './device-profile.js';
 import { graphicsSettings, motionMeter, readGraphics, withoutMassing } from './graphics.js';
 import { BUILD, buildLabel } from './build-id.js';
 import { carryOver, decide, fetchLatest, reloadUrl, restoreHop } from './version-check.js';
@@ -1051,7 +1051,12 @@ async function loadViewer(data, baseUrl) {
   }
   // Tiles to load: a radius from the camera distance (never from the fog). Survey views without haze keep
   // every tile in the frustum, as before.
-  const loadRadius = () => surveyMode && !fogOn ? null : viewRadius(camera.position.distanceTo(controls.target));
+  const loadRadius = () => {
+    if (surveyMode && !fogOn) return null;
+    const distance = camera.position.distanceTo(controls.target);
+    streaming.manager.setMaxParentLevel(parentLevelFor(profile, distance));
+    return viewRadius(distance);
+  };
   function resizeCanvas() {
     if (!viewport.clientWidth || !viewport.clientHeight) return;
     camera.aspect = viewport.clientWidth / viewport.clientHeight;
@@ -2854,6 +2859,20 @@ async function loadViewer(data, baseUrl) {
 
   const benchData = streaming.v1Scene ?? {...data, buildings: {features: model.buildingFeatures()}};
   if (perfFlags.bench) runBench(perf, {renderer, camera, controls, model, data: benchData, roads, setView, cascades});
+  // ?perf=report: the same route in the game view, then the on-device report (perf-report.js). The view presets
+  // jump instead of flying, as they do in the benchmark; the device profile stays the one chosen for this device.
+  // Loaded on demand so that ordinary visits do not download the report panel.
+  if (perfFlags.report) import('./perf-report.js').then(({runReport}) => runReport(perf, {renderer, camera, controls, model, data: benchData, roads, cascades,
+    setView: (key, useApproach) => setView(key, useApproach, true)}, () => {
+    const tileStats = streaming.manager.stats();
+    return {
+      build: BUILD, label: buildLabel(), profile,
+      scene: {url: new URL(sceneUrl, location.href).pathname, version: data.version ?? null, hash: data.sha256 ?? data.hash ?? null},
+      tiles: {mb: Math.round(streaming.manager.totalBytes() / 1048576), built: tileStats.loaded, pending: tileStats.inFlight,
+        held: tileStats.limited, failed: tileStats.failed, retried: tileStats.retried},
+      clock: document.getElementById('city-time')?.value || null,
+    };
+  }));
 }
 
 // Scene format v3 streaming (game/src/tiles.js); tiles are built by tile-build.js in workers.

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {PROFILES, chooseProfile, classify, crashGuard, onPageDiscard, hazeFor, loadRadiusFor} from '../src/device-profile.js';
+import {PROFILES, chooseProfile, classify, crashGuard, onPageDiscard, hazeFor, loadRadiusFor, parentLevelFor} from '../src/device-profile.js';
 import {hintText} from '../src/hud/entry-hint.js';
 
 const desktop = {coarsePointer: false, hover: true, screenShortSide: 1117, deviceMemoryGb: 8, maxTextureSize: 16384};
@@ -10,7 +10,9 @@ const ipad = {coarsePointer: true, hover: false, screenShortSide: 820, deviceMem
 test('the desktop profile keeps the values the viewer had before profiles', () => {
   const high = PROFILES.high;
   for (const d of [6, 40, 84.375, 300, 900, 2500, 40000]) {
-    assert.equal(loadRadiusFor(high, d), Math.max(2700, 32 * d));
+    // Beyond farDetail.beyondMetres the bounded rule takes over (tested below); without it, as before.
+    assert.equal(loadRadiusFor({...high, farDetail: null}, d), Math.max(2700, 32 * d));
+    if (d <= 12000) assert.equal(loadRadiusFor(high, d), Math.max(2700, 32 * d));
     assert.deepEqual(hazeFor(high, d), {near: Math.max(350, 6 * d), far: Math.max(2200, 30 * d)});
   }
   assert.equal(high.pixelRatioMax, 2);
@@ -157,4 +159,19 @@ test('short phone profiles keep less detail than desktop and omit parent tiles',
     assert.ok(loadRadiusFor(short, 900) < loadRadiusFor(desktop, 900));
   }
   assert.ok(desktop.maxParentLevel > 0);
+});
+
+test('the desktop profile bounds its detail when the camera is far from its target', () => {
+  const high = PROFILES.high;
+  // Near views keep the full rule; the far rule is the short desktop radius the massing stands beyond.
+  assert.deepEqual([185, 900, 12000].map(d => loadRadiusFor(high, d)), [5920, 28800, 384000]);
+  assert.deepEqual([12001, 24000, 46000].map(d => loadRadiusFor(high, d)), [4000, 4000, 4000]);
+  assert.deepEqual([900, 12000, 12001, 46000].map(d => parentLevelFor(high, d)), [Infinity, Infinity, 2, 2]);
+  // The haze still reaches the horizon the massing draws.
+  assert.deepEqual(hazeFor(high, 6000), {near: 36000, far: 180000});
+  // Without the rule (no massing to stand beyond it) the profile loads as before.
+  const plain = {...high, farDetail: null};
+  assert.equal(loadRadiusFor(plain, 24000), 768000);
+  assert.equal(parentLevelFor(plain, 24000), Infinity);
+  for (const name of ['low', 'minimal']) assert.equal(PROFILES[name].farDetail, undefined, name);
 });

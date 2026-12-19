@@ -4,6 +4,8 @@
 //        [--gpu metal|default|swiftshader] [--browser chrome|headless-shell|<path>] [--headed] [--uncapped]
 //        [--query trees=two] [--throttle <Mbit/s> [--latency 40] [--start overview|default] [--runs 3] [--linger 0]
 //        [--encoding cf|zstd|br|gzip|none] [--playable-shot <dir>]]
+// The JSON result keeps every field of window.__perf.result: per segment frame intervals, render CPU, gpu (or 'unavailable'),
+// frame cost (CPU render + GPU), long tasks and long animation frames; `overall` pools the route.
 // The city clock is fixed at 12:00 local time (sun up, shadows measured) unless --query sets time=.
 // --throttle measures a cold load instead of the frame loop (docs/MUNICIPAL.md R8): every run uses a fresh
 // browser context (empty HTTP cache) behind a proxy that limits all requests, workers included, to one shared
@@ -54,6 +56,14 @@ try {
     await cdp.send('HeapProfiler.collectGarbage');
     result.js_heap_after_gc_mb = await page.evaluate(() => Math.round(performance.memory.usedJSHeapSize / 1048576));
   } catch {}
+  // The result carries gpu / frame cost per segment and overall (docs: game/README.md, "Measure performance"); one line
+  // on stderr so a run shows them without opening the JSON. GPU time needs EXT_disjoint_timer_query_webgl2.
+  const all = result.overall;
+  if (all) {
+    const gpu = all.gpu === 'unavailable' ? 'gpu unavailable' : `gpu main ${all.gpu.main_median_ms} ms, shadow ${all.gpu.shadow_median_ms ?? '-'} ms`;
+    console.error(`bench: p95 ${all.p95_ms} ms, ${all.frames_over_50_ms} frames over 50 ms, frame cost ${all.frame_cost_median_ms} / ` +
+      `${all.frame_cost_p95_ms} ms (${all.frame_cost_basis}), ${gpu}`);
+  }
   const output = {
     url,
     browser: launchInfo,

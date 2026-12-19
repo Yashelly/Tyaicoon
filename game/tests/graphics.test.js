@@ -155,3 +155,13 @@ test('slow turns suggest a lower preset without changing the current scene', () 
   assert.equal(suggestedPreset(settings({massing: false}), 25), 'low');
   assert.deepEqual(current, settings());
 });
+
+test('the far detail rule applies only to the full desktop preset with distant buildings', () => {
+  assert.deepEqual(settings().profile.farDetail, PROFILES.high.farDetail);
+  assert.equal(settings({massing: false}).profile.farDetail, null);
+  assert.equal(settings({survey: true}).profile.farDetail, null);
+  assert.equal(settings({saved: 'balanced'}).profile.farDetail, null);
+  const state = settings();
+  withoutMassing(state);
+  assert.equal(state.profile.farDetail, null);
+});

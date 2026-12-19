@@ -3,7 +3,7 @@ import {buildingTime,clockFormatter} from './start-time.js';
 
 // First paint only. No imports from the 3D viewer in this inline module.
 export function selectPostcard(settings, params, {survey, reduced, last, index, now}) {
-  if (!settings || survey || reduced || params.has('cam') || params.has('bench') ||
+  if (!settings || survey || reduced || params.has('cam') || params.has('bench') || params.get('perf') === 'report' ||
       params.has('shots') || params.has('walk') || params.has('view') ||
       (params.has('scene') && params.get('scene') !== settings.scene) ||
       (params.has('intro') && params.get('intro') !== '3')) return -1;
