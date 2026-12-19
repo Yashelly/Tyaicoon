@@ -18,7 +18,7 @@ import {createNightStructures} from './night-structures.js';
 import {createCascades} from './cascades.js';
 import {TREE_CASCADE_LAYERS, TREE_LAYERS, treeOptions} from './vegetation.js';
 import {platformPicker} from './transport-stops.js';
-import {facadeName} from './fabric-materials.js';
+import {facadeName, factRows} from './fabric-materials.js';
 import {entryColors} from './building-fabric.js';
 import * as THREE from 'three';
 import { createCameraRig } from './camera-rig.js';
@@ -569,6 +569,7 @@ function updateInspection(feature, sources, modeledRoof, architecture, partial =
     row('Facade model', facadeName(properties.fabric));
     const {rule, evidence: ruleEvidence, review} = properties.fabric;
     if (rule) row('Facade rule', `${rule}${ruleEvidence ? ` (${ruleEvidence})` : ''}${review ? ', needs review' : ''}`);
+    for (const [label, value] of factRows(properties)) row(label, value);
     row('Appearance', 'Openings and unrecorded finishes are illustrative.');
     if (properties.finish) {
       row('Mapped wall color', properties.finish.wall_color);

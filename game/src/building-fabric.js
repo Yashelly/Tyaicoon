@@ -1,11 +1,11 @@
 import * as THREE from 'three';
 import {dormantFacadeTint} from './visible-ruins.js';
-import {mappedColor} from './fabric-materials.js';
+import {mappedColor, renderedAccent, wallOf} from './fabric-materials.js';
 import {fabricRoof} from './fabric-roofs.js';
 import {entryIndexAt, entryTriangles} from './feature-ranges.js';
 import {weldEntries, simplifyEntries, simplifierReady} from './geometry-optimize.js';
 
-export const bayWidths = {plaster: 3.2, brick: 3.0, timber: 2.8, panel: 3.3, office: 2.1, kindergarten: 3.8, school: 5.2, university: 3.5, 'academic-court': 3.3, hall: 6, service: 3.7, shopfront: 4};
+export const bayWidths = {plaster: 3.2, brick: 3.0, timber: 2.8, panel: 3.3, office: 2.1, kindergarten: 3.8, school: 5.2, university: 3.5, 'academic-court': 3.3, hall: 6, service: 3.7, shopfront: 4, rendered: 3.4};
 const tile = ['#9a5841', '#a76249', '#975440', '#8e6051', '#ad6c4a'];
 const sheet = ['#747d7d', '#777771', '#6c797c', '#8b7669'];
 const felt = ['#757877', '#868782', '#7a807e', '#828784'];
@@ -34,7 +34,7 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
   const start = positions.length / 3;
   const {fabric, height_m: height, floors} = feature.properties;
   const {family, roof} = fabric;
-  const shop = family === 'shopfront';
+  const shop = family === 'shopfront', rendered = family === 'rendered';
   const seed = seedFor(feature.id);
   const flat = roof === 'flat';
   const {rings, faces, faceSamples, ends, rise, axis, aboveEave, surfaceNormal, interior, clearance} = fabricRoof(shape, roof, height, {minGrid: roofGrid, detail: roofGrid ? '' : roofDetail});
@@ -44,11 +44,14 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
     : flat ? 'felt' : (family === 'academic-court' || ['plaster', 'brick', 'shopfront'].includes(family) && (seed >>> 12) % 6) ? 'tile' : 'metal');
   const palette = roofFinish === 'felt' ? felt : roofFinish === 'tile' ? tile : sheet;
   const roofColor = new THREE.Color(mappedColor(finish.roof_color) ?? plan?.color ?? palette[(seed >>> 8) % palette.length]);
-  const trim = new THREE.Color(family === 'timber' ? '#cac2aa' : flat ? '#a4a7a3' : '#c9bdab');
-  const plinth = new THREE.Color('#968f83');
+  // A rendered block's parapet or eave band is its accent colour, and its plinth a darker shade of it.
+  const wallColor = mappedColor(finish.wall_color) ? finish.wall_color : mappedColor(fabric.wall_color) ?? finish.wall_color;
+  const accent = rendered ? new THREE.Color(renderedAccent(wallOf(family, seed, wallColor))) : null;
+  const trim = accent ?? new THREE.Color(family === 'timber' ? '#cac2aa' : flat ? '#a4a7a3' : '#c9bdab');
+  const plinth = accent ? accent.clone().multiplyScalar(.8) : new THREE.Color('#968f83');
   const white = new THREE.Color(dormantFacadeTint(feature.properties));
-  const cap = Math.min(0.25, height * 0.06);
-  const plant = !plan && flat && clearance > 3 && height > 7 && ['office', 'panel', 'hall'].includes(family);
+  const cap = Math.min(rendered ? 0.5 : 0.25, height * 0.06);
+  const plant = !plan && flat && clearance > 3 && height > 7 && ['office', 'panel', 'hall', 'rendered'].includes(family);
   const stack = !flat && clearance > 1.4 && height > 4 && ['plaster', 'brick', 'timber', 'shopfront'].includes(family);
   const relief = Math.max(plant ? .8 : 0, ...(plan?.runs ?? []).map(run => run.rise_m));
   const eave = base + height - rise - relief;
@@ -208,7 +211,7 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
   }
   return {
     start, wallEnd: wallVertices, groundEnd, end: positions.length / 3, surfaceStart, surfaceNormals,
-    family, seed, roofFinish, wallColor: mappedColor(finish.wall_color) ? finish.wall_color : mappedColor(fabric.wall_color) ?? finish.wall_color,
+    family, seed, roofFinish, wallColor,
     roofDeckY: flat ? eave - cap * .6 : eave, modeledRoof: !flat,
   };
 }
