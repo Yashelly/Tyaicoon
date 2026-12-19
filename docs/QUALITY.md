@@ -53,6 +53,7 @@ Repeat on a second district and a cached rebuild. Review ordinary roofs, one lan
 | --- | --- | --- |
 | Navigation and drawing | `start`, `base`, `camera`, `mobile`, `roofs`, `district-ground` | Local viewer, clock, camera and viewport |
 | Streaming and scale | `baked`, `impostors`, `parent-costs`, `tile-release`, `worker-scale` | Tiles, appropriate baked assets, test path or network |
+| Geometry cost | `triangles` | A built tile bundle for the offline audit; a local preview and viewport for `--url`. See [the geometry audit](GEOMETRY-AUDIT.md) |
 | Local objects | `advertising`, `card-walk`, `cards`, `fountains`, `monuments`, `structures` | Area IDs, story fixtures, inventory and reviewed targets |
 | Lane behaviour | `junction-conflicts`, `permitted-left`, `signal-greens`, `traffic-density`, `traffic-liveness`, `traffic-onset` | Network, demand and observation window. The left-turn example is synthetic |
 | Service | `followed-transit`, `plan-lateness`, `transit-articulation`, `transit-carriageway`, `transit-gaps`, `transit-holds` | Service date, timetable, fleet, lane network and representative trips |

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {tileFrame, computeTile, statuses, courtMaterial, deckWay, streetBlind} from './geometry.js';
+import {geometryReady} from './geometry-optimize.js';
 import {makeStreetSpace, createStreetMaterials, streetInstanceGeometry} from './street-space.js';
 import {streamedVegetation, vegetationResources} from './vegetation.js';
 import {landCoverMaterial, landCoverGrain, terrainParcels, parcelRaster} from './land-cover.js';
@@ -84,12 +85,15 @@ export function tileInfo(manifest = {}, {parcels = 'scene'} = {}) {
     ground = {x0, z0, x1, z1, columns: Math.max(2, columns), rows: Math.max(2, rows), bbox: manifest.bbox,
       raster: [Math.max(2, Math.ceil(width * scale)), Math.max(2, Math.ceil(depth * scale))]};
   }
+  // Optional simplification of leaf roofs (geometry-optimize.js): metres of position error, absent or 0 = off.
+  const roofTolerance = manifest.geometry?.roof_tolerance_m;
   return {
     origin, center, ground,
     tile_size_m: manifest.tile_size_m ?? 500,
     bbox: manifest.bbox ?? null,
     datum_m: manifest.terrain?.datum_m ?? null,
     land_cover: manifest.totals ? (manifest.totals.land_cover ?? 0) > 0 : undefined,
+    ...(roofTolerance > 0 ? {roofTolerance} : {}),
   };
 }
 
@@ -432,11 +436,11 @@ function* makeTileSteps(computed, tile, shared, {info = tile.v1 ? tileInfo(tile.
         geometry: made, material: material(item.material), heightMaterial: item.heightMaterial ? material(item.heightMaterial) : null,
         heightColors: item.heightColors && !leanTiles ? new THREE.BufferAttribute(item.heightColors, 3) : null, onUpload: tile.v1 ? null : releaseArray,
         assumed: item.assumed, receiveShadow: item.receiveShadow, role: item.role,
-        entries: Array.from(item.entries, index => entries[index]), ends: item.ends,
+        entries: Array.from(item.entries, index => entries[index]), ends: item.ends, vertexEnds: item.vertexEnds,
       });
       if (item.material === 'fabric:wall') {
         if (nightLook.profiles) noteHousing(mesh.userData.entries.map(entry => entry.feature));
-        addWindowAttributes(made,mesh.userData.entries,item.ends);
+        addWindowAttributes(made,mesh.userData.entries,item.ends,item.vertexEnds);
       }
       group.add(mesh);
       lists.buildings.push(mesh);
@@ -871,7 +875,8 @@ export function createTileBuilder({manifest = {}, shared = createSharedResources
     const info = tile?.v1 ? tileInfo(tile.manifest) : leanTiles ? {...shared.info, lean: true} : shared.info;
     if (signal?.aborted) return Promise.reject(abortError());
     if (!useWorkers) {
-      return new Promise(resolve => setTimeout(resolve, 0)).then(() => {
+      return new Promise(resolve => setTimeout(resolve, 0)).then(async () => {
+        if (info.roofTolerance > 0) await geometryReady();
         if (signal?.aborted) throw abortError();
         return buildTileSync(tile, shared, info);
       });

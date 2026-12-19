@@ -8,6 +8,7 @@ import { computeVegetation, packVegetation } from './vegetation.js';
 import { surface } from './terrain-palette.js';
 import { plazaLayout } from './plaza-material.js';
 import { ordinaryBuilding, appendOrdinaryBuilding, createBuildingBatches } from './building-fabric.js';
+import { weldEntries } from './geometry-optimize.js';
 import { fabricLayers } from './fabric-materials.js';
 import { landmarkGeometry, createLandmarkBatches } from './architecture.js';
 import { geometryFor as buildV1 } from './tile-build.js';
@@ -194,7 +195,7 @@ const SECTION = 2 ** 24;
 // courts, building meshes with fittings, geography surfaces) is merged with the others of the same material,
 // shadow flags and lighting receiver into one draw. Parents are not picked, so per-feature meshes are not
 // needed there.
-function tileOutput(tile, vegetationSource, {merge = false} = {}) {
+function tileOutput(tile, vegetationSource, {merge = false, indexed = false, lean = false} = {}) {
   const refs = new Map();
   [tile.buildings ?? [], tile.geography ?? [], tile.context ?? [], vegetationSource ?? []].forEach((list, section) =>
     list.forEach((feature, index) => { if (!refs.has(feature)) refs.set(feature, section * SECTION + index); }));
@@ -221,7 +222,9 @@ function tileOutput(tile, vegetationSource, {merge = false} = {}) {
         return;
       }
       if (!geometry.boundingSphere) geometry.computeBoundingSphere();
-      items.push({type: 'mesh', geometry: packGeometry(geometry), material, ...options});
+      // Single meshes are one entry: their vertices are welded as a whole, the triangles keep their order.
+      const pack = packGeometry(geometry);
+      items.push({type: 'mesh', geometry: indexed && options.type === undefined ? indexPack(pack, null, {normalBytes: lean ? 3 : 12}).pack : pack, material, ...options});
     },
     // Appends the merged meshes; called once, after everything else was emitted.
     flush() {
@@ -261,6 +264,22 @@ function tileOutput(tile, vegetationSource, {merge = false} = {}) {
   }
 }
 
+// A packed non-indexed geometry as an indexed one (geometry-optimize.js weldEntries): `ends` are the cumulative triangle
+// counts of its entries (default one entry), whose vertices are welded separately. Returns {pack, vertexEnds}; the
+// pack is returned as it is when it is indexed already, is not a triangle list, or welding does not make it smaller
+// (strips of separate quads with per-quad normals share almost nothing, and the index costs six bytes a triangle).
+// `normalBytes`: what a normal costs once the worker has narrowed it (3 on the lean profile, else 12).
+export function indexPack(pack, ends = null, {normalBytes = 12} = {}) {
+  const position = pack.attributes.position;
+  const count = position ? position.array.length / 3 : 0;
+  if (pack.index || !count || count % 3) return {pack, vertexEnds: null};
+  const {attributes, index, vertexEnds} = weldEntries(pack.attributes, ends ?? [count / 3]);
+  const bytes = (set, vertices) => Object.entries(set).reduce((sum, [name, {array, itemSize}]) =>
+    sum + (name === 'normal' && itemSize === 3 && array instanceof Float32Array ? normalBytes : array.BYTES_PER_ELEMENT * itemSize) * vertices, 0);
+  if (bytes(attributes, attributes.position.array.length / 3) + index.byteLength >= bytes(pack.attributes, count)) return {pack, vertexEnds: null};
+  return {pack: {...pack, attributes, index}, vertexEnds};
+}
+
 export function packGeometry(geometry) {
   const attributes = {};
   for (const [name, attribute] of Object.entries(geometry.attributes)) {
@@ -297,7 +316,10 @@ export function computeTile(tile, info = {}, {decksOnly = false} = {}) {
   // Context features (neighbouring tiles' streets) feed queries and deck profiles but emit nothing.
   const geography = tile.context?.length ? [...(tile.geography ?? []), ...tile.context] : tile.geography ?? [];
   const vegetationSource = tile.vegetation ?? tile.geography ?? [];
-  const out = decksOnly ? {use: key => key, ref: () => -1, param() {}} : tileOutput(tile, vegetationSource, {merge: Boolean(info.level)});
+  // Leaves are indexed (geometry-optimize.js); HLOD parents stay triangle soup, the form their baked files encode
+  // (hlod-bake.js), and so does a version 1 scene (Survey). info.indexed === false asks a leaf for soup too (tests).
+  const indexed = !info.level && !frame.v1 && info.indexed !== false;
+  const out = decksOnly ? {use: key => key, ref: () => -1, param() {}} : tileOutput(tile, vegetationSource, {merge: Boolean(info.level), indexed, lean: Boolean(info.lean)});
   const {use, ref} = out;
   // Landmarks, memorials, overlay shells and facades: one batch per shared material and flag set
   // (architecture.js createLandmarkBatches). HLOD parents merge them like every other single mesh.
@@ -1281,7 +1303,7 @@ export function computeTile(tile, info = {}, {decksOnly = false} = {}) {
   const statusKey = status => Object.hasOwn(statuses, status) ? status : 'Estimated';
   // Raycasts in addRoofRuns read only the material side.
   const castSide = {status: {side: THREE.FrontSide}, shell: {side: THREE.DoubleSide}};
-  const batches = createBuildingBatches({heightColors: !info.lean});
+  const batches = createBuildingBatches({heightColors: !info.lean, indexed, roofTolerance: indexed ? info.roofTolerance ?? 0 : 0});
   const fabricOut = {positions: [], uvs: [], colors: []};
   function flatBuilding(shape, base, height) {
     const geometry = new THREE.ExtrudeGeometry(shape, { depth: height, bevelEnabled: false });
@@ -1366,7 +1388,7 @@ export function computeTile(tile, info = {}, {decksOnly = false} = {}) {
           use('fabric');
           batches.add(batches.batchFor(`wall|${assumed}`, 'fabric:wall', {assumed, role: 0, heightMaterial: 'heightVertex', layered: true}),
             entry, source, part.start, part.wallEnd, {...options, layer: wallLayer});
-          batches.add(batches.batchFor(`roof|${assumed}`, 'fabric:roof', {assumed, role: 1, heightMaterial: 'heightVertex', layered: true}),
+          batches.add(batches.batchFor(`roof|${assumed}`, 'fabric:roof', {assumed, role: 1, heightMaterial: 'heightVertex', layered: true, simplify: true}),
             entry, source, part.wallEnd, part.end, {...options, layer: roofLayer});
           continue;
         }
@@ -1418,6 +1440,7 @@ export function computeTile(tile, info = {}, {decksOnly = false} = {}) {
         receiveShadow: record.receiveShadow, role: record.role,
         heightColors: record.heightColors?.array ?? null,
         entries: Int32Array.from(indices), ends: Float64Array.from(record.ends),
+        ...(record.vertexEnds ? {vertexEnds: Int32Array.from(record.vertexEnds)} : {}),
       });
     }
     const table = {refs: new Int32Array(entries.size), modeledRoof: new Uint8Array(entries.size)};
@@ -1488,7 +1511,7 @@ export function computeTile(tile, info = {}, {decksOnly = false} = {}) {
   const entries = addBuildings((tile.buildings ?? []).filter(f => !shelterBuildings.has(f.id)));
   const landmarkTable = flushLandmarks();
   out.flush();
-  const finished = finishTile(out, {sparseTrees: info.lean || !!info.level,
+  const finished = finishTile(out, {indexed, sparseTrees: info.lean || !!info.level,
     frame, hasTerrain, landCover, plazas, entries, landmarks: landmarkTable, fabric: fabric.table(), street, trees, decks, adPaving,
     counts: {buildings: tile.buildings?.length ?? 0, geography: tile.geography?.length ?? 0,
       context: tile.context?.length ?? 0, trees: trees.reduce((sum, cell) => sum + cell.entries.length, 0)},
@@ -1498,7 +1521,7 @@ export function computeTile(tile, info = {}, {decksOnly = false} = {}) {
 }
 
 // Typed arrays for the street space, vegetation and deck results, bounds and counts; see packStreet.
-function finishTile(out, {sparseTrees, frame, hasTerrain, landCover, plazas, entries, landmarks, fabric, street, trees, decks, adPaving, counts}) {
+function finishTile(out, {indexed, sparseTrees, frame, hasTerrain, landCover, plazas, entries, landmarks, fabric, street, trees, decks, adPaving, counts}) {
   const {ref} = out;
   const bounds = new THREE.Box3();
   const box = new THREE.Box3();
@@ -1528,7 +1551,10 @@ function finishTile(out, {sparseTrees, frame, hasTerrain, landCover, plazas, ent
     surfaces: surfaces.map(({kind, geometry, features, ends}) => {
       addGeometry(geometry);
       triangles += geometry.attributes.position.count / 3;
-      return {kind, geometry: packGeometry(geometry), features: Int32Array.from(features, ref), ends: Float64Array.from(ends)};
+      // Each mapped feature's run of triangles is one entry; indexed surfaces also give its vertex run.
+      const {pack, vertexEnds} = indexed ? indexPack(packGeometry(geometry), ends) : {pack: packGeometry(geometry), vertexEnds: null};
+      return {kind, geometry: pack, features: Int32Array.from(features, ref), ends: Float64Array.from(ends),
+        ...(vertexEnds ? {vertexEnds} : {})};
     }),
     furniture: furniture.map(({kind, matrices, features}) => {
       addInstances(matrices);

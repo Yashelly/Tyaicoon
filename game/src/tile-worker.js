@@ -8,6 +8,7 @@
 // game/scripts/bake-parents.mjs wrote at build time instead; when that fails (missing file, another generator)
 // the answer is {id, bakedFailed: reason} and the builder asks again without `baked`.
 import {computeTile, transferables} from './geometry.js';
+import {geometryReady} from './geometry-optimize.js';
 import {parcelRaster, terrainParcels} from './land-cover.js';
 import {parentOutput, decodeBaked} from './hlod-bake.js';
 import {compactNormals, packTreeStubs, wrapV1} from './tile-build.js';
@@ -113,6 +114,8 @@ self.onmessage = async ({data}) => {
       tile = wrapV1(scene);
       fetchMs = performance.now() - t0;
     }
+    // A scene that sets info.roofTolerance loads the roof simplifier (meshoptimizer wasm) here, once per worker.
+    if (info.roofTolerance > 0) await geometryReady();
     const t1 = performance.now();
     const result = computeTile(tile, info);
     const t2 = performance.now();

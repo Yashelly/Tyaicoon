@@ -153,6 +153,9 @@ export default defineConfig(({command}) => {
     server: {host:'127.0.0.1'},
     // Keep worker URLs relative to the installed package in development.
     optimizeDeps: {exclude:['three-mesh-bvh']},
+    // Workers are classic scripts, which cannot be split into chunks: the roof simplifier that the tile worker loads
+    // with import() (geometry-optimize.js) is bundled into it. `worker.format: 'es'` would keep it a lazy chunk.
+    worker: {rollupOptions: {output: {inlineDynamicImports: true}}},
     define: build ? {__TILE_GENERATOR__: JSON.stringify(generatorHash()), __BUILD__: JSON.stringify(build)} : {},
     plugins: [demoSite(),startPageScript(opening, initialClock), ...(build ? [{
       name: 'version-file',
