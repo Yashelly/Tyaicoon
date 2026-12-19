@@ -240,6 +240,8 @@ export function createCameraRig(camera, domElement, options = {}) {
   // (nearest distance, no look above the horizon, no roll, collisions, bounds) do not hold here. Dragging turns the
   // head, the wheel and + / - change the lens, WASD walk, Page Up / Page Down rise and sink. Escape or any flight leaves.
   const LENS = [2, 110];
+  const EYE = 0.4;                  // the lowest a held camera stands above the terrain, metres
+  const RETURN = {distance: 400, polar: MathUtils.degToRad(50)};   // the map view that release() returns to
   function setLens(fov) {
     camera.fov = MathUtils.clamp(fov, LENS[0], LENS[1]);
     camera.updateProjectionMatrix();
@@ -247,9 +249,10 @@ export function createCameraRig(camera, domElement, options = {}) {
   }
   // The target is the ground point in the middle of the picture, or a point ahead when the sky is there: streaming,
   // haze and shadows read it.
-  function aim(position) {
+  function aim({x, y, z}) {
+    const ground = settings.groundHeight(x, z), position = {x, y: Math.max(y, ground + EYE), z};
     const forward = offsetFrom(-1, azimuth, polar);
-    const hit = groundHit(position, forward, settings.groundHeight, {maxDistance: 3000, startHeight: settings.groundHeight(position.x, position.z)});
+    const hit = groundHit(position, forward, settings.groundHeight, {maxDistance: 3000, startHeight: ground});
     distance = MathUtils.clamp(hit && !hit.clamped ? hit.distance : 600, 5, 3000);
     target.set(position.x + forward.x * distance, position.y + forward.y * distance, position.z + forward.z * distance);
     writeCamera();
@@ -265,6 +268,8 @@ export function createCameraRig(camera, domElement, options = {}) {
     aim({x: position.x, y: position.y, z: position.z});
     rig.dispatchEvent({type: 'hold', held: true});
   }
+  // Leave for the map view, centred on the ground where the photographer stood and turned the same way. A flight
+  // (`place` false) sets its own pose.
   function release(place = true) {
     if (!held) return;
     const {fov} = held;
@@ -272,6 +277,9 @@ export function createCameraRig(camera, domElement, options = {}) {
     camera.fov = fov;
     camera.updateProjectionMatrix();
     if (place) {
+      const {x, z} = camera.position;
+      target.set(x, settings.groundHeight(x, z), z);
+      ({distance, polar} = RETURN);
       clampLimits();
       writeCamera();
       resolve();

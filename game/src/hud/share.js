@@ -40,6 +40,13 @@ export function decodePhoto(text) {
   return {lon, lat, height, heading: wrap360(heading) * rad, tilt: tilt * rad, fov, roll: roll * rad};
 }
 
+// The `photo` values of a held camera (camera-rig.js held); null in the ordinary map view.
+export function photoOf(held, model) {
+  if (!held) return null;
+  const {position: {x, y, z}, ...look} = held, [lon, lat] = model.unproject(x, z);
+  return {lon, lat, height: Math.max(0, y - model.elevation(x, z)), ...look};
+}
+
 export const validTime = text => typeof text === 'string' && TIME.test(text);
 
 // The URL for the present view: only `cam` and `time` change; every other parameter stays. `time: null` (the city is

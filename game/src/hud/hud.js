@@ -9,7 +9,7 @@ import {createPlaceSearch} from './place-search.js';
 import {createTimeControl} from './time-control.js';
 import {installGraphics} from './graphics.js';
 import {createLabelLayer, streetAnchors} from './labels.js';
-import {shareUrl, shareView} from './share.js';
+import {photoOf, shareUrl, shareView} from './share.js';
 import {citySettings} from '../city-settings.js';
 import {anchorFor, footprintsOf} from './landmark-anchor.js';
 
@@ -90,12 +90,7 @@ export function createHud({data, params, element, controls, camera, canvas, mode
     return {lon, lat, distance: pose.distance, azimuth: pose.azimuth, polar: pose.polar};
   }
   // A camera on a tripod (camera-rig.js hold) travels as `photo`; null in the ordinary map view.
-  function currentPhoto() {
-    const held = controls.held?.();
-    if (!held) return null;
-    const {position: {x, y, z}, ...look} = held, [lon, lat] = model.unproject(x, z);
-    return {lon, lat, height: Math.max(0, y - model.elevation(x, z)), ...look};
-  }
+  const currentPhoto = () => photoOf(controls.held?.(), model);
   // The hour travels only when it is a chosen hour; a link made while the city is live opens live.
   function currentUrl() {
     const url = shareUrl(location.href, {camera: currentCamera(), photo: currentPhoto(), time: !clock ? undefined : time?.live() ? null : clock.time(), names: namesOn});

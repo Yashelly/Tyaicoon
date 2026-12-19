@@ -30,7 +30,7 @@ import { createSelectionName } from './hud/selection-name.js';
 import { selectableType, describe as describeSelection, nearestOnLine, isClick } from './hud/selectable.js';
 import { footprintsOf, roofCentre, tallestPart } from './hud/landmark-anchor.js';
 import { createHud } from './hud/hud.js';
-import { decodeCamera, decodePhoto } from './hud/share.js';
+import { decodeCamera, decodePhoto, photoOf } from './hud/share.js';
 import { createBaseLayer, releaseBaseWorker, warmBaseWorker } from './base-layer.js';
 import { setGroundPatch, setNearGround } from './land-cover.js';
 import { createNearGround } from './near-ground.js';
@@ -2729,18 +2729,12 @@ async function loadViewer(data, baseUrl) {
     const [x, z] = model.project([lon, lat]);
     controls.hold({position: {x, y: model.elevation(x, z) + height, z}, ...look});
   };
-  const standingAt = () => {
-    const held = controls.held();
-    if (!held) return null;
-    const {position: {x, y, z}, ...look} = held, [lon, lat] = model.unproject(x, z);
-    return {lon, lat, height: Math.max(0, y - model.elevation(x, z)), ...look};
-  };
   if (sharedPhoto) standAt(sharedPhoto);
   // Camera hooks for scripted input tests and camera-path captures (game/scripts/check-camera.mjs,
   // camera-path.mjs). Coordinates are CSS pixels of the page and scene metres.
   window.__viewer.camera = {
     stand: photo => standAt(photo),
-    standing: () => standingAt(),
+    standing: () => photoOf(controls.held(), model),
     mode: surveyMode ? 'survey' : 'game',
     hud,
     experience: {...experience, manifest: data.experience ?? null},
