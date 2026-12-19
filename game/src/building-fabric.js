@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import {dormantFacadeTint} from './visible-ruins.js';
-import {mappedColor, renderedAccent, wallOf} from './fabric-materials.js';
+import {mappedColor, renderedTones, wallOf} from './fabric-materials.js';
 import {fabricRoof} from './fabric-roofs.js';
 import {entryIndexAt, entryTriangles} from './feature-ranges.js';
 import {weldEntries, simplifyEntries, simplifierReady} from './geometry-optimize.js';
@@ -44,13 +44,21 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
     : flat ? 'felt' : (family === 'academic-court' || ['plaster', 'brick', 'shopfront'].includes(family) && (seed >>> 12) % 6) ? 'tile' : 'metal');
   const palette = roofFinish === 'felt' ? felt : roofFinish === 'tile' ? tile : sheet;
   const roofColor = new THREE.Color(mappedColor(finish.roof_color) ?? plan?.color ?? palette[(seed >>> 8) % palette.length]);
-  // A rendered block's parapet or eave band is its accent colour, and its plinth a darker shade of it.
+  // A rendered block's parapet and eave band are a near-neutral cap tone and its plinth a muted grey-brown, both
+  // derived from the wall (renderedTones). The bands sample the wall texture at its corner and multiply it by their
+  // vertex colour, so the colour is the tone divided by the wall, which makes the tone the colour that is seen.
   const wallColor = mappedColor(finish.wall_color) ? finish.wall_color : mappedColor(fabric.wall_color) ?? finish.wall_color;
-  const accent = rendered ? new THREE.Color(renderedAccent(wallOf(family, seed, wallColor))) : null;
-  const trim = accent ?? new THREE.Color(family === 'timber' ? '#cac2aa' : flat ? '#a4a7a3' : '#c9bdab');
-  const plinth = accent ? accent.clone().multiplyScalar(.8) : new THREE.Color('#968f83');
+  const tones = rendered ? renderedTones(wallOf(family, seed, wallColor)) : null;
+  const texel = rendered ? new THREE.Color(wallOf(family, seed, wallColor)) : null;
+  const seen = tone => {
+    const c = new THREE.Color(tone);
+    return c.setRGB(Math.min(1, c.r / Math.max(texel.r, .02)), Math.min(1, c.g / Math.max(texel.g, .02)), Math.min(1, c.b / Math.max(texel.b, .02)));
+  };
+  const trim = tones ? seen(tones.cap) : new THREE.Color(family === 'timber' ? '#cac2aa' : flat ? '#a4a7a3' : '#c9bdab');
+  const plinth = tones ? seen(tones.plinth) : new THREE.Color('#968f83');
+  const parapetFace = tones ? trim.clone().multiplyScalar(.85) : plinth;
   const white = new THREE.Color(dormantFacadeTint(feature.properties));
-  const cap = Math.min(rendered ? 0.5 : 0.25, height * 0.06);
+  const cap = Math.min(rendered ? 0.3 : 0.25, height * 0.06);
   const plant = !plan && flat && clearance > 3 && height > 7 && ['office', 'panel', 'hall', 'rendered'].includes(family);
   const stack = !flat && clearance > 1.4 && height > 4 && ['plaster', 'brick', 'timber', 'shopfront'].includes(family);
   const relief = Math.max(plant ? .8 : 0, ...(plan?.runs ?? []).map(run => run.rise_m));
@@ -106,7 +114,7 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
       const inset = new THREE.Vector2(a.y - b.y, b.x - a.x).multiplyScalar(left * .20 / length);
       const innerA = a.clone().add(inset), innerB = b.clone().add(inset);
       for (const p of [a,b,innerA,b,innerB,innerA]) vertex(p,eave,0,0,trim);
-      quad(innerA,innerB,eave-cap,eave-cap,eave,eave,plinth);
+      quad(innerA,innerB,eave-cap,eave-cap,eave,eave,parapetFace);
     }
   }
   // Offset a single entrance from the exterior wall so it remains visible at street level.
@@ -168,7 +176,8 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
   }
   for (const [a, b] of ends) {
     const ha = aboveEave(a), hb = aboveEave(b);
-    if (ha + hb > 0.001) quad(a, b, eave, eave, eave + ha, eave + hb, trim);
+    // A rendered gable end is wall, not trim.
+    if (ha + hb > 0.001) quad(a, b, eave, eave, eave + ha, eave + hb, rendered ? white : trim);
   }
   const surfaceStart = positions.length / 3;
   let sampleIndex = 0;

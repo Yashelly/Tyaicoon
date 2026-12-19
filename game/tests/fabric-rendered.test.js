@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import * as THREE from 'three';
 import {appendOrdinaryBuilding, bayWidths, ordinaryBuilding} from '../src/building-fabric.js';
-import {facadeName, fabricLayers, factRows, familyNames, paintFacade, palettes, renderedAccent, wallOf} from '../src/fabric-materials.js';
+import {facadeName, fabricLayers, factRows, familyNames, paintFacade, palettes, renderedAccent, renderedTones, wallOf} from '../src/fabric-materials.js';
 
 const path = coords => coords.map(([x, y]) => new THREE.Vector2(x, y));
 const rect = (length = 24, depth = 16) => new THREE.Shape(path([[0, 0], [length, 0], [length, depth], [0, depth]]));
@@ -62,15 +62,21 @@ test('the rendered palette is the harness palette and every colour is a light pa
   }
 });
 
-test('the accent is a darker shade of the wall colour with its hue', () => {
+test('the accent is a muted, slightly deeper shade of the wall; the cap is near neutral and the plinth a muted grey-brown', () => {
   for (const wall of [...palettes.rendered, '#ffffff', '#a1b2c3', 'red']) {
-    const accent = renderedAccent(wall);
-    assert.match(accent, /^#[0-9a-f]{6}$/);
-    const a = hsl(accent), w = hsl(wall);
+    const {accent, cap, plinth} = renderedTones(wall);
+    assert.equal(renderedAccent(wall), accent);
+    for (const tone of [accent, cap, plinth]) assert.match(tone, /^#[0-9a-f]{6}$/);
+    const a = hsl(accent), w = hsl(wall), c = hsl(cap), p = hsl(plinth);
     assert.ok(a.l < w.l + 1e-9 && a.l >= 0.2, `${wall} -> ${accent}`);
+    assert.ok(a.s <= 0.43 && a.s <= w.s * 1.1 + 0.03 + 0.01, `${wall} -> ${accent} is never neon`);
     if (w.s > 0.1 && w.l > 0.5) {
-      assert.ok(w.l - a.l > 0.15, `${wall} -> ${accent} is clearly darker`);
+      assert.ok(w.l - a.l > 0.08 && w.l - a.l < 0.25, `${wall} -> ${accent} is a step deeper, not a dark outline`);
       assert.ok(Math.abs(a.h - w.h) < 0.02 || Math.abs(Math.abs(a.h - w.h) - 1) < 0.02, `${wall} -> ${accent} keeps the hue`);
+    }
+    if (w.l > 0.6) {
+      assert.ok(c.s < 0.1 && c.l < w.l, `${wall} -> cap ${cap} is near neutral and darker than the wall`);
+      assert.ok(p.s < 0.15 && p.l < a.l, `${wall} -> plinth ${plinth} is a muted grey-brown darker than the accent`);
     }
   }
 });
@@ -89,11 +95,22 @@ test('a rendered block builds under every roof and storey count and stays inside
   }
 });
 
-test('the parapet and plinth carry the accent, a flat roof gets a parapet and a roof plant like the panel block', () => {
-  const wall = '#c4d1da', accent = new THREE.Color(renderedAccent(wall));
+// The bands multiply their vertex colour by the wall texel, so the colour seen is the vertex colour times the wall.
+const seenColors = (out, wall) => {
+  const w = new THREE.Color(wall), seen = new Set();
+  for (let i = 0; i < out.colors.length; i += 3) {
+    seen.add(new THREE.Color(out.colors[i] * w.r, out.colors[i + 1] * w.g, out.colors[i + 2] * w.b).getHexString(THREE.SRGBColorSpace));
+  }
+  return seen;
+};
+
+test('the parapet is a thin neutral cap and the plinth a grey-brown, a flat roof gets a roof plant like the panel block', () => {
+  const wall = '#c4d1da', tones = renderedTones(wall);
   const {out} = build('rendered', 'flat', 15, 5, rect(), {wall_color: wall});
-  assert.ok(hasColor(out, accent), 'accent trim');
-  assert.ok(hasColor(out, accent.clone().multiplyScalar(.8)), 'accent plinth');
+  const seen = seenColors(out, wall);
+  assert.ok(seen.has(tones.cap.slice(1)), 'cap tone, as seen');
+  assert.ok(seen.has(tones.plinth.slice(1)), 'plinth tone, as seen');
+  assert.ok(!hasColor(out, new THREE.Color(tones.accent)), 'the accent stays in the texture, not in the bands');
   const ys = family => build(family, 'flat', 15, 5).out.positions.filter((_, i) => i % 3 === 1);
   const parapet = ys('rendered').filter(y => y > 15.2 && y < 16.8);
   assert.ok(parapet.length > 0);
@@ -103,8 +120,28 @@ test('the parapet and plinth carry the accent, a flat roof gets a parapet and a 
     const {out, part} = build(family, 'flat', 15, 5);
     return Math.max(...out.positions.filter((_, i) => i % 3 === 1).slice(part.start, part.wallEnd));
   };
-  assert.ok(eave('rendered') < eave('panel') - 0.2, 'a deeper parapet than the panel block');
+  assert.ok(eave('rendered') >= eave('panel') - 0.1 && eave('rendered') <= eave('panel'), 'a parapet about as thin as the panel block, not heavier');
   assert.ok(build('rendered', 'flat', 15, 5).part.end > build('rendered', 'flat', 5, 2).part.end - 1, 'plant on a tall block');
+});
+
+test('a pitched rendered roof has wall-coloured gable ends and a neutral eave band, never the accent', () => {
+  const wall = '#cfdcc6', tones = renderedTones(wall);
+  for (const roof of ['gabled', 'hipped']) {
+    const {out} = build('rendered', roof, 14, 4, rect(), {wall_color: wall});
+    const seen = seenColors(out, wall);
+    assert.ok(seen.has(tones.cap.slice(1)), `${roof}: eave band is the cap tone`);
+    assert.ok(!hasColor(out, new THREE.Color(tones.accent)), `${roof}: no accent in the geometry`);
+  }
+  // The gable ends are the last quads before the roof surface: two triangles each on the two ends of a gabled roof.
+  const endColors = (family, roof) => {
+    const {out, part} = build(family, roof, 14, 4, rect(), {wall_color: wall});
+    const colors = [];
+    for (let v = part.surfaceStart - 12; v < part.surfaceStart; v++) colors.push(new THREE.Color(out.colors[3 * v], out.colors[3 * v + 1], out.colors[3 * v + 2]));
+    return colors;
+  };
+  const ends = endColors('rendered', 'gabled'), white = new THREE.Color('#ffffff');
+  assert.ok(ends.every(c => Math.abs(c.r - white.r) + Math.abs(c.g - white.g) + Math.abs(c.b - white.b) < 1e-6), 'gable ends take the wall (white vertex colour on the wall texture)');
+  assert.ok(endColors('panel', 'gabled').some(c => Math.abs(c.r - 1) + Math.abs(c.g - 1) + Math.abs(c.b - 1) > 1e-3), 'other families keep their trim on the gable ends');
 });
 
 test('fabric.wall_color is the wall of a rendered block, loses to a mapped colour, and the layer follows it', () => {
@@ -115,7 +152,7 @@ test('fabric.wall_color is the wall of a rendered block, loses to a mapped colou
   assert.equal(wallColor(undefined, {}), undefined);
   const accentOf = extra => {
     const {out} = build('rendered', 'flat', 12, 4, rect(), extra);
-    return hasColor(out, new THREE.Color(renderedAccent(extra.wall_color)));
+    return seenColors(out, extra.wall_color).has(renderedTones(extra.wall_color).cap.slice(1));
   };
   assert.ok(accentOf({wall_color: '#a1b2c3'}));
   assert.ok(accentOf({wall_color: '#ead9a8'}));

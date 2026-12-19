@@ -50,13 +50,22 @@ export function factRows(properties) {
 // A family whose wall is two textures: its ground floor, and the storeys above it (building-fabric.js).
 const upperFamilies = {shopfront: 'shopfront-upper'};
 
-// The darker accent of a rendered block: the wall colour's hue, a little more saturated and clearly darker.
-// It colours the vertical panels in the texture and the parapet and plinth bands in the geometry (building-fabric.js).
-export function renderedAccent(wall) {
+// The tones of a rendered block, all derived from its wall colour and all calm: the accent is a pastel one
+// step deeper than the wall (the same hue, saturation only slightly raised), the parapet cap is nearly neutral and a
+// little darker than the wall, the plinth a muted grey-brown clearly darker than the wall. The accent colours the
+// vertical panels in the texture; the cap and plinth are the final colours of the geometry bands (building-fabric.js
+// divides them by the wall texel, because the bands sample the wall texture and multiply it by their vertex colour).
+export function renderedTones(wall) {
   const hsl = {};
   new THREE.Color(wall).getHSL(hsl, THREE.SRGBColorSpace);
-  return '#' + new THREE.Color().setHSL(hsl.h, Math.min(0.75, hsl.s * 1.3 + 0.05), Math.max(0.22, hsl.l - 0.26), THREE.SRGBColorSpace).getHexString(THREE.SRGBColorSpace);
+  const hex = (h, s, l) => '#' + new THREE.Color().setHSL(h, s, l, THREE.SRGBColorSpace).getHexString(THREE.SRGBColorSpace);
+  return {
+    accent: hex(hsl.h, Math.min(0.42, hsl.s * 1.1 + 0.03), Math.max(0.2, hsl.l - 0.15)),
+    cap: hex(hsl.h, hsl.s * 0.15, Math.max(0.2, Math.min(0.78, hsl.l - 0.1))),
+    plinth: hex(0.1, 0.08, Math.max(0.2, Math.min(0.55, hsl.l - 0.26))),
+  };
 }
+export const renderedAccent = wall => renderedTones(wall).accent;
 
 export const wallOf = (family, seed, wallColor) => mappedColor(wallColor) ?? palettes[family][seed % palettes[family].length];
 
