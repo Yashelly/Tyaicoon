@@ -181,6 +181,9 @@ if (params.get('traffic') === '0') Object.assign(profile, {traffic: false, trans
 // farther out. Keep the two older modes as explicit comparisons.
 // ?cars=0 (phones) still turns road traffic off altogether.
 if (params.get('cars') === '0' && profile.leanTiles) Object.assign(profile, {traffic: false});
+// Kerbs, markings and wires narrower than this many pixels are hidden per leaf (thin-visibility.js); the profile decides,
+// ?thinStreet=<pixels> overrides it for review (0: off).
+const thinStreetPixels = params.has('thinStreet') ? Math.max(0, Number(params.get('thinStreet')) || 0) : profile.thinStreetMinPixels ?? 0;
 
 // Flight recorder (flight-recorder.js): phones keep their last tile events in sessionStorage; after a kill the
 // next load shows them in ?perf=1. The desktop profile records nothing.
@@ -1434,6 +1437,7 @@ async function loadViewer(data, baseUrl) {
       introRun?.frame();
       sky?.update(scene.background, sunVector);
       model.updateVegetation(camera);
+      model.updateThinStreet(camera, thinStreetPixels, renderer.domElement.height);
       cascades.update(camera);
     }
     secrets?.update(controls.target, yard || introRun?.active() || !showBuildings.checked);
