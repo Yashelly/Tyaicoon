@@ -81,6 +81,31 @@ def fabric_options(settings, config, base, city):
     return options
 
 
+def geometry_option(settings, config):
+    """The optional `geometry` key of the settings: the viewer geometry settings the refined manifest carries.
+
+    The key is either an object (the block itself) or a filename relative to the settings file naming a city
+    configuration whose `geometry` block is read, as the tile export reads it. Both go through the export's
+    validation (`scene_tiles.geometry_settings`), so the manifest gets exactly the block a build would write: sorted,
+    and absent when the block is empty. Without the key the manifest keeps whatever block it has. Returns None, or
+    `dict(source=<what the settings name>, block=<validated block or None>)`."""
+    if "geometry" not in settings:
+        return None
+    from .scene_tiles import geometry_settings
+    value = settings["geometry"]
+    if isinstance(value, str):
+        path = config.parent / value
+        if not path.is_file():
+            raise ValueError(f"geometry: no city configuration at {path}")
+        document = read(path)
+        if not isinstance(document, dict) or "geometry" not in document:
+            raise ValueError(f"geometry: {path} has no geometry block")
+        return dict(source=value, block=geometry_settings(document["geometry"]))
+    if not isinstance(value, dict):
+        raise ValueError("geometry must be an object or the name of a city configuration")
+    return dict(source="settings", block=geometry_settings(value))
+
+
 def validate_targets(profile, passes, owners, models):
     """Fail closed if a newer baseline loses a reviewed host or model."""
     for name in passes:
@@ -123,8 +148,10 @@ def _assemble(config, base, out, passes):
     settings = read(config)
     city = component(settings["city"])
     profile = {k:config.parent / v for k,v in settings["profiles"].items()}
+    geometry = geometry_option(settings, config)
     passes = passes or list(profile)
-    if not passes or set(passes) - profile.keys() or set(passes) - PASSES:
+    # No pass at all is a run that only carries the geometry settings (`"profiles": {}` and a `geometry` key).
+    if (not passes and geometry is None) or set(passes) - profile.keys() or set(passes) - PASSES:
         raise ValueError("Unknown building pass")
     facts = None
     if "fabric" in passes and settings.get("building_facts"):
@@ -137,6 +164,10 @@ def _assemble(config, base, out, passes):
     if joined.get("kind") != "street-atlas" or joined["version"] != 2 or manifest["version"] != 3:
         raise ValueError("Expected a joined atlas and its v3 tiles")
     frame = Frame(manifest["origin"])
+    block = None
+    if geometry is not None:
+        block = dict(source=geometry["source"], before=manifest.get("geometry"), after=geometry["block"])
+        block["changed"] = block["before"] != block["after"]
     details = {d["id"]:d for d in manifest["details"]}
     if len(details) != len(manifest["details"]) or len(details) != len(joined["details"]):
         raise ValueError("Mismatched or duplicate district IDs")
@@ -162,7 +193,7 @@ def _assemble(config, base, out, passes):
                 if isinstance(source, dict) and source.get("url"):
                     sources.append(dict(name=record["name"],url=source["url"],license="Form and dimensions reference."))
     before_counts = manifest["totals"].copy()
-    for d in joined["details"]:
+    for d in (joined["details"] if passes else ()):
         key = component(d["id"])
         scene = read_detail(old,d)
         if not d["scene"].endswith(".gz") and sha256((old/d["scene"]).read_bytes()).hexdigest() != d["sha256"]:
@@ -227,13 +258,12 @@ def _assemble(config, base, out, passes):
         read_detail(atlas,d)
     print("Details patched",len(logs),"targets",len(owners),flush=True)
     if not owners:
-        raise ValueError("Nothing changed: the baseline already holds the result of these passes")
-    for folder,target in ((old,atlas),(src,dest)):
-        for path in folder.iterdir():
-            if path.name == "scene.json" or not path.is_file():
-                continue
-            if not (target/path.name).exists():
-                shutil.copyfile(path,target/path.name)
+        if not (block and block["changed"]):
+            raise ValueError("Nothing changed: the baseline already holds the result of these passes"
+                             + (" and these geometry settings" if block else ""))
+        logs["_geometry"] = block
+        return geometry_only(out, old, src, atlas, dest, manifest, block, logs)
+    copy_unchanged(old, atlas, src, dest)
     validate_targets(profile, passes, owners, models)
     for doc in (joined,manifest):
         group = doc.setdefault("monument_views",[])
@@ -244,8 +274,53 @@ def _assemble(config, base, out, passes):
         credited.extend(s for s in sources if s not in credited)
     write_json(atlas/"scene.json",joined)
     write_json(out/"changes.json",owners)
+    if block:
+        logs["_geometry"] = block
+        set_geometry(manifest, block["after"])
     write_json(out/"evidence.json",logs)
     update_tiles(out,src,dest,manifest,frame,changed,models,added,owners,before_counts,cleared)
+    return out
+
+
+def set_geometry(manifest, settings):
+    """The manifest's `geometry` block as the export writes it: the settings, or no block when there are none."""
+    if settings:
+        manifest["geometry"] = settings
+    else:
+        manifest.pop("geometry", None)
+
+
+def copy_unchanged(old, atlas, src, dest):
+    """Every file of the baseline the run did not write, except the two manifests."""
+    for folder,target in ((old,atlas),(src,dest)):
+        for path in folder.iterdir():
+            if path.name == "scene.json" or not path.is_file():
+                continue
+            if not (target/path.name).exists():
+                shutil.copyfile(path,target/path.name)
+
+
+def geometry_only(out, old, src, atlas, dest, manifest, block, logs):
+    """A run whose only effect is the manifest's `geometry` block: no leaf, detail or atlas file changes.
+
+    The settings change the leaf geometry the viewer builds, so what measured it goes: `metrics.tile_geometry`, and
+    the facts pointer, because the facts record the digest of the manifest they were built from. Baked HLOD parents
+    stay: their key leaves out the leaf-only settings (`hlod.parentInfo`), so `hlod` and the baked files are valid
+    as they are."""
+    set_geometry(manifest, block["after"])
+    manifest.get("metrics", {}).pop("tile_geometry", None)
+    manifest.pop("facts", None)
+    manifest["layers"] = layer_index(manifest)
+    copy_unchanged(old, atlas, src, dest)
+    shutil.copyfile(old/"scene.json", atlas/"scene.json")
+    if (src/"near-ground").exists():
+        shutil.copytree(src/"near-ground", dest/"near-ground")
+    write_json(dest/"scene.json", manifest)
+    write_json(out/"changes.json", {})
+    write_json(out/"evidence.json", logs)
+    write_json(out/"audit.json", dict(changed=[], removed_trees=[], models=[], buildings=[], new_features=[],
+            previous=manifest["totals"], totals=manifest["totals"]))
+    print("Geometry settings only:", block["after"], flush=True)
     return out
 
 

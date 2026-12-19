@@ -26,6 +26,23 @@ Profile paths are relative to the settings file. Omit `--passes` to run the conf
 | [monuments](../harness/visible_monuments.py) | Reviewed window, geometry recipe, observed dimensions, estimated details and camera. |
 | [power](../harness/visible_power.py) | Survey centre, dimensions, mapped stacks, towers or halls, source and terms. Set `industrialSource` for the credit label. |
 
+## Carry the viewer geometry settings
+
+The tile export copies a configuration's `geometry` block to the manifest, and the game reads the manifest only ([geometry settings](GEOMETRY-AUDIT.md#what-the-generator-does-about-it)). An atlas exported before the configuration had the block has none, and refine copies the base manifest, so a refined atlas would ship without the settings. An optional `geometry` key next to `profiles` in the refine settings sets them:
+
+```json
+{"city": "port", "profiles": {"sites": "construction.json"}, "geometry": "port.json"}
+```
+
+The value is a filename relative to the settings file naming the city configuration to read `geometry` from (the file must have the block), or the block itself: `"geometry": {"roof_detail": "exact", "strip_tolerance_m": 0.01}`. Prefer the filename, so the configuration stays the one source. Both go through the export's validation (`GEOMETRY_SETTINGS`): an unknown key or value stops the run before anything is written. The manifest gets exactly the block the export would write, sorted, and no block when it is empty (`{}`), so a rebuild and a refine agree.
+
+- **Without the key** the manifest is exactly what it was: a block the base manifest has stays, and none is added.
+- **With the key** the manifest's block is replaced, whatever it was. `evidence.json` gets a `_geometry` entry with `source` (the filename, or `settings`), `before`, `after` and `changed`.
+- **Only the block changes.** A run that no pass changes anything in, but that changes the block, still writes the output, with every leaf, detail and atlas file as the baseline's own bytes and `audit.json` listing no changed leaf. Set `"profiles": {}` to run no pass at all (it reads no district), or leave passes in that find nothing to do. Reviewed targets are validated only when a pass changes leaves. A run that changes neither a leaf nor the block stops with `Nothing changed`, and writes nothing: refining the output again with the same settings is a no-op.
+- **What goes stale.** `metrics.tile_geometry` is removed (the settings change the leaf geometry it measured) and so is the `facts` pointer (the facts record the digest of the manifest they were built from). The baked HLOD parents stay when only the block changed: `parentInfo` leaves the leaf-only settings out of a parent, so the parent keys do not depend on them. When a pass changed leaves, `hlod` goes as before.
+
+Order after a refine that sets the block: run [`tile-budget`](../game/scripts/tile-budget.mjs) (`./city qa --run budget`, or `./city municipal` with the tile budget on) on the output, because the script builds every leaf with `tileInfo(manifest)` and so measures the leaves with the settings on; it writes `metrics.tile_geometry` again. Then bake parents if `hlod` is absent, rebuild the facts bundle and its pointer, then the cards (both name the manifest digest without the `facts` pointer, so every later edit to the manifest makes them stale), and only then pack and lock the release. Anything derived from the manifest hash is the caller's job: refine does not write it.
+
 Review `changes.json` for ownership, `evidence.json` for decisions and `audit.json` for changed leaves, models and cleared trees. The output invalidates the tile budget, facts index and baked parent references. Rebuild derived assets, credits and stories, then verify the release package. Publish only reviewed, referenced assets. Compare the edited block, the adjacent tile and the distant view in the game before accepting the change.
 
 ## Decide ordinary buildings again
