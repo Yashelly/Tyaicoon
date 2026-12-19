@@ -20,6 +20,7 @@ The code is `game/src/geometry-audit.js` (pure module, usable in Node and in the
 | `--leaves "c,r;c,r"` or `all` | Chosen leaves, or every leaf. |
 | `--views "name:distance_m,tilt_deg,heightPx[,fov];..."` | Review views. Default: `home-desktop` and `home-phone` (the manifest's home distance and tilt, 1800 px and 1278 px tall) and `street` (120 m, tilt 62, 1800 px). Field of view 42 degrees. |
 | `--simplify` | Also measure what a simplifier could remove (see rung 3). `--simplify-views a,b` picks the views (default: the first two), `--simplify-pixels` the error in pixels (0.5). |
+| `--sweep ["phone:1278;desktop:1800"]` | Distance sweep (see below). With no value, both default profiles; a name alone takes its default height. `--sweep-distances 300,600,...` sets the distances (default 300, 600, 900, 1500, 2500, 4000, 6000 m), `--sweep-tilt deg` the tilt (default the manifest's home tilt). Put it before another option, not before a positional `all`. |
 | `--profile phone\|desktop` | Phone (default) builds lean tiles like `tile-budget.mjs`; desktop builds the full tile. |
 | `--budget key=value ...` | Override thresholds (`DEFAULT_BUDGETS`). |
 | `--strict` | Exit 1 when a budget is exceeded or a leaf cannot be built. |
@@ -77,6 +78,28 @@ Trees and street furniture are instances, not positions, so they are estimated f
 
 Frame mode was written from the viewer's debug hooks and has not yet been run against a live preview. Compare its category sum with `renderer.info` on the first run and fix the category rules for anything that lands in `other:`.
 
+## Building forms and groups
+
+A category total says that roofs waste triangles, not which roofs. Roofs and walls (the building fabric batches) are therefore also split into **groups**, and `landmarks` by material. Each category in the JSON report carries `groups: {dimension: {key: group}}`, biggest group first.
+
+| Dimension | Categories | Key |
+| --- | --- | --- |
+| `form` | roofs, walls | The roof form of the building, `feature.properties.fabric.roof` (`hipped`, `gabled`, `flat`, `shed`, ...). A hipped roof that `fabricRoof` treats as an **irregular hip** (a courtyard, or a footprint under 74 percent of its frame) is `hipped:irregular`; these roofs are cut on a grid of about a metre. Walls use the roof form of the same building, so the two tables line up. A building with no fabric (status massing) is `massing`. |
+| `family` | roofs, walls | `fabric.family` (`plaster`, `brick`, `panel`, `hall`, ...). |
+| `material` | landmarks | The shared material key of the landmark batch. Landmarks are mostly one batch (`landmark`), so this shows little beyond the shells. |
+
+A group has `buildings` (entries, that is footprint parts, which wrote triangles in that category), `triangles`, `trianglesPerBuilding`, `area`, `medianAreaM2` (from a quarter-decade histogram, within about 15 percent) and `views[name]` with `under1px`, `under4px`, their shares and the median px2. The groups of one dimension partition their category, so their triangles add up to it; the markdown has one table per category and dimension. Groups are additive: `mergeReports` sums them across leaves, and a total of categories carries none.
+
+How entries map back to features: `computeTile` gives every footprint part that wrote fabric triangles a tile-wide entry. `result.entries.refs[entry]` is the reference number (`section << 24 | index`) of its feature and section 0 is `tile.buildings`; a batch lists its entries in `entries` with the triangle end of each in `ends`. `game/scripts/lib/audit-building-groups.mjs` (`buildingEntryGroups`) reads the form and family from the tile's own features and recomputes the irregular-hip predicate by calling `fabricRoof` itself (it returns `faceSamples` only for an irregular hip, whatever the grid), so nothing in `game/src` was changed and the audit cannot drift from the builder. A multi-polygon footprint is `hipped:irregular` when any of its polygons is, because its entries do not say which polygon they came from. A roof with a mapped `roof_plan` is classified by `fabric.roof` like the rest.
+
+## Distance sweep
+
+`--sweep` adds one view per profile and distance, named `sweep:<profile>:<distance>`, at the manifest's home tilt and a 42 degree field of view, and prints for every category (and every group of `form` and `material` with at least 0.5 percent of all triangles) the number and share of triangles under 1 px2 and under 4 px2. It reuses the review-view machinery of `projectedPixelArea` unchanged, so it has the same limits: all content at the look-at distance, no occlusion. Sweep views count under 1 px2 and under 4 px2 only (no histogram, no median) and never appear in the review tables or in the findings, so `--strict` is not affected. The data is `sweep.profiles[name].rows[]` (`category`, optional `dimension` and `group`, `triangles`, `at[]` with `distance`, `under1px`, `under4px` and the shares) in the JSON, and `## Distance sweep` in the markdown. A row reads, for example, "at 2500 m on the phone, N roof triangles are below a pixel". Use it to choose a detail level by projected size: the distance where a group crosses 50 percent under 1 px2 is where its fine level has stopped paying.
+
+## Wasted triangles
+
+`summary.waste` (and "Wasted triangles, largest first" in the markdown, under the findings) ranks every category and every group of the `form` and `material` dimensions at every review view by the **absolute** number of triangles under 1 px2, so the largest waste is first even when its share is moderate. Each row has the share of its own triangles, the median px2 and its share of all sub-pixel triangles at that view. Rows overlap (a group is part of its category, and `family` is left out because it partitions the same triangles as `form`), so do not add them up. It is a ranking, not a threshold: it raises no finding and does not change `--strict`.
+
 ## Reading the findings
 
 `summary.findings` (and the Findings section of the markdown) lists every crossed threshold in plain English, ranked by `impact`: the larger of the saved share of all triangles and the saved share of all bytes. Each has the category, the metric and value, the threshold, the estimated saving, the rung and the standard remedy. Savings of different rungs overlap (welding and quantising both shrink the same bytes; simplifying and dropping sub-pixel triangles both shrink the same triangles), so do not add them up.
@@ -95,7 +118,7 @@ Default thresholds, all in `DEFAULT_BUDGETS` and overridable with `--budget`:
 
 ## Tests
 
-`game/tests/geometry-audit.test.js` uses hand-made geometries only: a quad stored as a soup, a plane cut into a grid (lossless for the real meshoptimizer, borders locked per entry), a degenerate triangle, a pixel area at a known view, and the category mapping of a fake tile result.
+`game/tests/geometry-audit.test.js` uses hand-made geometries only: a quad stored as a soup, a plane cut into a grid (lossless for the real meshoptimizer, borders locked per entry), a degenerate triangle, a pixel area at a known view, and the category mapping of a fake tile result. `game/tests/geometry-audit-families.test.js` covers the groups (entries to groups, unmapped triangles, merging, the ranking), the sweep (view names, exact counts at known distances, no leak into the review tables or findings) and, on a fictional tile built with `computeTile`, the mapping from entries back to roof form, irregular hip and family.
 
 ## What the generator does about it
 
