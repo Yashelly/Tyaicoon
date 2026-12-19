@@ -21,7 +21,7 @@ Read companion paths relative to their manifest. When distributing output, keep 
 
 The bounding box uses west, south, east, north. GeoJSON positions use longitude, latitude. Building heights and terrain are metres. The local model frame uses **x east, y up, z south**. A building may extend beyond the district boundary.
 
-- `buildings.features` contains footprints, stable feature IDs and height evidence. A fabric record describes an ordinary building's family and roof.
+- `buildings.features` contains footprints, stable feature IDs and height evidence. A fabric record describes an ordinary building's family and roof, the `rule` and `evidence` behind the family, and optionally its `form`, `variant`, `label` and `wall_color`. `year_built` and `year_source` appear when the map gives a construction year. Older scenes without these keys remain valid.
 - `architecture` contains optional models. Join each `target` to a feature ID. Translate the model's local parts using its geographic `origin`.
 - `geography.features` includes roads, paths, crossings, platforms and water. Select by `properties.kind`.
 - Optional `hydrography.features` stores surfaces, channels, routes and piers in WGS84. A district or tiled scene can be inspected with `./city water`. See the [water guide](WATER.md) for evidence, geometry and seasonal behaviour.
