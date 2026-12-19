@@ -112,6 +112,7 @@ Install the extra survey, point cloud and city-scale tools with `.venv/bin/pytho
 | Recreate local cars, buses, routes and liveries | [Vehicle research](docs/FIELDWORK.md#5-research-the-vehicles) and [traffic configuration](game/README.md#traffic-and-public-transport) |
 | Write sourced stories for a house or stop | [Facts and cards](docs/MUNICIPAL.md#facts-and-cards) |
 | Change the camera, interface or simulation | [Engine guide](game/README.md) and [JavaScript source](game/src/main.js) |
+| Find where the triangles go and what is wasted | [Geometry audit](docs/GEOMETRY-AUDIT.md) |
 | Build a city in layers and test it | [Municipal commands and input contracts](docs/MUNICIPAL.md) |
 | Create a camera opening or credit reel | [Presentation guide](docs/PRESENTATION.md) |
 | Resume a project and review the backlog | [Tracker commands](docs/TRACKING.md) |

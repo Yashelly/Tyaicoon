@@ -3,6 +3,7 @@ import {dormantFacadeTint} from './visible-ruins.js';
 import {mappedColor} from './fabric-materials.js';
 import {fabricRoof} from './fabric-roofs.js';
 import {entryIndexAt, entryTriangles} from './feature-ranges.js';
+import {weldEntries, simplifyEntries, simplifierReady} from './geometry-optimize.js';
 
 const bayWidths = {plaster: 3.2, brick: 3.0, timber: 2.8, panel: 3.3, office: 2.1, kindergarten: 3.8, school: 5.2, university: 3.5, 'academic-court': 3.3, hall: 6, service: 3.7};
 const tile = ['#9a5841', '#a76249', '#975440', '#8e6051', '#ad6c4a'];
@@ -267,17 +268,23 @@ class Floats {
 
 // heightColors (default true): collect the per-vertex height-mode status colour. Lean profiles (phones) never show
 // height mode, so their workers skip it (info.lean, tile-build.js) instead of building 4 MB per heavy leaf to drop.
-export function createBuildingBatches({heightColors: withHeightColors = true} = {}) {
+// indexed (default false, geometry.js passes true for leaves): finishGeometries welds the vertices that are bit for
+// bit equal inside each entry and returns an index and `vertexEnds` (geometry-optimize.js weldEntries); the triangles
+// and `ends` are the same as in the soup form. roofTolerance (metres, needs indexed): batches made with
+// `simplify: true` are also simplified within that error (geometry-optimize.js simplifyEntries).
+export function createBuildingBatches({heightColors: withHeightColors = true, indexed = false, roofTolerance = 0} = {}) {
+  if (roofTolerance > 0 && !indexed) throw new Error('Roof simplification needs indexed batches');
+  if (roofTolerance > 0 && !simplifierReady()) throw new Error('The roof simplifier is not ready: await geometryReady() (geometry-optimize.js) before computing tiles with a roof tolerance');
   const batches = new Map();
   // `layered` batches carry a per-vertex `fabricLayer` (texture array layer, see fabric-materials.js).
-  function batchFor(key, material, {assumed, receiveShadow = true, role = 0, heightMaterial = null, layered = false}) {
+  function batchFor(key, material, {assumed, receiveShadow = true, role = 0, heightMaterial = null, layered = false, simplify = false}) {
     if (!batches.has(key)) {
       const textured = Boolean(heightMaterial);
       batches.set(key, {
         material, assumed, receiveShadow, role, heightMaterial,
         positions: new Floats(), uvs: textured ? new Floats() : null, colors: textured ? new Floats() : null,
         heightColors: textured && withHeightColors ? new Floats() : null, layers: layered ? new Floats(Uint16Array) : null,
-        normals: [], entries: [], ends: [],
+        simplify, normals: [], entries: [], ends: [],
       });
     }
     return batches.get(key);
@@ -313,7 +320,7 @@ export function createBuildingBatches({heightColors: withHeightColors = true} = 
   function finishGeometries() {
     const records = [];
     for (const [key, batch] of batches) {
-      const geometry = new THREE.BufferGeometry();
+      let geometry = new THREE.BufferGeometry();
       geometry.setAttribute('position', batch.positions.attribute(3));
       let heightColors = null;
       if (batch.uvs) {
@@ -324,9 +331,13 @@ export function createBuildingBatches({heightColors: withHeightColors = true} = 
       if (batch.layers) geometry.setAttribute('fabricLayer', batch.layers.attribute(1));
       geometry.computeVertexNormals();
       for (const {offset, values} of batch.normals) writeNormals(geometry, values, offset);
+      const {material, heightMaterial, assumed, receiveShadow, role, entries} = batch;
+      let ends = batch.ends, vertexEnds;
+      if (indexed) {
+        ({geometry, heightColors, ends, vertexEnds} = indexBatch(geometry, heightColors, ends, batch.simplify ? roofTolerance : 0));
+      }
       geometry.computeBoundingSphere();
-      const {material, heightMaterial, assumed, receiveShadow, role, entries, ends} = batch;
-      records.push({key, geometry, heightColors, material, heightMaterial, assumed, receiveShadow, role, entries, ends});
+      records.push({key, geometry, heightColors, material, heightMaterial, assumed, receiveShadow, role, entries, ends, ...(vertexEnds ? {vertexEnds} : {})});
     }
     batches.clear();
     return records;
@@ -337,15 +348,39 @@ export function createBuildingBatches({heightColors: withHeightColors = true} = 
   return {batchFor, add, finish, finishGeometries};
 }
 
+// A finished soup batch as an indexed one: every attribute, the height colours too, welded per entry, then (tolerance
+// above zero) simplified. The normals are final here, so welding never changes what a triangle is lit with.
+function indexBatch(soup, heightColors, ends, tolerance) {
+  const attributes = {};
+  for (const [name, {array, itemSize}] of Object.entries(soup.attributes)) attributes[name] = {array, itemSize};
+  if (heightColors) attributes.heightColor = {array: heightColors.array, itemSize: 3};
+  let welded = weldEntries(attributes, ends);
+  let triangles = Float64Array.from(ends);
+  if (tolerance > 0) {
+    // The vertex normal is part of the error: see geometry-optimize.js NORMAL_WEIGHT.
+    const simplified = simplifyEntries({...welded, ends: triangles}, tolerance, {normals: 'normal'});
+    welded = simplified;
+    triangles = simplified.ends;
+  }
+  const geometry = new THREE.BufferGeometry();
+  for (const [name, {array, itemSize}] of Object.entries(welded.attributes)) {
+    if (name !== 'heightColor') geometry.setAttribute(name, new THREE.BufferAttribute(array, itemSize));
+  }
+  geometry.setIndex(new THREE.BufferAttribute(welded.index, 1));
+  const colors = welded.attributes.heightColor ? new THREE.BufferAttribute(welded.attributes.heightColor.array, 3) : null;
+  return {geometry, heightColors: colors, ends: Array.from(triangles), vertexEnds: welded.vertexEnds};
+}
+
 // Height-mode colours are one status colour per entry (geometry.js: per feature). `compactHeightColors` keeps
 // that colour per entry (3 floats each) instead of one per vertex, or returns null if an entry's vertices
 // differ; `expandHeightColors` writes the vertex array back, bit for bit. `ends` are triangle ends, so an
-// entry's colour floats are [ends[i - 1] * 9, ends[i] * 9).
-export function compactHeightColors(values, ends) {
+// entry's colour floats are [ends[i - 1] * 9, ends[i] * 9) in a non-indexed batch; an indexed one passes
+// `vertexEnds` (cumulative vertex counts), and the floats are [vertexEnds[i - 1] * 3, vertexEnds[i] * 3).
+export function compactHeightColors(values, ends, vertexEnds = null) {
   const compact = new Float32Array(ends.length * 3);
   let first = 0;
   for (let i = 0; i < ends.length; i++) {
-    const last = ends[i] * 9;
+    const last = vertexEnds ? vertexEnds[i] * 3 : ends[i] * 9;
     if (last > first) {
       const r = values[first], g = values[first + 1], b = values[first + 2];
       for (let k = first; k < last; k += 3) {
@@ -357,11 +392,11 @@ export function compactHeightColors(values, ends) {
   }
   return first === values.length ? compact : null;
 }
-export function expandHeightColors(compact, ends) {
-  const values = new Float32Array(ends.length ? ends[ends.length - 1] * 9 : 0);
+export function expandHeightColors(compact, ends, vertexEnds = null) {
+  const values = new Float32Array(ends.length ? (vertexEnds ? vertexEnds[ends.length - 1] * 3 : ends[ends.length - 1] * 9) : 0);
   let first = 0;
   for (let i = 0; i < ends.length; i++) {
-    const last = ends[i] * 9, r = compact[i * 3], g = compact[i * 3 + 1], b = compact[i * 3 + 2];
+    const last = vertexEnds ? vertexEnds[i] * 3 : ends[i] * 9, r = compact[i * 3], g = compact[i * 3 + 1], b = compact[i * 3 + 2];
     for (let k = first; k < last; k += 3) { values[k] = r; values[k + 1] = g; values[k + 2] = b; }
     first = last;
   }
@@ -375,7 +410,7 @@ export function expandHeightColors(compact, ends) {
 // on the GPU; the swap in main.js only changes which uploaded attribute the geometry binds. heapBytes
 // (tiles.js) counts the enumerable fields: the fabric colours, the per-entry colours and, once made, the
 // expanded attribute.
-export function batchMesh({geometry, heightColors, material, heightMaterial, assumed, receiveShadow, role, entries, ends, onUpload = null}) {
+export function batchMesh({geometry, heightColors, material, heightMaterial, assumed, receiveShadow, role, entries, ends, vertexEnds = null, onUpload = null}) {
   const mesh = new THREE.Mesh(geometry, material);
   mesh.castShadow = true;
   mesh.receiveShadow = receiveShadow;
@@ -385,16 +420,17 @@ export function batchMesh({geometry, heightColors, material, heightMaterial, ass
   Object.assign(mesh.userData, {
     entries, ends, role, assumed,
     entryAt, featureAt: hit => entryAt(hit)?.feature,
+    ...(vertexEnds ? {vertexEnds} : {}),
   });
   if (heightColors) {
     const fabric = geometry.getAttribute('color');
     if (onUpload) fabric?.onUpload(onUpload);
-    const compact = compactHeightColors(heightColors.array, ends);
+    const compact = compactHeightColors(heightColors.array, ends, vertexEnds);
     const colors = compact ? {fabric, perEntry: {array: compact}} : {fabric, expanded: heightColors};
     if (!compact && onUpload) heightColors.onUpload(onUpload);
     Object.defineProperty(colors, 'height', {enumerable: false, get() {
       if (!colors.expanded) {
-        colors.expanded = new THREE.BufferAttribute(expandHeightColors(colors.perEntry.array, ends), 3);
+        colors.expanded = new THREE.BufferAttribute(expandHeightColors(colors.perEntry.array, ends, vertexEnds), 3);
         if (onUpload) colors.expanded.onUpload(onUpload);
       }
       return colors.expanded;
@@ -402,6 +438,16 @@ export function batchMesh({geometry, heightColors, material, heightMaterial, ass
     Object.assign(mesh.userData, {fabricMaterials: material, heightMaterial, colorAttributes: colors});
   }
   return mesh;
+}
+
+// Positions of the triangles [first, last) of an index, three vertices each.
+function triangleSoup(position, index, first, last) {
+  const values = new Float32Array((last - first) * 3);
+  for (let i = first, at = 0; i < last; i++, at += 3) {
+    const v = index[i] * 3;
+    values[at] = position[v]; values[at + 1] = position[v + 1]; values[at + 2] = position[v + 2];
+  }
+  return values;
 }
 
 // Temporary geometries (one per footprint part) holding every triangle the feature wrote to the
@@ -412,11 +458,12 @@ export function featureOutlineGeometries(meshes, feature) {
     const {entries, ends, role = 0, landmarkBatch} = mesh.userData;
     if (!entries || landmarkBatch) continue;
     const position = mesh.geometry.getAttribute('position').array;
+    const indices = mesh.geometry.index?.array;
     entries.forEach((entry, index) => {
       if (entry.feature !== feature) return;
       const [first, last] = entryTriangles(ends, index);
       if (!parts.has(entry)) parts.set(entry, []);
-      parts.get(entry).push({role, values: position.subarray(first * 9, last * 9)});
+      parts.get(entry).push({role, values: indices ? triangleSoup(position, indices, first * 3, last * 3) : position.subarray(first * 9, last * 9)});
     });
   }
   return [...parts.values()].map(slices => {

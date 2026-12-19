@@ -17,6 +17,7 @@ import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {computeTile, tileFrame} from '../src/geometry.js';
 import {tileInfo} from '../src/tile-build.js';
+import {geometryReady} from '../src/geometry-optimize.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const args = Object.fromEntries(process.argv.slice(2).reduce((out, a, i, all) => {
@@ -42,6 +43,7 @@ const inventory = JSON.parse(readFileSync(inventoryPath, 'utf8'));
 const review = reviewPath && existsSync(reviewPath) ? JSON.parse(readFileSync(reviewPath, 'utf8')) : {accepted: {}};
 const network = manifest.trafficNetwork ? JSON.parse(readFileSync(join(bundle, manifest.trafficNetwork.file), 'utf8')) : {lanes: [], coverage: []};
 const info = tileInfo(manifest);
+if (info.roofTolerance > 0) await geometryReady();
 const size = manifest.tile_size_m ?? 500;
 const [originLon, originLat] = manifest.origin;
 const metresLon = 111320 * Math.cos(originLat * Math.PI / 180), metresLat = 111132;
