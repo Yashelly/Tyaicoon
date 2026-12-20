@@ -105,7 +105,14 @@ class RunwayLightsTest(unittest.TestCase):
         self.assertTrue(all(0 < l["y"] < 1000 for l in south))    # bars stop at the middle
         self.assertTrue(all(1000 < l["y"] < 2000 for l in north))
         self.assertEqual({round(abs(l["x"]), 1) for l in south}, {9.0, 10.5, 12.0})       # three lights each side
-        self.assertEqual(sorted({l["y"] for l in south})[:3], [30.0, 60.0, 90.0])
+        self.assertEqual(sorted({l["y"] for l in south})[:3], [60.0, 120.0, 180.0])       # a pair of barrettes every 60 m
+        self.assertEqual(len(south), 15 * 2 * 3)                                          # 900 m: 15 stations, 3 lights, 2 sides
+
+    def test_touchdown_zone_stops_at_the_middle_of_the_landing_stretch_of_a_displaced_runway(self):
+        lights, _ = airfield_lights([runway(2000.0, shifts=(400.0, 0.0))], [], [], {}, BIG)
+        east = [l for l in of(lights, "tdz") if "-0-" in l["id"]]         # landing from the displaced threshold at 400 m
+        self.assertTrue(east)
+        self.assertTrue(all(400 < l["y"] < 400 + 1600 / 2 for l in east))
 
     def test_unlit_runways_get_nothing_and_lit_is_tag_then_length(self):
         for tags, length, lit, status in (({"lit": "no"}, 3000, False, "Observed"), ({"lit": "yes"}, 800, True, "Observed"),
@@ -352,6 +359,54 @@ OSM = """<?xml version='1.0' encoding='utf-8'?>
   <way id="102"><nd ref="3" /><nd ref="4" /><tag k="aeroway" v="taxiway" /><tag k="width" v="23" /></way>
 </osm>
 """
+
+
+class GuardTest(unittest.TestCase):
+    """Rule lights follow the paint rules of airfield.py: nothing on grass, closed ways and scraps of a way."""
+
+    def lights(self, line, tags=None, taxi=None):
+        runway_ = Runway("10", LineString(line), 45, tags or {})
+        return airfield_lights([runway_], [Taxiway("11", LineString([(100, 500), (30, 500)]), 23, taxi or {})], [], {}, BIG)
+
+    def test_an_unpaved_runway_gets_no_rule_lights_even_when_tagged_lit(self):
+        for surface in ("grass", "dirt", "gravel", "sand"):
+            lights, summary = self.lights([(0, 0), (0, 2000)], tags={"surface": surface, "lit": "yes"})
+            self.assertEqual(lights, [], surface)
+            self.assertEqual(summary["runways"][0]["noRules"], "unpaved")
+        lights, summary = self.lights([(0, 0), (0, 2000)], tags={"surface": "concrete"})
+        self.assertTrue(lights)
+        self.assertNotIn("noRules", summary["runways"][0])
+
+    def test_a_closed_way_is_an_area_and_gets_no_rule_lights(self):
+        ring = [(0, 0), (60, 0), (60, 1500), (0, 1500), (0, 0)]
+        lights, summary = self.lights(ring, tags={"lit": "yes"})
+        self.assertEqual(lights, [])
+        self.assertEqual(summary["runways"][0]["noRules"], "closed way")
+
+    def test_degenerate_and_very_short_runways_raise_nothing_and_light_nothing(self):
+        for line in ([(0, 0), (0, 0)], [(0, 0), (0, 1e-9)], [(0, 0), (0, 0.04)], [(0, 0), (0, 40)], [(0, 0), (0, 99)]):
+            try:
+                runway_ = Runway("10", LineString(line), 45, {"lit": "yes"})
+            except Exception:                                    # a degenerate line never reaches the rules (_line drops it)
+                continue
+            lights, summary = airfield_lights([runway_], [], [], {}, BIG)
+            self.assertEqual(lights, [], line)
+        lights, _ = self.lights([(0, 0), (0, 100)], tags={"lit": "yes"})
+        self.assertTrue(lights)                                  # 100 m is the smallest runway the rules light
+
+    def test_a_taxiway_on_an_unlit_or_unpaved_runway_gets_nothing_and_an_unpaved_taxiway_none_either(self):
+        lights, _ = self.lights([(0, 0), (0, 2000)], tags={"surface": "grass", "lit": "yes"})
+        self.assertEqual(of(lights, "txe"), [])
+        lit, _ = self.lights([(0, 0), (0, 2000)])
+        self.assertTrue(of(lit, "txe"))
+        unpaved, _ = self.lights([(0, 0), (0, 2000)], taxi={"surface": "grass"})
+        self.assertEqual(of(unpaved, "txe"), [])
+
+    def test_ids_do_not_change_when_an_unrelated_way_is_added(self):
+        a, _ = airfield_lights([runway(2000.0, key="10")], [], [], {}, BIG)
+        other = Runway("20", LineString([(4000, 0), (4000, 2000)]), 45, {"surface": "grass"})
+        b, _ = airfield_lights([runway(2000.0, key="10"), other], [], [], {}, BIG)
+        self.assertEqual([l["id"] for l in a], [l["id"] for l in b])
 
 
 class AreaTest(unittest.TestCase):

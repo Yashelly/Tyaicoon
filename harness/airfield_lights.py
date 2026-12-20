@@ -45,11 +45,12 @@ COLUMNS = ("id", "lon", "lat", "kind", "bearing", "fwd", "back", "angle", "statu
 # landing aircraft, so only `back` shows (the pilot is behind the unit, looking along the bearing).
 
 # Rules (status Estimated unless said otherwise). Distances in metres.
+MIN_RUNWAY_M = 100.0               # a shorter runway way is no runway for the rules (a scrap of a mapped way)
 LIT_MIN_LENGTH_M = 1200.0           # a runway with no `lit` tag is lit from this length
 EDGE_SPACING_M, EDGE_OFFSET_M = 60.0, 1.0      # runway edge lights, both edges, this far outside the pavement
 CENTRE_SPACING_M, CENTRE_MIN_LENGTH_M = 30.0, 1800.0    # runway centre line lights, only on runways this long
 TDZ_MIN_LENGTH_M = 1800.0           # touchdown zone bars, with the centre line
-TDZ_SPACING_M, TDZ_LENGTH_M, TDZ_LIGHTS, TDZ_LIGHT_GAP_M, TDZ_INNER_M = 30.0, 900.0, 3, 1.5, 9.0
+TDZ_SPACING_M, TDZ_LENGTH_M, TDZ_LIGHTS, TDZ_LIGHT_GAP_M, TDZ_INNER_M = 60.0, 900.0, 3, 1.5, 9.0   # Annex 14 5.3.14: 30 or 60 m
 THRESHOLD_SPACING_M, THRESHOLD_MIN_LIGHTS = 3.0, 6       # the row across each runway end
 YELLOW_ZONE_M = 600.0               # edge lights are yellow over the last 600 m or third of the runway
 CENTRE_RED_M, CENTRE_ALTERNATE_M = 300.0, 900.0         # centre line: red in the last 300 m, red and white to 900 m
@@ -127,8 +128,10 @@ class Runway:
     """A runway for the light rules: the centre line from the physical end to the physical end (a way continuing the
     runway included), its width, and the displaced stretch at each end (`shifts`, m from the end to the threshold)."""
 
-    def __init__(self, key, line, width, tags=None, shifts=(0.0, 0.0), lit=None, lit_min=LIT_MIN_LENGTH_M):
+    def __init__(self, key, line, width, tags=None, shifts=(0.0, 0.0), lit=None, lit_min=LIT_MIN_LENGTH_M, area=False):
         self.key, self.line, self.width, self.tags = str(key), line, float(width), dict(tags or {})
+        coords = list(line.coords)
+        self.area = bool(area) or (len(coords) >= 4 and coords[0] == coords[-1])   # a closed way is an area: no centre line to light
         self.shifts = [float(shifts[0]), float(shifts[1])]
         self.length = line.length
         self.extended = _extended(line, ASSOCIATE_EXTENSION_M)
@@ -139,6 +142,16 @@ class Runway:
             self.lit, self.lit_status = tag == "yes", OBSERVED
         else:
             self.lit, self.lit_status = reaches(self.length, float(lit_min)), ESTIMATED
+
+    @property
+    def ruled(self):
+        """Why the rules light nothing here, or None: only a paved runway way of MIN_RUNWAY_M or more gets rule lights
+        (the paint rules of airfield.py: a closed way is an area, grass and dirt are surface only)."""
+        if self.area:
+            return "closed way"
+        if not _paved(self.tags):
+            return "unpaved"
+        return "too short" if self.length < MIN_RUNWAY_M else None
 
     def threshold(self, end):
         """Distance from the way start to the threshold at `end` (0: way start, 1: way end)."""
@@ -412,11 +425,12 @@ def _runway_lights(layer, runway, suppressed, config):
         for end in (0, 1):
             sign = 1 if end == 0 else -1
             fwd, back = approach_colours(end)
+            middle = r.threshold(end) + sign * (length - r.shifts[end]) / 2          # of the landing stretch
             for k in range(1, int(TDZ_LENGTH_M // TDZ_SPACING_M) + 1):
                 distance = k * TDZ_SPACING_M
                 s = r.threshold(end) + sign * distance
-                if abs(s - length / 2) < TDZ_SPACING_M / 2 or (s - length / 2) * sign > 0:
-                    break                                     # none beyond the middle of the runway
+                if abs(s - middle) < TDZ_SPACING_M / 2 or (s - middle) * sign > 0:
+                    break                                     # none beyond the middle of the landing stretch
                 for side in (1, -1):
                     for j in range(TDZ_LIGHTS):
                         lateral = TDZ_INNER_M + j * TDZ_LIGHT_GAP_M
@@ -478,7 +492,7 @@ def _runway_lights(layer, runway, suppressed, config):
 
 def _joined_taxiways(taxiways, runways):
     """Keys of the taxiways connected to a lit runway, directly or through other taxiways."""
-    lit = [r for r in runways if r.lit]
+    lit = [r for r in runways if r.lit and not r.ruled]
     joined, queue = set(), []
     for t in taxiways:
         if any(t.line.distance(r.line) <= (t.width + r.width) / 2 + TAXI_JOIN_M for r in lit):
@@ -497,7 +511,7 @@ def _taxiway_lights(layer, taxiways, runways, suppressed, config):
     joined = _joined_taxiways(taxiways, runways)
     pavements = [r.line.buffer(r.width / 2, cap_style="flat") for r in runways]
     for t in sorted(taxiways, key=lambda t: _sort_key(t.key)):
-        if t.key not in joined or ("txe", t.key) in suppressed:
+        if t.key not in joined or ("txe", t.key) in suppressed or not _paved(t.tags):
             continue
         line, count = t.line, 0
         others = [o for o in taxiways if o.key != t.key]
@@ -532,7 +546,7 @@ def airfield_lights(runways, taxiways, mapped=(), config=None, bounds=None):
     trees = {kind: STRtree([Point(p) for p in pts]) for kind, pts in mapped_points.items() if pts}
     ruled = Layer(bounds)
     for runway in runways:
-        if runway.lit:
+        if runway.lit and not runway.ruled:
             _runway_lights(ruled, runway, suppressed, config)
     _taxiway_lights(ruled, taxiways, runways, suppressed, config)
     layer.dropped.update(ruled.dropped)
@@ -549,7 +563,7 @@ def airfield_lights(runways, taxiways, mapped=(), config=None, bounds=None):
                   if any(l["status"] == i for l in layer.lights)},
         dropped=dict(sorted(layer.dropped.items())), notNearARunway=layer.counts["not near a runway"],
         runways=[dict(way=r.key, lit=r.lit, litStatus=STATUSES[r.lit_status], lengthM=round(r.length, 1),
-                      displacedM=[round(v, 1) for v in r.shifts]) for r in runways],
+                      displacedM=[round(v, 1) for v in r.shifts], **({"noRules": r.ruled} if r.ruled else {})) for r in runways],
         papi=sorted(layer.papi + ruled.papi, key=lambda p: (_sort_key(p["way"]), p["end"])),
     )
     return layer.lights, summary
