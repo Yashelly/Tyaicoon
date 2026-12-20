@@ -54,7 +54,7 @@ from .osm_values import length_m
 RUNWAY_COVER = {"asphalt": "asphalt", "concrete": "concrete", "paved": "asphalt"}
 # Precedence in land-cover resolution, lower wins: paint over every surface, the runway over aprons drawn across it,
 # aprons over the taxilanes mapped through them (taxiways outside aprons keep their own surface).
-PRIORITY = {"marking": -3, "marking_yellow": -2, "runway": -1, "apron": 0, "taxiway": 1, "fillet": 2}
+PRIORITY = {"marking": -3, "marking_yellow": -2, "marking_dark": -1.5, "runway": -1, "apron": 0, "taxiway": 1, "fillet": 2}
 
 # Aiming point marking by landing distance available (Annex 14 5.2.5, Table 5-1; the standard gives a range for the
 # length and the width, the upper-middle value of the range is taken). Rows from the longest down, each:
@@ -115,6 +115,7 @@ HOLD_LINE_M, HOLD_DASH_M, HOLD_RUNWAY_RANGE_M = .3, 1.5, 400.0
 # swings between 30 and 80 percent coverage from texel to texel and breaks into dots (measured: 0.6 m peaks 0.29 to
 # 0.80, 1.25 m never under 0.85). The straight line and the arcs share the width, so they read as one line.
 YELLOW_LINE_M = 1.25
+PAINT_BORDER_M = 0.6                 # the dark border each side of yellow paint on concrete: about one 0.625 m ground texel
 MIN_PIECE_M = .05           # a stretch of line shorter than this is not drawn (a degenerate paint piece)
 HEADING_SPAN_M = 50.0       # the end headings of a runway are read over this length from the end, not from the first segment
 # Runway centre dashes and side stripes: the standard's 0.9 m, 1.44 texels of the 1.6 px/m raster a merged city uses.
@@ -1015,7 +1016,35 @@ def airfield_surfaces(context, document, to_metric, holding=None, features=None)
                         union_all(bars), PRIORITY["marking_yellow"]))
         apron_paint = _apron_paint(out, taxilane_lines, taxiway_lines, features, config, yellow_width, white)
         out.extend(apron_paint)
+        border = _paint_borders(out, config)
+        if border:
+            out.append(border)
     return out
+
+
+def _paint_borders(out, config):
+    """The row of dark borders under the yellow paint: PAINT_BORDER_M (`airfield.paint_border_m`, 0 for none) each side
+    of every yellow line, number and bar, only where the pavement under it is concrete, since real aprons outline yellow
+    on light concrete with black and yellow on asphalt needs none. Cut by the yellow and white paint on top at the
+    cover step, so it shows as an edge."""
+    width = float(config.get("paint_border_m", PAINT_BORDER_M))
+    yellow = [row[2] for row in out if row[1].get("cover") == "marking_yellow"]
+    pavements = [row for row in out if row[1].get("cover") in ("asphalt", "concrete")]
+    concrete = []
+    for row in pavements:                      # the concrete that shows: what no pavement of a higher priority covers
+        if row[1].get("cover") == "concrete":
+            above = [other[2] for other in pavements if other[3] < row[3]]
+            concrete.append(row[2].difference(union_all(above)) if above else row[2])
+    if width <= 0 or not yellow or not concrete:
+        return None
+    ring = union_all(yellow).buffer(width, join_style="mitre", mitre_limit=2.0).intersection(union_all(concrete).buffer(0.05))
+    if ring.is_empty:
+        return None
+    note = (f"Derived ({width:g} m dark border each side of yellow airfield paint on concrete, as on real aprons; none on "
+            "asphalt)")
+    return ("airfield-paint-borders", dict(cover="marking_dark", materialStatus=note, geometryStatus=note,
+            markingRule="black outline of yellow paint on light pavement", sourceTag="aeroway",
+            sourceUrl="https://www.openstreetmap.org/"), ring, PRIORITY["marking_dark"])
 
 
 def _apron_paint(out, taxilane_lines, taxiway_lines, features, config, yellow_width, white):
@@ -1034,7 +1063,7 @@ def _apron_paint(out, taxilane_lines, taxiway_lines, features, config, yellow_wi
                          markingRule="ICAO Annex 14 5.2.8 taxilane centre line", sourceTag="aeroway=taxilane",
                          sourceUrl="https://www.openstreetmap.org/"), painted, PRIORITY["marking_yellow"]))
     if features is not None and config.get("stands", True):
-        from .airfield_stands import derive_stands, stand_paint
+        from .airfield_stands import NUMBER_HEIGHT_M, config_number, derive_stands, stand_paint
 
         taxi = [(line, width) for _, line, width in (*taxiway_lines, *taxilane_lines)]
         stands, _ = derive_stands([f for f in features if f.role == "stand"], taxi,
@@ -1050,7 +1079,7 @@ def _apron_paint(out, taxilane_lines, taxiway_lines, features, config, yellow_wi
                              markingRule="stand lead-in line and stop bar", stands=len(stands), sourceTag="aeroway=parking_position",
                              sourceUrl="https://www.openstreetmap.org/"), painted, PRIORITY["marking_yellow"]))
         if numbers:
-            note = (f"Derived (stand number from `ref`, {config.get('stand_number_height_m', 5.5):g} m characters in the stroke font, "
+            note = (f"Derived (stand number from `ref`, {config_number(config, 'stand_number_height_m', NUMBER_HEIGHT_M, 2.0, 20.0):g} m characters in the stroke font, "
                     "beside the lead-in line where it leaves the taxi line)")
             painted = union_all(numbers).difference(white)
             if not painted.is_empty:

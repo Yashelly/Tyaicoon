@@ -14,6 +14,8 @@ from harness.airfield import airfield_surfaces
 from harness.airfield_features import Feature, from_geojson, role_of
 from harness.airfield_stands import derive_stands, envelope, lead_zone, parse_ref, stand_paint
 
+from shapely import union_all as ao_union
+
 BIG = (-3000, -3000, 3000, 3000)
 
 
@@ -158,6 +160,26 @@ class StandHeadingTest(unittest.TestCase):
         self.assertEqual([o["kind"] for o in objects if o["footprint"] is not None and o["kind"] in ("stairs", "baggage", "beltloader", "gpu")], [])
         self.assertEqual(summary["stands"]["light"], 5)
 
+    def test_a_closed_stand_way_is_an_area_with_its_axis_as_heading_and_its_width_as_class(self):
+        lane = line("w1", "taxilane", [(-200, 0), (200, 0)], aeroway="taxilane")
+        ring = [(-25, 10), (25, 10), (25, 70), (-25, 70), (-25, 10)]                     # 50 m wide, 60 m long, north of the lane
+        features = from_geojson([
+            {"osm": "way/1", "tags": {"aeroway": "taxilane"}, "geometry": {"type": "LineString", "coordinates": [(-200, 0), (200, 0)]}},
+            {"osm": "way/2", "tags": {"aeroway": "parking_position", "ref": "9"}, "geometry": {"type": "LineString", "coordinates": ring}},
+        ], lambda x, y: (x, y))
+        stand_features = [f for f in features if f.role == "stand"]
+        self.assertEqual(stand_features[0].geometry.geom_type, "Polygon")              # a ring is an area, not a line
+        stands, _ = derive_stands(stand_features, [(lane.geometry, 15)], [])
+        self.assertEqual(len(stands), 1)
+        stand = stands[0]
+        self.assertEqual((stand.heading_rule, stand.heading_status, stand.source), ("area long axis", "Derived", "area"))
+        self.assertAlmostEqual(stand.bearing % 360, 0.0, places=3)                     # the long axis, away from the lane
+        self.assertEqual((stand.cls, stand.size_status), ("D", "Derived"))              # 50 m less 6 m wingtip clearance
+        self.assertAlmostEqual(stand.xy[1], 40 + 0.35 * 60, places=3)
+        leads, numbers, left = stand_paint(stands, .3, box(-300, -50, 300, 100))
+        self.assertEqual(len(numbers), 1)                                              # no perimeter paint: one lead-in from the lane
+        self.assertLess(leads[0].bounds[2] - leads[0].bounds[0], 6.0)
+
     def test_a_bad_default_class_is_refused(self):
         with self.assertRaisesRegex(ValueError, "stand_class"):
             derive_stands([], [], [], {"stand_class": "Z"})
@@ -169,7 +191,10 @@ class StandNumberTest(unittest.TestCase):
         self.assertEqual(parse_ref("101L"), "101L")
         self.assertEqual(parse_ref("b-12"), "B12")
         self.assertEqual(parse_ref(None), "")
-        self.assertEqual(len(parse_ref("1234567890")), 5)
+        self.assertEqual(parse_ref("1234567890"), "")                    # not a plain designator: nothing is painted
+        self.assertEqual(parse_ref("12;13"), "12")                       # the first of a list
+        for bad in ("12L/R", "12 (left)", "\u0411\u0440", "5AAA", "--"):
+            self.assertEqual(parse_ref(bad), "", bad)
 
     def test_numbers_are_painted_beside_the_lead_in_for_every_ref_length(self):
         features = airfield()
@@ -226,6 +251,19 @@ class ApronPaintTest(unittest.TestCase):
         numbers = rows["airfield-stand-numbers"][1]
         self.assertGreaterEqual(len(getattr(numbers, "geoms", [numbers])), 5)        # the characters of 5A and 101L
         self.assertIn("Derived", rows["airfield-stand-numbers"][0]["geometryStatus"])
+
+    def test_the_number_note_states_the_painted_size_and_yellow_has_a_dark_border_on_concrete_only(self):
+        from harness.airfield_stands import NUMBER_HEIGHT_M
+
+        rows = self.rows({"markings": True})
+        self.assertIn(f"{NUMBER_HEIGHT_M:g} m characters", rows["airfield-stand-numbers"][0]["geometryStatus"])
+        border = rows["airfield-paint-borders"]
+        self.assertEqual(border[0]["cover"], "marking_dark")
+        yellow = ao_union([rows[k][1] for k in rows if rows[k][0].get("cover") == "marking_yellow"])
+        concrete = ao_union([rows["airfield-way-21"][1], rows["airfield-way-20"][1]])
+        self.assertTrue(border[1].within(concrete.buffer(.1)))                         # only on concrete
+        self.assertGreater(border[1].area, 0.3 * yellow.area)                          # a border each side of the stand paint
+        self.assertNotIn("airfield-paint-borders", self.rows({"markings": True, "paint_border_m": 0}))
 
     def test_stand_paint_can_be_switched_off_and_needs_the_markings(self):
         self.assertNotIn("airfield-stand-numbers", self.rows({"markings": True, "stands": False}))
@@ -349,6 +387,23 @@ class ObjectsTest(unittest.TestCase):
         zones = summary["slots"].get("stairs", {})
         self.assertNotIn("service", zones)
         self.assertGreater(zones.get("head", 0) + zones.get("flank", 0), 0)
+
+    def test_an_absurd_tower_height_falls_back_to_the_rule_and_the_rows_stay_encodable(self):
+        for tags in ({"building:levels": "1e999"}, {"building:levels": "inf"}, {"height": "4500"}, {"height": "nan"}, {"height": "3"}):
+            objects, summary = build(airfield(), {}, extra=[node("n40", "tower", 150, -372, aeroway="control_tower", **tags)])
+            tower = of(objects, "tower")[0]
+            self.assertTrue(math.isfinite(tower["p"][0]), tags)
+            self.assertEqual((tower["param_status"], 10 <= tower["p"][0] <= 150), (ao.ESTIMATED, True), tags)
+            json.dumps(ao.encode(objects, lambda x, y: (x / 1e5, y / 1e5)))
+            self.assertEqual(summary["dropped"]["tower height tag out of range or not a number"], 1)
+        objects, _ = build(airfield(), {}, extra=[node("n40", "tower", 150, -372, aeroway="control_tower", height="38 m")])
+        self.assertEqual((of(objects, "tower")[0]["p"][0], of(objects, "tower")[0]["param_status"]), (38.0, ao.OBSERVED))
+
+    def test_config_numbers_must_be_finite_and_in_range_with_the_key_named(self):
+        for key, bad in (("stand_number_height_m", float("inf")), ("taxilane_width_m", float("nan")), ("mast_height_m", 1e9),
+                         ("runway_width_m", -1), ("taxiway_width_m", True)):
+            with self.assertRaisesRegex(ValueError, key):
+                build(airfield(), {key: bad})
 
     def test_nothing_stands_on_a_building_or_in_water_and_the_drops_are_counted(self):
         blocked = {"inside a building": [box(-135, -262, -35, -190)], "in water": [box(35, -262, 135, -190)]}

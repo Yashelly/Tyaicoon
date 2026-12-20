@@ -20,6 +20,10 @@ Position, heading, size class and the lead-in each carry a status:
   4. "neighbour": the heading of the nearest stand that has one, within `NEIGHBOUR_REACH_M` (Derived);
   5. "far taxi line": rule 3 with no reach (Derived); 6. "default": north (Estimated).
   A stand is never dropped for want of a heading.
+- a stand drawn as an area (a closed way of four or more points, or a polygon) has its position at the nose end of its
+  long axis, `AREA_STOP_SHARE` of the long side ahead of the centroid, its heading along that axis resolved away from the
+  nearest taxi line (else towards the terminal or the apron edge), and its size class from its short side less the wingtip
+  clearance (Derived), unless a way or tag says better;
 - lead-in: a mapped way (Observed), else the straight run back from the stop position to the nearest taxi centre line,
   `LEAD_IN_MAX_M` at most (Derived), else a run of `LEAD_IN_DEFAULT_M` (Estimated).
 - size class (ICAO code letter A, B, C, D or E, see `SIZE_CLASSES`): from `maxspan` or `wingspan` where the stand has the
@@ -30,6 +34,7 @@ All numbers are constants below; `airfield.stand_number_height_m` and `airfield.
 """
 
 import math
+import re
 from collections import Counter
 from dataclasses import dataclass, field
 
@@ -67,6 +72,7 @@ SPACING_ALONG_M = 20.0           # a neighbour is "across the row" when it is no
 SPACING_MIN_M, SPACING_MAX_M = 6.0, 120.0    # nearer is the same stand mapped twice (12L, 12R); further is another row
 STAND_MERGE_M = 25.0             # features of one ref this close are one stand mapped more than once
 NODE_WAY_M = 6.0                 # a way ends "at" a stand node when its end is this close
+AREA_STOP_SHARE = 0.35           # the nose wheel stop of a stand drawn as an area: this share of its long side ahead of the centroid
 HEAD_WAY_MARGIN_M = 5.0          # a way whose far end is this much farther from the taxi lines than its node end is the stand's head
 NEIGHBOUR_REACH_M = 300.0        # a stand with no taxi line or terminal takes the heading of a neighbour this near
 DEFAULT_CLASS = "C"
@@ -106,6 +112,7 @@ class Stand:
     source: str                  # "way", "node" or "area": what was mapped
     tags: dict = field(default_factory=dict)
     merged: int = 0              # other features of the same stand (a node, an outline way) left out
+    span_hint: float = 0.0       # the short side of a stand drawn as an area, metres (0: none)
 
     @property
     def size(self):
@@ -130,11 +137,27 @@ def _unit(dx, dy):
     return (dx / norm, dy / norm) if norm > 1e-9 else None
 
 
+# A stand designator the stroke font can paint: optional one or two letters (a hyphen or a space after them), one to four
+# digits, up to two letters ("5A", "101L", "W1", "B-12"); or one to three letters alone ("A").
+_DESIGNATOR = re.compile(r"(?:[A-Z]{1,2}[- ]?)?[0-9]{1,4}[A-Z]{0,2}|[A-Z]{1,3}")
+
+
+def config_number(config, key, default, low, high):
+    """The finite number of `airfield.<key>` between `low` and `high`, else a ValueError naming the key."""
+    value = config.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not low <= value <= high:
+        raise ValueError(f"airfield.{key} must be a number from {low:g} to {high:g}, not {value!r}")
+    return float(value)
+
+
 def parse_ref(ref):
-    """The characters of a stand ref that the stroke font draws ("5A", "101L", "B-12" gives "B12"): upper case letters and
-    digits, at most NUMBER_MAX_CHARS. Empty when nothing is drawable."""
-    chars = [c for c in str(ref or "").upper() if c.isascii() and c.isalnum()]
-    return "".join(chars[:NUMBER_MAX_CHARS])
+    """The characters of a stand ref that the stroke font draws: the first `;` value, upper case, when it is a plain
+    designator (`_DESIGNATOR`: "5A", "101L", "B-12" gives "B12"), else "" (a ref like "12L/R", "12 (left)" or one with
+    letters of another script is not painted and is counted by `stand_paint`)."""
+    token = str(ref or "").split(";")[0].strip().upper()
+    if not (token.isascii() and _DESIGNATOR.fullmatch(token)):
+        return ""
+    return re.sub(r"[- ]", "", token)
 
 
 def size_from_span(span):
@@ -240,6 +263,21 @@ def _away(xy, taxi, terminals, aprons):
     return normal
 
 
+def _area_axis(polygon):
+    """(centroid, unit long axis, long side, short side) of the polygon's minimum rotated rectangle."""
+    rect = polygon.minimum_rotated_rectangle
+    if rect.geom_type != "Polygon":
+        return None
+    c = list(rect.exterior.coords)
+    a, b, d = c[0], c[1], c[2]
+    e1, e2 = (b[0] - a[0], b[1] - a[1]), (d[0] - b[0], d[1] - b[1])
+    l1, l2 = math.hypot(*e1), math.hypot(*e2)
+    long_edge, long_side, short_side = (e1, l1, l2) if l1 >= l2 else (e2, l2, l1)
+    centre = polygon.centroid
+    axis = _unit(*long_edge)
+    return (centre.x, centre.y), axis, long_side, short_side
+
+
 def _node_way(node, ways, taxi):
     """(lead line ending at the node, direction) from the shortest of `ways` that has an end at the node, or None.
     A way that runs from the node away from every taxi line is read as the stand's head: the nose points along it."""
@@ -288,7 +326,13 @@ def derive_stands(features, taxi, terminals, config=None, aprons=()):
         nodes = [f for f in group if f.geometry.geom_type == "Point"]
         ways = [line for f in group if f.geometry.geom_type in {"LineString", "MultiLineString"} for line in _lines_of(f.geometry)]
         areas = [f for f in group if f.geometry.geom_type in {"Polygon", "MultiPolygon"}]
-        lead, direction, source, rule, status = None, None, "node", None, "Derived"
+        lead, direction, source, rule, status, hint = None, None, "node", None, "Derived", 0.0
+        axis = None
+        if areas:
+            biggest = max((g for f in areas for g in getattr(f.geometry, "geoms", [f.geometry])), key=lambda g: g.area)
+            axis = _area_axis(biggest)
+            if axis:
+                hint = axis[3]
         if nodes:
             xy = (nodes[0].geometry.x, nodes[0].geometry.y)
             found = _node_way(xy, ways, taxi)
@@ -299,11 +343,18 @@ def derive_stands(features, taxi, terminals, config=None, aprons=()):
         elif ways:
             lead, xy, direction = _way_stand(min(ways, key=lambda w: (w.length, w.coords[0])), taxi)
             source, rule, status = "way", "mapped way", "Observed"
+        elif axis:
+            xy, source = axis[0], "area"
         else:
-            xy = areas[0].geometry.representative_point()
-            xy, source = (xy.x, xy.y), "area"
+            point = areas[0].geometry.representative_point()
+            xy, source = (point.x, point.y), "area"
+        if direction is None and axis:
+            direction = _resolve_axis(axis, xy, taxi, terminals, aprons)
+            rule, status = "area long axis", "Derived"
+            if not nodes and not ways:                 # no mapped stop: the nose end of the long axis
+                xy = (axis[0][0] + direction[0] * axis[2] * AREA_STOP_SHARE, axis[0][1] + direction[1] * axis[2] * AREA_STOP_SHARE)
         record = dict(id=group[0].id, ref=str(tags.get("ref") or ""), xy=xy, direction=direction, rule=rule, status=status,
-                      lead=lead, source=source, tags=tags, merged=len(group) - 1)
+                      lead=lead, source=source, tags=tags, merged=len(group) - 1, hint=hint)
         pending.append(record)
     # Headings: terminal face, perpendicular to the taxi line, then neighbours' headings, then the last resorts.
     for record in pending:
@@ -335,9 +386,20 @@ def derive_stands(features, taxi, terminals, config=None, aprons=()):
             width = taxi[hit[2]][1]
         stands.append(Stand(id=record["id"], ref=record["ref"], xy=xy, direction=direction, heading_status=record["status"],
                             heading_rule=record["rule"], lead=lead, lead_status=lead_status, lead_width=width, cls=default_class,
-                            size_status="Estimated", source=record["source"], tags=record["tags"], merged=record["merged"]))
+                            size_status="Estimated", source=record["source"], tags=record["tags"], merged=record["merged"],
+                            span_hint=record["hint"]))
     _classify(stands, default_class)
     return stands, dropped
+
+
+def _resolve_axis(axis, xy, taxi, terminals, aprons):
+    """The long axis of an area stand as a heading: the sign that points away from the nearest taxi line, else the one
+    towards the terminal or the apron edge."""
+    d = axis[1]
+    away = _away(axis[0], taxi, terminals, aprons)
+    if away is not None and d[0] * away[0] + d[1] * away[1] < 0:
+        d = (-d[0], -d[1])
+    return d
 
 
 def _derive_heading(record, taxi, terminals, aprons):
@@ -384,9 +446,12 @@ def _classify(stands, default_class):
         value = next((length_m(stand.tags.get(k)) for k in ("maxspan", "wingspan") if length_m(stand.tags.get(k))), None)
         if value:
             stand.cls, stand.size_status = size_from_span(value), "Observed"
+    for stand in stands:
+        if stand.size_status != "Observed" and stand.span_hint > 0:
+            stand.cls, stand.size_status = size_from_span(stand.span_hint - WINGTIP_CLEARANCE_M), "Derived"
     tree = STRtree([Point(s.xy) for s in stands]) if stands else None
     for stand in stands:
-        if stand.size_status == "Observed":
+        if stand.size_status in ("Observed", "Derived") and stand.span_hint > 0 or stand.size_status == "Observed":
             continue
         dx, dy = stand.direction
         best = None
@@ -460,7 +525,7 @@ def stand_paint(stands, yellow_width, pavement, config=None):
     of it, else on the left; it is left out where neither fits entirely on `pavement` clear of the other stands'
     lead-ins, with a second try at NUMBER_SMALL_SCALE. Paint is clipped to the pavement."""
     config = config or {}
-    height = float(config.get("stand_number_height_m", NUMBER_HEIGHT_M))
+    height = config_number(config, "stand_number_height_m", NUMBER_HEIGHT_M, 2.0, 20.0)
     scale = height / NUMBER_HEIGHT_M
     width, stroke, gap = NUMBER_WIDTH_M * scale, max(0.8, NUMBER_STROKE_M * scale), NUMBER_GAP_M * scale
     left_out = Counter()
@@ -477,7 +542,7 @@ def stand_paint(stands, yellow_width, pavement, config=None):
         leads.append(paint.intersection(ground) if ground is not None else paint)
         text = parse_ref(stand.ref)
         if not text:
-            left_out["no drawable ref"] += 1
+            left_out["ref is not a plain stand designator" if stand.ref.strip() else "no ref"] += 1
             continue
         placed = None
         for factor in (1.0, NUMBER_SMALL_SCALE):

@@ -2,16 +2,19 @@
 // The things that stand on an airfield (harness/airfield_objects.py, docs/SCENES.md `airfield_objects`): the control
 // tower, windsocks, jet bridges, floodlight masts, the perimeter fence and the ground vehicles at the stands.
 //
-// Every part (a tower shaft, a tug, a fence panel...) is one InstancedMesh for all the airfields loaded: one draw call
-// per part in use, one shared vertex-colour material. A row of the scene expands to one or a few instances (a tower is a
-// shaft and a cab; a baggage train a tug and its carts). No JS runs per object per frame: the level of detail and the
-// distance cut-off are done in the vertex shader from the distance of each instance to the camera:
-//   - a ground vehicle is the full model within GSE_NEAR_M, a box of its footprint to GSE_FAR_M and nothing beyond
-//     (one more InstancedMesh of boxes draws the far level of every vehicle kind);
+// The static objects of one tile are merged into ONE non-instanced buffer per tile (`mergeTile`): every part of every row
+// of the tile, each vertex carrying its colour, its glow, its distance level and the centre of its object. A tile costs
+// one draw call for the solid things and one for its fence, however many rows it has; the far set (towers, masts) is the
+// same, a tile of its own. The things never move, so the buffer is built once, when a tile arrives (or the device
+// budget changes what is kept). One shared vertex-colour material draws them all. No JS runs per object per frame: the
+// level of detail and the distance cut-off are done in the vertex shader from the distance of each vertex's object centre
+// to the camera:
+//   - a ground vehicle is the full model within GSE_NEAR_M, a box of its footprint to GSE_FAR_M and nothing beyond (both
+//     levels sit in the tile's buffer and the shader keeps one);
 //   - the fence stops at FENCE_FAR_M, a windsock at SOCK_FAR_M; the tower, the masts and the jet bridges never.
 // At night the cab windows, the obstruction light and the mast lamps glow (`night` from the city clock, setNight), and
-// the masts also light the ground: the pools of their lamps are handed to the street lighting of the tile they stand
-// in (tile-lighting.js, `poolOnly` lamps), within `profile.airfieldMastPools`.
+// the masts also light the ground: the pools of their lamps, aimed at the apron, are handed to the street lighting of
+// the tile they stand in (tile-lighting.js, `poolOnly` lamps), within `profile.airfieldMastPools`.
 //
 // A device draws at most `profile.airfieldObjects` instances (`?airfieldObjects=N` overrides, 0 turns the layer off).
 // Tiers go in order of importance, the tower never dropped: tower, masts, jet bridges, windsocks, fence, the vehicles of

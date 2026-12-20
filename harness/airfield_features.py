@@ -85,7 +85,7 @@ def _closed(coords):
 
 
 def _areal(tags):
-    return tags.get("aeroway") in AREA_AEROWAYS or bool(tags.get("building")) or tags.get("area") == "yes" or any(
+    return tags.get("aeroway") in AREA_AEROWAYS or tags.get("aeroway") == "parking_position" or bool(tags.get("building")) or tags.get("area") == "yes" or any(
         tags.get(k) == v for k, v in (*FIRE_STATION_TAGS, *DEICING_TAGS))
 
 
@@ -172,5 +172,10 @@ def from_geojson(features, to_metric):
             continue
         if role == "fence" and geometry.geom_type in {"Polygon", "MultiPolygon"}:
             geometry = geometry.boundary
+        if role == "stand" and geometry.geom_type == "LineString" and len(geometry.coords) >= 4 and geometry.is_closed:
+            ring = Polygon(geometry.coords)                  # a closed stand way is a stand drawn as an area
+            ring = ring if ring.is_valid else ring.buffer(0)
+            if ring.geom_type == "Polygon" and ring.area > 0:
+                geometry = ring
         out.append(Feature(f"{kind[0]}{number}", role, tags, geometry))
     return sorted(out, key=lambda f: _order(f.id))

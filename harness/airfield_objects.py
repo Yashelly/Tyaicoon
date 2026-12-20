@@ -53,7 +53,7 @@ from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import nearest_points
 
 from .airfield_features import from_extract
-from .airfield_stands import NOSE_WHEEL_FRACTION, WING_MARGIN_M, derive_stands, envelope, lead_zone, stand_paint
+from .airfield_stands import NOSE_WHEEL_FRACTION, config_number, WING_MARGIN_M, derive_stands, envelope, lead_zone, stand_paint
 from .osm_values import length_m
 
 VERSION = 1
@@ -70,7 +70,7 @@ PARAMS = {
     "tower": ("height m", "shaft base diameter m", "cab width m"),
     "windsock": ("pole height m", "sock length m", None),
     "jetbridge": ("length m", None, None),
-    "mast": ("height m", "lamp heads", None),
+    "mast": ("height m", "lamp heads", None),            # heading: where the floodlights are aimed
     "fence": ("piece length m", "height m", None),
     "baggage": ("carts", None, None),
 }
@@ -78,11 +78,14 @@ STATUSES = ("Observed", "Derived", "Estimated", "Synthetic")
 OBSERVED, DERIVED, ESTIMATED, SYNTHETIC = range(4)
 COLUMNS = ("id", "lon", "lat", "kind", "heading", "p1", "p2", "p3", "status", "paramStatus")
 # `heading` is the true bearing in degrees of the object's front: of a vehicle its direction of travel, of a jet bridge
-# from the rotunda to the cab, of a fence piece from its start to its end, of a windsock where the sock points.
+# from the rotunda to the cab, of a fence piece from its start to its end, of a windsock where the sock points, of a
+# floodlight mast the bearing its lamps are aimed (at the nearest stand, else into the apron).
 
 # Tower.
 LEVEL_M = 3.5                                       # height of a storey for `building:levels`
 TOWER_HEIGHTS = ((2400.0, 38.0), (1500.0, 30.0), (0.0, 20.0))   # (longest runway from m, height m), Estimated
+WIDTH_RANGE_M, MAST_RANGE_M, FENCE_RANGE_M = (3.0, 150.0), (8.0, 60.0), (0.5, 10.0)   # believable mapped values
+TOWER_RANGE_M = (10.0, 150.0)                       # a mapped tower height outside this is not believed
 TOWER_SHAFT_RATIO, TOWER_SHAFT_MIN_M, TOWER_SHAFT_MAX_M = 0.20, 4.5, 9.0     # shaft base diameter / height
 TOWER_CAB_RATIO, TOWER_CAB_MIN_M, TOWER_CAB_MAX_M = 0.30, 7.5, 14.0          # cab width / height
 # Windsock.
@@ -97,6 +100,7 @@ JET_REACH_M = 40.0                                  # a stand within this of a b
 MAST_REACH_M, MAST_HEIGHT_M, MAST_HEADS = 60.0, 25.0, 4
 MAST_SPACING_M, MAST_INSET_M, MAST_TAXI_CLEAR_M, MAST_COVER_M = 60.0, 7.0, 35.0, 40.0
 MAST_MAX_PER_APRON, MAST_MIN_APRON_M2 = 24, 8000.0
+MAST_AIM_REACH_M = 150.0                            # a mast is aimed at a stand this near, else into the apron
 # Fence.
 FENCE_REACH_M, FENCE_HEIGHT_M, FENCE_PIECE_M, FENCE_MAX_ROWS = 200.0, 2.4, 24.0, 1500
 FENCE_MIN_M = 6.0
@@ -218,6 +222,11 @@ class Layer:
         return item
 
 
+def _within(value, low, high):
+    """`value` when it is a finite number from `low` to `high`, else None (a map tag nobody should believe)."""
+    return value if value is not None and math.isfinite(value) and low <= value <= high else None
+
+
 def _lines(features, role, config, default_width):
     """[(id, centre line, width, tags)] of the linear features of a role (a closed way or a point is no line)."""
     out = []
@@ -225,21 +234,27 @@ def _lines(features, role, config, default_width):
         if feature.role != role or feature.geometry.geom_type not in {"LineString", "MultiLineString"}:
             continue
         parts = feature.geometry.geoms if feature.geometry.geom_type == "MultiLineString" else [feature.geometry]
-        width = length_m(feature.tags.get("width")) or default_width
+        width = _within(length_m(feature.tags.get("width")), *WIDTH_RANGE_M) or default_width
         out += [(feature.id, part, width, feature.tags) for part in parts if part.length > 0]
     return out
 
 
-def _tower_height(tags, runway_m):
+def _tower_height(tags, runway_m, notes=None):
+    """(height, status): `height` (Observed) or `building:levels` x LEVEL_M (Derived) when finite and within
+    TOWER_RANGE_M, else the rule by runway length (Estimated). A tag outside the range is counted in `notes`."""
+    low, high = TOWER_RANGE_M
     value = length_m(tags.get("height"))
-    if value and value > 3.0:
+    if value is not None and low <= value <= high:
         return value, OBSERVED
     levels = tags.get("building:levels") or tags.get("levels")
     try:
-        if levels and float(levels) >= 1:
-            return float(levels) * LEVEL_M, DERIVED
+        number = float(levels) if levels else None
     except ValueError:
-        pass
+        number = None
+    if number is not None and math.isfinite(number) and low <= number * LEVEL_M <= high:
+        return number * LEVEL_M, DERIVED
+    if notes is not None and (tags.get("height") or levels):
+        notes["tower height tag out of range or not a number"] += 1
     return next(h for m, h in TOWER_HEIGHTS if runway_m >= m), ESTIMATED
 
 
@@ -261,7 +276,7 @@ def _towers(layer, features, runway_m, blocked, runways, summary):
             layer.dropped["tower is a building of the scene"] += 1
             summary["towers"].append(record)
             continue
-        height, hstatus = _tower_height(feature.tags, runway_m)
+        height, hstatus = _tower_height(feature.tags, runway_m, layer.dropped)
         shaft = min(TOWER_SHAFT_MAX_M, max(TOWER_SHAFT_MIN_M, TOWER_SHAFT_RATIO * height))
         cab = min(TOWER_CAB_MAX_M, max(TOWER_CAB_MIN_M, TOWER_CAB_RATIO * height))
         heading = 0.0
@@ -329,8 +344,21 @@ def _jet_bridges(layer, features, terminals):
     return found
 
 
-def _masts(layer, features, aprons, taxi, runway_lines, zones, blocked, summary):
-    """`aprons` is [(id, polygon)]."""
+def _aim(p, stands, aprons):
+    """The bearing a floodlight mast at `p` is aimed: at the nearest stand's stop position within MAST_AIM_REACH_M, else at
+    a point inside the nearest apron, else north. The game centres the mast's light pool there (Derived)."""
+    near = min(stands, key=lambda s: (math.hypot(s.xy[0] - p.x, s.xy[1] - p.y), s.id), default=None)
+    if near is not None and math.hypot(near.xy[0] - p.x, near.xy[1] - p.y) <= MAST_AIM_REACH_M:
+        return _bearing(_unit(near.xy[0] - p.x, near.xy[1] - p.y))
+    apron = min(aprons, key=lambda a: (a[1].distance(p), a[0]), default=None)
+    if apron is not None:
+        inside = apron[1].representative_point()
+        return _bearing(_unit(inside.x - p.x, inside.y - p.y))
+    return 0.0
+
+
+def _masts(layer, features, aprons, taxi, runway_lines, zones, blocked, summary, stands=()):
+    """`aprons` is [(id, polygon)]; `stands` the derived stands (the masts are aimed at them)."""
     near = [*(a for _, a in aprons), *(line.buffer(MAST_REACH_M) for line, _ in taxi),
             *(line.buffer(MAST_REACH_M) for _, line, _, _ in runway_lines)]
     mapped = []
@@ -341,14 +369,16 @@ def _masts(layer, features, aprons, taxi, runway_lines, zones, blocked, summary)
         if not any(g.distance(p) <= MAST_REACH_M for g in near):
             layer.dropped["mapped mast away from the airfield"] += 1
             continue
-        height = length_m(feature.tags.get("height"))
-        status = OBSERVED if height and height > 6 else ESTIMATED
+        height = _within(length_m(feature.tags.get("height")), *MAST_RANGE_M)
+        if feature.tags.get("height") and height is None:
+            layer.dropped["mast height tag out of range or not a number"] += 1
+        status = OBSERVED if height else ESTIMATED
         heads = MAST_HEADS
         try:
             heads = int(feature.tags.get("lamp:count") or feature.tags.get("lamps") or MAST_HEADS)
         except ValueError:
             pass
-        if layer.add(f"mast-{feature.id}", "mast", p.x, p.y, 0.0, (round(height if status == OBSERVED else summary["config"]["mast_height_m"], 1),
+        if layer.add(f"mast-{feature.id}", "mast", p.x, p.y, _aim(p, stands, aprons), (round(height if status == OBSERVED else summary["config"]["mast_height_m"], 1),
                                                                     max(1, min(heads, 8)), None), OBSERVED, status):
             mapped.append(p)
     summary["masts"]["mapped"] = len(mapped)
@@ -386,7 +416,7 @@ def _masts(layer, features, aprons, taxi, runway_lines, zones, blocked, summary)
             if n >= MAST_MAX_PER_APRON:
                 layer.dropped["mast over the apron cap"] += 1
                 continue
-            if layer.add(f"mast-a{apron_id}-{k}", "mast", q.x, q.y, 0.0, (height, MAST_HEADS, None), SYNTHETIC, ESTIMATED):
+            if layer.add(f"mast-a{apron_id}-{k}", "mast", q.x, q.y, _aim(spot, stands, aprons), (height, MAST_HEADS, None), SYNTHETIC, ESTIMATED):
                 n += 1
                 placed += 1
     summary["masts"]["synthetic"] = placed
@@ -405,7 +435,7 @@ def _fence(layer, features, pavement, summary):
             if reach is None or not line.intersects(reach):
                 layer.dropped["fence away from the airfield"] += 1
                 continue
-            pieces.append((f"{feature.id}" + (f"-{n}" if len(parts) > 1 else ""), line, length_m(feature.tags.get("height"))))
+            pieces.append((f"{feature.id}" + (f"-{n}" if len(parts) > 1 else ""), line, _within(length_m(feature.tags.get("height")), *FENCE_RANGE_M)))
     total = sum(line.length for _, line, _ in pieces)
     piece_m = max(FENCE_PIECE_M, total / FENCE_MAX_ROWS)
     rows = 0
@@ -652,7 +682,7 @@ def airfield_objects(features, config=None, bounds=None, blocked=None, debug=Non
     _towers(layer, features, runway_m, blocked_index, [(i, ln) for i, ln, _, _ in runways], summary)
     _windsocks(layer, features, [(i, ln, w, t) for i, ln, w, t in runways])
     bridges = _jet_bridges(layer, features, terminals)
-    _masts(layer, features, aprons, taxis, runways, nose_zone, blocked_index, summary)
+    _masts(layer, features, aprons, taxis, runways, nose_zone, blocked_index, summary, stands)
     _fence(layer, features, pavement, summary)
     contact = {s.id for s in stands for _, _, cab in bridges if Point(s.xy).distance(cab) <= JET_REACH_M}
     summary["stands"]["contact"] = len([s for s in in_bounds if s.id in contact])
@@ -727,11 +757,11 @@ def airfield_objects(features, config=None, bounds=None, blocked=None, debug=Non
 def validate_config(config):
     """The airfield config, or a ValueError naming the first bad key (`objects`, `equipment_share`, `mast_height_m`, `mast_spacing_m`)."""
     objects_enabled(config)
-    for key, low, high in (("equipment_share", 0.0, 1.0), ("mast_height_m", 8.0, 60.0), ("mast_spacing_m", 20.0, 400.0)):
+    for key, low, high in (("equipment_share", 0.0, 1.0), ("mast_height_m", 8.0, 60.0), ("mast_spacing_m", 20.0, 400.0),
+                           ("taxiway_width_m", 5.0, 80.0), ("taxilane_width_m", 5.0, 60.0), ("runway_width_m", 15.0, 100.0),
+                           ("stand_number_height_m", 2.0, 20.0), ("paint_border_m", 0.0, 3.0)):
         if key in config:
-            value = config[key]
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
-                raise ValueError(f"airfield.{key} must be a number from {low:g} to {high:g}, not {value!r}")
+            config_number(config, key, None, low, high)
     config = dict(config)
     config.setdefault("equipment_share", EQUIPPED_SHARE)
     return config
