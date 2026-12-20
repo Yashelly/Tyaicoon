@@ -98,10 +98,11 @@ test('rejects outputs that alias inputs or one another before writing', t => {
 });
 
 test('overcapacity names the rejected hour and publishes no incomplete scene',t=>{
-  const {file,put,schedule}=fixture(t);
+  const {file,put,schedule,read}=fixture(t);
   schedule.flights=Array.from({length:61},(_,i)=>({...schedule.flights[0],flight_number:'QZ'+i}));
   put('schedule',schedule);
-  assert.throws(()=>main([file('scene'),file('schedule'),'--out',file('out')]),/08:00/);
+  assert.throws(()=>main([file('scene'),file('schedule'),'--out',file('out'),'--report',file('report')]),/08:00/);
+  assert.match(read('report').days[0].error,/08:00/);
   assert.equal(existsSync(file('out')),false);
 });
 

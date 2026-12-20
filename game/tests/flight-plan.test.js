@@ -253,7 +253,10 @@ test('keeps one occurrence of a service on its selected weekday', () => {
     flight(600,'departure',{flight_number:'QZ25',weekday:1,unassigned_service:true})
   ]);
   const p=planFlightDay(s,field());
-  assert.deepEqual(p.movements.map(r=>r.sourceIndex),[1,3,4]);
+  assert.deepEqual(p.movements.map(r=>r.sourceIndex),[1,0,3,4]);
+  assert.equal(p.movements.filter(m=>m.flight_number==='QZ25' && m.direction==='arrival').length,1);
+  assert.equal(p.movements[1].unassigned_service,true);
+  assert.equal(p.movements[1].pair,null);
   assert.deepEqual(p.duplicates.map(d=>[d.sourceIndex,d.keptSourceIndex]),[[0,1]]);
   assert.ok(p.issues.some(i=>i.kind==='duplicate service'));
   assert.equal(checkFlightDay(s,p),true);

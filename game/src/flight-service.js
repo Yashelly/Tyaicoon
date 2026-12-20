@@ -50,7 +50,7 @@ function runwayBookings(rows) {
     const duration=end-start;
     const arrival=m.direction==='arrival';
     for(;;) {
-      const clash=bookings.find(b=>b.id===id && start<b.end+1 && start+duration>b.start-1);
+      const clash=bookings.find(b=>b.id===id && start<b.end+1-1e-8 && start+duration>b.start-1+1e-8);
       if(!clash) break;
       start=arrival?clash.end+1:clash.start-duration-1;
     }
@@ -154,7 +154,8 @@ export function compileDay(schedule,field,options) {
   const network=field.route?field:null;
   const config={...options,network};
   const plan=planFlightDay(schedule,field,config);
-  checkFlightDay(schedule,plan,config);
+  try { checkFlightDay(schedule,plan,config); }
+  catch(error) { error.dropped=plan.dropped; throw error; }
   const trips=rotations(plan,field,network);
   plan.assumptions.push({kind:'speeds',status:flightSpeedStatus},
     {kind:'path',status:'Synthetic',routing:network?'network':'straight fallback'});

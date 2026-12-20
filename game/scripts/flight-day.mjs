@@ -246,7 +246,14 @@ export function main(args) {
   const dates = serviceDates(schedule, options);
   const days = dates.map(date => {
     const opts = { ...options, date };
-    const {plan} = compileDay(schedule,field,opts);
+    let plan;
+    try { ({plan}=compileDay(schedule,field,opts)); }
+    catch(error) {
+      if(flags['--report']) writeFileSync(flags['--report'],JSON.stringify({
+        version:1,airport:schedule.airport,days:[{date,error:error.message,dropped:error.dropped??[]}]
+      },null,2)+'\n');
+      throw error;
+    }
 
     return { date, movements: plan.movements.length, dropped:plan.dropped, issues:plan.issues,
       shifts: plan.movements.filter(m => m.shiftSeconds !== 0).length,
@@ -261,11 +268,6 @@ export function main(args) {
   });
   const report = { version: 1, airport: schedule.airport, days };
   const write = (path, data) => writeFileSync(path, JSON.stringify(data, null, 2) + '\n');
-  const dropped=days.reduce((n,d)=>n+d.dropped.length,0);
-  if(dropped) {
-    if (flags['--report']) write(flags['--report'],report);
-    throw Error('Flight counts differ: '+dropped+' dropped movements. '+days.find(d=>d.dropped.length).dropped[0].reason);
-  }
   if (flags['--out']) {
     const payload = JSON.stringify({ schedule, options }) + '\n';
     const hash = createHash('sha256').update(payload).digest('hex');

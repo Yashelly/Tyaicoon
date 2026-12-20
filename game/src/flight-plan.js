@@ -128,10 +128,12 @@ function selectEnd(airport, schedule, cfg, date) {
 
 function inputRows(schedule, ctx, duplicates) {
   const { date, weekday, cfg } = ctx;
-  const skipped=new Set(duplicates.map(d=>d.sourceIndex));
+  const anonymous=new Set(duplicates.map(d=>d.sourceIndex));
   const rows=[], dropped=[];
   schedule.flights.forEach((f, index) => {
-    if (skipped.has(index)) return;
+    // A repeated identity is ambiguous. Retain the hour's demand without
+    // presenting a second named flight or guessing its carrier and route.
+    if (anonymous.has(index)) f={minute:f.minute,direction:f.direction,unassigned_service:true};
     const reject=reason=>dropped.push({sourceIndex:index,flightNumber:f?.flight_number??null,reason});
     if (!f || typeof f !== 'object') { reject('Invalid flight'); return; }
     if (!isServiceDay(f,date,weekday)) return;
@@ -509,7 +511,7 @@ export function checkFlightDay(schedule, plan, options = {}) {
   const expected=new Map(),actual=new Map();
   const add=(map,key)=>map.set(key,(map.get(key)??0)+1);
   const dropped=plan.dropped??[];
-  if (dropped.length && !options.allowDropped) throw Error('Flight day has dropped movements');
+  if (dropped.length && !options.allowDropped) throw Error('Flight day has dropped movements: '+dropped[0].reason);
   const excluded=new Set(dropped.map(d=>d.sourceIndex));
   if (excluded.size!==dropped.length || [...excluded].some(i=>!Number.isInteger(i)||i<0||i>=schedule.flights.length))
     throw Error('Invalid dropped flight');
@@ -518,7 +520,7 @@ export function checkFlightDay(schedule, plan, options = {}) {
   if (reported.length!==duplicates.length || duplicates.some((row,i)=>
     reported[i].sourceIndex!==row.sourceIndex || reported[i].keptSourceIndex!==row.keptSourceIndex))
     throw Error('Duplicate service exclusions differ from source');
-  for (const row of duplicates) excluded.add(row.sourceIndex);
+  const anonymous=new Set(duplicates.map(d=>d.sourceIndex));
   const sources=new Set();
   for (const [i,f] of schedule.flights.entries()) {
     if (!isServiceDay(f,date,weekday) || excluded.has(i)) continue;
@@ -550,6 +552,8 @@ export function checkFlightDay(schedule, plan, options = {}) {
     prev=r;
     if (seen.has(r.sourceIndex) || !sources.has(r.sourceIndex)) throw Error('Duplicate or unknown source flight');
     seen.add(r.sourceIndex);
+    if (anonymous.has(r.sourceIndex) && (!r.unassigned_service || r.flight_number || r.callsign || r.airline || r.pair!==null))
+      throw Error('Duplicate service was assigned an identity');
     const source=schedule.flights[r.sourceIndex];
     if (r.scheduledMinute!==source.minute || r.direction!==source.direction) throw Error('Source flight differs');
     if (r.direction==='arrival') {
