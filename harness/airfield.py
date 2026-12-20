@@ -102,6 +102,7 @@ TURN_FACTOR, TURN_MIN_M, TURN_MIN_DEFLECTION_DEG, EXIT_MIN_DEFLECTION_DEG = 1.25
 # degrees is a high-speed exit: its lead-off arc takes EXIT_RADIUS_M (Annex 14 Attachment A, 275 m for code 1 and 2;
 # the 550 m of code 3 and 4 needs a longer straight than most mapped exits have), shortened like any other.
 TURN_MAX_DEFLECTION_DEG, EXIT_ANGLE_DEG, EXIT_RADIUS_M = 130.0, 60.0, 275.0
+MAPPED_ARC_M = 2.0           # a third way within this distance of an arc's quarter points is the curve, mapped as its own way
 CURVE_TEST_DEG = 10.0       # a branch bending more than this within 40 m of the junction is a mapped curve
 JUNCTION_MERGE_M = 2.0
 # Holding position, pattern A (Annex 14 5.2.10): two solid lines on the holding side, two dashed on the runway side.
@@ -581,6 +582,7 @@ def _turn_arcs(junctions, config):
     already a mapped curve."""
     fixed = config.get("turn_radius_m")
     arcs = []
+    lines = {b["key"]: b["line"] for _, branches in junctions for b in branches}
     for point, branches in junctions:
         for i, bi in enumerate(branches):
             for bj in branches[i + 1:]:
@@ -606,8 +608,28 @@ def _turn_arcs(junctions, config):
                 tj = (point[0] + bj["d"][0] * t, point[1] + bj["d"][1] * t)
                 bis = _unit(bi["d"][0] + bj["d"][0], bi["d"][1] + bj["d"][1])
                 centre = (point[0] + bis[0] * radius / math.sin(half), point[1] + bis[1] * radius / math.sin(half))
-                arcs.append((LineString(_minor_arc(centre, ti, tj)), (bi, bj), point, deflection, t))
+                arc = LineString(_minor_arc(centre, ti, tj))
+                samples = [arc.interpolate(f, normalized=True) for f in (.25, .5, .75)]
+                if any(all(ln.distance(p) < MAPPED_ARC_M for p in samples) for key, ln in lines.items()
+                       if key not in (bi["key"], bj["key"])):
+                    continue                                  # a third way already follows this curve: the map draws it
+                arcs.append((arc, (bi, bj), point, deflection, t))
     return arcs
+
+
+def _joined_cover(polygon, parcels, fallback):
+    """The cover of the pavement a fillet joins: of the parcels [(cover, polygon)] it touches, the one whose parcels cover
+    the larger area; `fallback` when it touches none (or two covers tie)."""
+    reach = polygon.buffer(.3)
+    area = {}
+    for cover, parcel in parcels:
+        if parcel.intersects(reach):
+            area[cover] = area.get(cover, 0.0) + parcel.area
+    if not area:
+        return fallback
+    best = max(area.values())
+    leaders = [c for c, a in area.items() if a == best]
+    return fallback if fallback in leaders else leaders[0]
 
 
 def _pockets(pavement, anchors, reach, limit):
@@ -699,18 +721,25 @@ def airfield_surfaces(context, document, to_metric, holding=None):
     pavement = union_all([row[2] for row in out] or [Polygon()])
     arcs = _turn_arcs(junctions, config)
     if config.get("fillets", True) and junctions and config.get("fillet_radius_m", 1) != 0:
-        pieces = _wedge_fillets(junctions, config)
+        pieces = [(polygon, cover, False) for polygon, cover in _wedge_fillets(junctions, config)]
         for arc, (bi, bj), _, deflection, _ in arcs:        # a high-speed exit is paved along its lead-off curve
             if "runway" in (bi["kind"], bj["kind"]) and deflection < EXIT_ANGLE_DEG:
                 taxi = bi if bi["kind"] == "taxiway" else bj
-                pieces.append((arc.buffer(taxi["width"] / 2, cap_style="flat"), taxi["cover"]))
-        grown = union_all([pavement] + [p for p, _ in pieces]) if pieces else pavement
-        pocket_cover = {}
-        for hole in _pockets(grown, [pt for pt, _ in junctions], 2 * max(w for _, _, w in taxiway_lines),
-                             float(config.get("pocket_max_m2", POCKET_MAX_M2))):
-            near = [b for pt, bs in junctions if hole.distance(Point(pt)) <= 2 * max(w for _, _, w in taxiway_lines) for b in bs if b["kind"] == "taxiway"]
+                pieces.append((arc.buffer(taxi["width"] / 2, cap_style="flat"), taxi["cover"], True))   # the taxiway's own widening
+        grown = union_all([pavement] + [p for p, _, _ in pieces]) if pieces else pavement
+        voids = union_all([Polygon(ring) for _, _, poly, _ in out for part in getattr(poly, "geoms", [poly]) for ring in part.interiors]
+                          or [Polygon()])                  # the inner rings the map itself leaves unpaved (apron islands)
+        reach = 2 * max(w for _, _, w in taxiway_lines)
+        for hole in _pockets(grown, [pt for pt, _ in junctions], reach, float(config.get("pocket_max_m2", POCKET_MAX_M2))):
+            if hole.intersection(voids).area > .5 * hole.area:
+                continue                                   # mapped as not paved: only a gap between pavements is a pocket
+            near = [b for pt, bs in junctions if hole.distance(Point(pt)) <= reach for b in bs if b["kind"] == "taxiway"]
             if near:
-                pieces.append((hole, near[0]["cover"]))
+                pieces.append((hole, near[0]["cover"], False))
+        # A fillet is the same pavement as what it joins: the cover with the larger area among the parcels it touches
+        # (an apron beside an asphalt taxiway is concrete there), the branch cover only where it touches none.
+        parcels = [(row[1].get("cover"), row[2]) for row in out if row[1].get("cover") in ("asphalt", "concrete")]
+        pieces = [(polygon, cover if fixed else _joined_cover(polygon, parcels, cover)) for polygon, cover, fixed in pieces]
         by_cover = {}
         for polygon, cover in pieces:
             by_cover.setdefault(cover, []).append(polygon)

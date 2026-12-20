@@ -614,3 +614,76 @@ class JunctionTest(SceneHelpers):
         self.assertLess(rows["airfield-way-10-markings"].difference(body).area, .01)
         stripe = rows["airfield-way-10-markings"].intersection(box(self.WIDTH / 2 - 3, 900, self.WIDTH / 2, 1000))
         self.assertAlmostEqual(stripe.area / 100, white_line_width(wide, ident, {}), delta=.02)
+
+
+class FilletCoverTest(SceneHelpers):
+    """A fillet is the pavement it joins: its cover follows the neighbouring parcels, never fills a mapped island, and
+    a turn arc is not drawn where a third way already follows the curve (fictional geometry, taxiway width 18 m)."""
+
+    def surfaces(self, ways, extra_nodes, relations=None, config=None):
+        nodes, mapped = dict(extra_nodes), {}
+        for wid, points, tags in ways:
+            refs = []
+            for point in points:
+                nodes[f"n{len(nodes)}"] = point
+                refs.append(f"n{len(nodes) - 1}")
+            mapped[str(wid)] = way(wid, refs, **tags)
+        context = SimpleNamespace(config=dict(airfield={"markings": True, "taxiway_width_m": 18, **(config or {})}))
+        rows = airfield_surfaces(context, (nodes, mapped, relations or {}), lambda x, y: (x, y))
+        return {fid: (props, poly) for fid, props, poly, _ in rows}
+
+    def taxiway(self, wid, points, **tags):
+        return (wid, points, dict(aeroway="taxiway", **tags))
+
+    def fillet_covers(self, out):
+        return {props["cover"]: poly for fid, (props, poly) in out.items() if fid.startswith("airfield-fillets")}
+
+    def test_a_fillet_beside_an_apron_edge_is_the_aprons_concrete(self):
+        # An asphalt connector runs from the main taxiway (y = -40) 30 m into a concrete apron whose edge is y = -22: the
+        # corner fillets (y from -31 to -17.5) are cut by that edge.
+        apron = (9, [(-300, -22), (300, -22), (300, 300), (-300, 300), (-300, -22)], dict(aeroway="apron", surface="concrete"))
+        out = self.surfaces([self.taxiway(1, [(-300, -40), (300, -40)], surface="asphalt"),
+                             self.taxiway(2, [(0, -40), (0, -10)], surface="asphalt"), apron], {})
+        covers = self.fillet_covers(out)
+        self.assertIn("concrete", covers)
+        self.assertNotIn("asphalt", covers)                          # no dark patch beside the apron
+        self.assertTrue(covers["concrete"].intersects(Point(12, -28)))
+        self.assertEqual(covers["concrete"].intersection(out["airfield-way-9"][1]).area, 0)      # never over the apron itself
+
+    def test_branches_of_different_surface_give_the_fillet_the_larger_neighbours_cover(self):
+        def covers(main, branch):
+            return set(self.fillet_covers(self.surfaces([self.taxiway(1, [(-300, 0), (300, 0)], surface=main),
+                                                         self.taxiway(2, [(0, 0), (0, 300)], surface=branch)], {})))
+        self.assertEqual(covers("concrete", "asphalt"), {"concrete"})    # the 600 m taxiway outweighs the 300 m branch
+        self.assertEqual(covers("asphalt", "concrete"), {"asphalt"})
+        self.assertEqual(covers("asphalt", "asphalt"), {"asphalt"})
+
+    def test_an_island_the_map_leaves_unpaved_is_not_a_pocket(self):
+        nodes = {"a": (-300, 100), "b": (300, 100), "c": (300, 400), "d": (-300, 400), "e": (30, 215), "f": (60, 215),
+                 "g": (60, 245), "h": (30, 245)}
+        ways = {"1": way(1, ["a", "b", "c", "d", "a"]), "2": way(2, ["e", "f", "g", "h", "e"])}
+        relation = ET.Element("relation", id="5")
+        ET.SubElement(relation, "member", type="way", ref="1", role="outer")
+        ET.SubElement(relation, "member", type="way", ref="2", role="inner")
+        for k, v in dict(type="multipolygon", aeroway="apron").items():
+            ET.SubElement(relation, "tag", k=k, v=v)
+        mapped = {"10": way(10, ["t1", "t2"], aeroway="taxiway"), "11": way(11, ["t3", "t2"], aeroway="taxiway")}
+        nodes.update({"t1": (-300, 200), "t2": (0, 200), "t3": (0, -100)})
+        mapped["10"] = way(10, ["t1", "t2", "t4"], aeroway="taxiway")
+        nodes["t4"] = (300, 200)
+        context = SimpleNamespace(config=dict(airfield={"markings": True, "taxiway_width_m": 18}))
+        rows = airfield_surfaces(context, (nodes, {**ways, **mapped}, {"5": relation}), lambda x, y: (x, y))
+        out = {fid: (props, poly) for fid, props, poly, _ in rows}
+        apron = out["airfield-relation-5"][1]
+        self.assertTrue(any(part.interiors for part in getattr(apron, "geoms", [apron])))     # the island is a mapped inner ring
+        for fid, (_, poly) in out.items():
+            if fid.startswith("airfield-fillets"):
+                self.assertFalse(poly.intersects(Point(45, 230)), fid)          # the island stays grass
+
+    def test_no_turn_arc_where_a_third_way_follows_the_curve(self):
+        arc = [(22.5 - 22.5 * math.cos(math.radians(a)), 22.5 - 22.5 * math.sin(math.radians(a)))
+               for a in range(0, 91, 5)]
+        straight = [self.taxiway(1, [(0, 0), (300, 0)]), self.taxiway(2, [(0, 0), (0, 300)])]
+        self.assertIn("airfield-taxiway-turn-arcs", self.surfaces(straight, {}))
+        mapped = self.surfaces(straight + [self.taxiway(3, [(round(x, 3), round(y, 3)) for x, y in reversed(arc)])], {})
+        self.assertNotIn("airfield-taxiway-turn-arcs", mapped)
