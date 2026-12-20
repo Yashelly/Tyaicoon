@@ -413,6 +413,55 @@ class AttributionTest(unittest.TestCase):
         self.assertEqual(len(of(lights, "rwe", "rwe-r10-l")), 33)      # runway 10 keeps both edges
         self.assertEqual(len(of(lights, "rwe", "rwe-r10-r")), 33)
 
+    def papi(self, nodes, config=None):
+        lights, summary = airfield_lights([runway()], [], nodes, config or {}, BIG)
+        return sorted(of(lights, "papi", "papi-n"), key=lambda l: abs(l["x"])), summary
+
+    def test_one_mapped_papi_node_is_the_centre_of_a_standard_row_of_four(self):
+        units, summary = self.papi([Mapped("1", "papi", [(-60.0, 400.0)])])
+        self.assertEqual([round(abs(l["x"]), 1) for l in units], [46.5, 55.5, 64.5, 73.5])    # 9 m apart, the node 60 m out the centre
+        self.assertTrue(all(l["y"] == 400.0 and l["x"] < 0 for l in units))                   # across the runway, on the node's side
+        self.assertEqual([l["angle"] for l in units], [3.5, 3.167, 2.833, 2.5])
+        self.assertTrue(all((l["status"], l["angle_status"]) == (1, 1) for l in units))       # Derived from an Observed installation
+        self.assertEqual([(p["units"], p["source"]) for p in summary["papi"] if p["source"] == "mapped"], [(4, "mapped")])
+        self.assertEqual(summary["papi"][0]["built"], "from 1 mapped node")
+
+    def test_a_built_row_keeps_15_m_from_the_runway_edge(self):
+        units, _ = self.papi([Mapped("1", "papi", [(-30.0, 400.0)])])                          # the node too near: the row moves out
+        self.assertEqual([round(abs(l["x"]), 1) for l in units], [37.5, 46.5, 55.5, 64.5])     # 22.5 + 15 for the first
+
+    def test_two_or_three_nodes_that_span_the_row_are_its_extent_nearer_ones_a_single_installation(self):
+        units, _ = self.papi([Mapped("1", "papi", [(-45.0, 400.0)]), Mapped("2", "papi", [(-72.0, 400.0)])])
+        self.assertEqual([round(abs(l["x"]), 1) for l in units], [45.0, 54.0, 63.0, 72.0])     # 27 m apart: interpolated to four
+        units, _ = self.papi([Mapped(str(k), "papi", [(-(45.0 + 13.5 * k), 400.0)]) for k in range(3)])
+        self.assertEqual([round(abs(l["x"]), 1) for l in units], [45.0, 54.0, 63.0, 72.0])
+        units, _ = self.papi([Mapped("1", "papi", [(-50.0, 400.0)]), Mapped("2", "papi", [(-60.0, 402.0)])])   # 10 m: one installation
+        self.assertEqual(len(units), 4)
+        self.assertEqual([round(abs(l["x"]), 1) for l in units], [41.5, 50.5, 59.5, 68.5])    # centred on their centroid (55 m)
+        self.assertTrue(all(abs(l["y"] - 401.0) < 1e-6 for l in units))
+
+    def test_four_mapped_nodes_stay_as_mapped_and_rows_on_both_sides_stay_two_bars_of_four(self):
+        nodes = [Mapped(f"{side}", "papi", [(side * 60.0, 300.0)]) for side in (-1, 1)]
+        units, summary = self.papi(nodes)
+        self.assertEqual(len(units), 8)
+        self.assertEqual(sorted((p["end"], p["units"]) for p in summary["papi"] if p["source"] == "mapped"), [(0, 4), (0, 4)])
+        self.assertEqual(sorted({l["x"] < 0 for l in units}), [False, True])
+        exact = [Mapped(str(k), "papi", [(-(37.5 + 9 * k), 400.0)]) for k in range(4)]
+        units, summary = self.papi(exact)
+        self.assertTrue(all(l["status"] == 0 for l in units))                                 # four nodes: Observed positions
+        self.assertNotIn("built", summary["papi"][0])
+
+    def test_papi_units_two_builds_and_ruled_apapi(self):
+        units, _ = self.papi([Mapped("1", "papi", [(-60.0, 400.0)])], {"papi_units": 2})
+        self.assertEqual([(round(abs(l["x"]), 1), l["angle"]) for l in units], [(55.5, 3.25), (64.5, 2.75)])
+        lights, summary = airfield_lights([runway()], [], [], {"papi_units": 2}, BIG)
+        rule = of(lights, "papi", "papi-r10-0-")
+        self.assertEqual(len(rule), 2)
+        self.assertEqual(sorted(l["angle"] for l in rule), [2.75, 3.25])
+        for bad in (3, 1, "4", True, 4.5):
+            with self.assertRaisesRegex(ValueError, "airfield.papi_units"):
+                airfield_lights([runway()], [], [], {"papi_units": bad}, BIG)
+
     def test_two_mapped_papi_rows_on_the_two_sides_of_an_end_stay_two_rows(self):
         units = [Mapped(f"l{k}", "papi", [(-(22.5 + 15 + 9 * k), 300.0)]) for k in range(4)]
         units += [Mapped(f"r{k}", "papi", [(22.5 + 15 + 9 * k, 300.0)]) for k in range(4)]
@@ -525,10 +574,10 @@ class AreaTest(unittest.TestCase):
         for kind in ("rwe", "rwt", "als", "papi", "txe"):                           # 1.3 km: no centre line or touchdown zone
             self.assertIn(kind, by_kind)
         json.dumps(layer, allow_nan=False)
-        self.assertIn("papi-n5", ids)                                              # the mapped node
-        row = next(r for r in layer["rows"] if r[0] == "papi-n5")
-        self.assertEqual((row[3], row[5], row[6], row[8], row[9]), (KINDS.index("papi"), 0, 1, 0, 1))
-        self.assertEqual(layer["summary"]["mapped"], 2)                              # the PAPI and the taxiway edge; the beacon is not a kind
+        self.assertIn("papi-n5-x0", ids)                                           # the mapped node, built out to four units
+        row = next(r for r in layer["rows"] if r[0] == "papi-n5-x0")
+        self.assertEqual((row[3], row[5], row[6], row[8], row[9]), (KINDS.index("papi"), 0, 1, 1, 1))
+        self.assertEqual(layer["summary"]["mapped"], 5)                              # four PAPI units built from the node and the taxiway edge; the beacon is not a kind
 
     def test_a_synthetic_scene_keeps_three_distinct_statuses_in_the_legend(self):
         from harness.area_pipeline import scene_of

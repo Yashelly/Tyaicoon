@@ -71,7 +71,13 @@ PAPI_DEFAULT_DEG, PAPI_FIRST_M, PAPI_GAP_M = 3.0, 15.0, 9.0
 PAPI_OFFSETS_DEG = {4: (0.5, 1 / 6, -1 / 6, -0.5), 2: (0.25, -0.25)}
 # Mapped PAPI units are one row when they stand on one side of one runway end, no more than PAPI_ROW_GAP_M apart
 # across the runway and within PAPI_ROW_ALONG_M of the first unit along it: two rows on the two sides of an end stay two.
-PAPI_ROW_GAP_M, PAPI_ROW_ALONG_M = 25.0, 40.0
+PAPI_ROW_GAP_M, PAPI_ROW_ALONG_M = 30.0, 40.0
+# Mappers put one node on an installation, not one per unit. A mapped row of fewer than `papi_units` nodes (default 4,
+# or 2 for an APAPI) is an installation marker and is built out to the standard row: nodes spanning PAPI_EXTENT_M or
+# more are the extent of the row (the units are spread evenly between the outer ones), fewer or a single node are one
+# installation whose centre is their centroid, the row standing PAPI_GAP_M apart, perpendicular to the runway,
+# the inner unit no closer than PAPI_FIRST_M to the runway edge (the row is moved outward when it would be).
+PAPI_UNITS, PAPI_EXTENT_M = 4, 18.0
 MARGIN_M = 0.0                      # lights are clipped to the area: the tiles that carry them cover the area only
 DUPLICATE_M = 2.0                   # a rule's light this close to a mapped light of the same kind is dropped
 # A mapped light belongs to the runway or taxiway whose pavement or edge strip it stands on: within half the width plus
@@ -458,42 +464,68 @@ def _mapped_papi(layer, runways, units, config, suppressed, points):
             loose.append(entry)
             continue
         end = 0 if s < runway.length / 2 else 1
-        groups.setdefault((runway.key, end, 1 if lateral >= 0 else -1), []).append((abs(lateral), s, entry))
+        groups.setdefault((runway.key, end, 1 if lateral >= 0 else -1), []).append((abs(lateral), s, entry, lateral))
     rows = []
     for key, members in sorted(groups.items(), key=lambda kv: (_sort_key(kv[0][0]), kv[0][1], kv[0][2])):
         members.sort(key=lambda m: (m[0], m[1], m[2][2]))
         row = []
-        for lateral, s, entry in members:
+        for lateral, s, entry, signed in members:
             if row and (lateral - row[-1][0] > PAPI_ROW_GAP_M or abs(s - row[0][1]) > PAPI_ROW_ALONG_M):
-                rows.append((key, [m[2] for m in row]))
+                rows.append((key, row))
                 row = []
-            row.append((lateral, s, entry))
-        rows.append((key, [m[2] for m in row]))
+            row.append((lateral, s, entry, signed))
+        rows.append((key, row))
+    loose_rows = []
     for entry in loose:
-        for key, row in rows:
-            if key is None and any(math.hypot(entry[0][0] - e[0][0], entry[0][1] - e[0][1]) <= PAPI_ROW_GAP_M for e in row):
+        for row in loose_rows:
+            if any(math.hypot(entry[0][0] - e[0][0], entry[0][1] - e[0][1]) <= PAPI_ROW_GAP_M for e in row):
                 row.append(entry)
                 break
         else:
-            rows.append((None, [entry]))
-    for key, row in rows:
+            loose_rows.append([entry])
+    full = int(config.get("papi_units", PAPI_UNITS))
+    for key, row in [*rows, *((None, r) for r in loose_rows)]:
         if key is None:
             runway, end, d = None, 0, (0.0, 1.0)
+            members = [(e[0], e[1], e[2], False) for e in row]
         else:
             runway, end = next(r for r in runways if r.key == key[0]), key[1]
             _, along = runway.place(runway.threshold(end) + (1 if end == 0 else -1) * PAPI_ROW_ALONG_M)
             d = along if end == 0 else (-along[0], -along[1])
-        tagged = next((v for e in row for k in ("papi:angle", "angle") if (v := _angle(e[1].get(k))) is not None), None)
+            members = _installation(runway, key[2], row, full)
+        tagged = next((v for e in members for k in ("papi:angle", "angle") if (v := _angle(e[1].get(k))) is not None), None)
         glide = tagged if tagged is not None else float(config.get("papi_deg", PAPI_DEFAULT_DEG))
-        offsets = papi_offsets(len(row))
-        for unit, (xy, tags, name) in enumerate(row):
-            layer.add(f"papi-{name}", "papi", xy, d, NONE, WHITE, OBSERVED, round(glide + offsets[unit], 3),
-                      OBSERVED if tagged is not None else DERIVED, margin=0.0)
+        offsets = papi_offsets(len(members))
+        built = any(e[3] for e in members)
+        for unit, (xy, tags, name, derived) in enumerate(members):
+            layer.add(f"papi-{name}", "papi", xy, d, NONE, WHITE, DERIVED if derived else OBSERVED,
+                      round(glide + offsets[unit], 3), OBSERVED if tagged is not None else DERIVED, margin=0.0)
             points["papi"].append(xy)
         if runway is not None:
             suppressed.add(("papi", runway.key, end))
-            layer.papi.append(dict(way=runway.key, end=end, units=len(row), glideDeg=round(glide, 3), source="mapped",
-                                   glideStatus=STATUSES[OBSERVED if tagged is not None else DERIVED]))
+            layer.papi.append(dict(way=runway.key, end=end, units=len(members), glideDeg=round(glide, 3),
+                                   source="mapped", glideStatus=STATUSES[OBSERVED if tagged is not None else DERIVED],
+                                   **(dict(built=f"from {len(row)} mapped node{'s' if len(row) > 1 else ''}") if built else {})))
+
+
+def _installation(runway, side, row, full):
+    """The units of one mapped row, [(xy, tags, name, derived)] from the runway outward. A row of `full` nodes or
+    more is taken as mapped. Fewer is an installation marker, built out to `full` units (see PAPI_UNITS)."""
+    row = sorted(row, key=lambda m: (m[0], m[1], m[2][2]))
+    if len(row) >= full:
+        return [(m[2][0], m[2][1], m[2][2], False) for m in row]
+    laterals = [m[0] for m in row]
+    s = sum(m[1] for m in row) / len(row)
+    first = row[0][2]
+    tags = {k: v for m in row for k, v in m[2][1].items()}
+    if len(row) > 1 and max(laterals) - min(laterals) >= PAPI_EXTENT_M:
+        spots = [min(laterals) + (max(laterals) - min(laterals)) * k / (full - 1) for k in range(full)]
+    else:
+        centre = sum(laterals) / len(laterals)
+        inner = centre - (full - 1) / 2 * PAPI_GAP_M
+        inner = max(inner, runway.width / 2 + PAPI_FIRST_M)
+        spots = [inner + k * PAPI_GAP_M for k in range(full)]
+    return [(runway.place(s, side * lateral)[0], tags, f"{first[2]}-x{k}", True) for k, lateral in enumerate(spots)]
 
 
 def _angle(value):
@@ -577,6 +609,7 @@ def _runway_lights(layer, runway, suppressed, cover, bounds, config):
                         xy, d = r.place(r.threshold(end) + sign * distance, side * j * ALS_BAR_SPACING_M)
                         layer.add(f"als-r{key}-{end}-{k}{'l' if side > 0 else 'r'}{j}", "als", xy, d, fwd, back, ESTIMATED)
     glide = float(config.get("papi_deg", PAPI_DEFAULT_DEG))
+    units = int(config.get("papi_units", PAPI_UNITS))
     for end in (0, 1):
         if ("papi", key, end) in suppressed:
             continue
@@ -588,15 +621,15 @@ def _runway_lights(layer, runway, suppressed, cover, bounds, config):
         s = r.threshold(end) + sign * row[1]
         _, along = r.place(s)
         travel = along if end == 0 else (-along[0], -along[1])
-        offsets = papi_offsets(4)
-        for unit in range(4):
+        offsets = papi_offsets(units)
+        for unit in range(units):
             # Left of an approach: the left of the direction of travel, which is the left of the start-to-end direction
             # for the first end and the right of it for the other.
             lateral = sign * (width / 2 + PAPI_FIRST_M + unit * PAPI_GAP_M)
             xy, _ = r.place(s, lateral)
             layer.add(f"papi-r{key}-{end}-{unit}", "papi", xy, travel, NONE, WHITE, ESTIMATED,
                       round(glide + offsets[unit], 3), DERIVED)
-        layer.papi.append(dict(way=key, end=end, units=4, glideDeg=round(glide, 3), source="rule", glideStatus="Derived"))
+        layer.papi.append(dict(way=key, end=end, units=units, glideDeg=round(glide, 3), source="rule", glideStatus="Derived"))
 
 
 def _joined_taxiways(taxiways, runways):
@@ -756,13 +789,15 @@ def lights_enabled(config):
 
 
 def validate_config(config):
-    """The airfield config, or a ValueError naming the first bad key (`lights`, `papi_deg`, `lit_min_length_m`)."""
+    """The airfield config, or a ValueError naming the first bad key (`lights`, `papi_deg`, `papi_units`, `lit_min_length_m`)."""
     lights_enabled(config)
     for key, low, high in (("papi_deg", 0.5, 10.0), ("lit_min_length_m", 1.0, 20000.0)):
         if key in config:
             value = config[key]
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
                 raise ValueError(f"airfield.{key} must be a number from {low:g} to {high:g}, not {value!r}")
+    if "papi_units" in config and (isinstance(config["papi_units"], bool) or config["papi_units"] not in (2, 4)):
+        raise ValueError(f"airfield.papi_units must be 2 or 4, not {config['papi_units']!r}")
     return config
 
 
