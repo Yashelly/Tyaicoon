@@ -1068,6 +1068,59 @@ def network_layer(context, document, to_metric, origin):
     return dict(version=VERSION, origin=list(origin), airfields=[pack_airfield(r, with_src=True) for r in airfields], summary=summary)
 
 
+def network_layer_for_windows(contexts, origin):
+    """Compile the cached OSM windows of one airport together in the target [lon, lat] frame.
+
+    Read the same features and mapped holds as the area stage. Prefer complete geometries over truncated ones
+    for the same source feature, then run stand grouping, hold placement and graph construction once. The result
+    is already in its final frame and does not need source-edge IDs for a subsequent join.
+    """
+    from .airfield import holding_positions
+    from .airfield_features import from_extract
+    from .geography_osm import area_document
+    from .geo import NorthFrame
+
+    frame = NorthFrame(*origin)
+
+    def project(lon, lat):
+        return frame.to((lon, lat))
+
+    def rank(feature):
+        return ("x-partial" not in feature.tags, feature.geometry.area, feature.geometry.length,
+                len(feature.tags), sorted(feature.tags.items()), feature.geometry.wkb)
+
+    config = None
+    features, holds = {}, {}
+    for context in contexts:
+        options = context.config.get("airfield")
+        if not options or not network_enabled(options):
+            continue
+        options = {k: v for k, v in options.items() if k != "note"}
+        if config is not None and options != config:
+            raise ValueError("Airfield network windows must use the same airfield settings")
+        config = validate_config(options)
+        document = area_document(context)
+        nodes = document[0]
+        for feature in from_extract(context, *document, project):
+            prior = features.get(feature.id)
+            if prior is None or rank(feature) > rank(prior):
+                features[feature.id] = feature
+        for key, tags in holding_positions(context).items():
+            if key not in nodes:
+                continue
+            point = project(*nodes[key])
+            prior = holds.get(key)
+            if prior is None or (len(tags), sorted(tags.items()), point) > (len(prior[2]), sorted(prior[2].items()), prior[1]):
+                holds[key] = (f"n{key}", point, tags)
+
+    airfields, summary = airfield_network(features.values(), holds.values(), config)
+    if not airfields:
+        return None
+    if len(airfields) != 1:
+        raise ValueError("Airfield network windows must describe one airfield")
+    return dict(version=VERSION, origin=list(origin), airfields=[pack_airfield(airfields[0])], summary=summary)
+
+
 # ------------------------------------------------------------------------------------------------- the shipped encoding
 # The block as the scene file holds it is packed: `pack_airfield` and `unpack_airfield` are exact inverses (positions are
 # multiples of 0.01 m, edge shapes of 0.1 m from the edge's first node). game/src/airfield-network.js unpacks the same way.
@@ -1428,7 +1481,14 @@ def join_airfields(records):
         for edge in rec["edges"]:
             pts = _shape_points(rec, edge)
             pts[0], pts[-1] = where[(w, edge[0])], where[(w, edge[1])]
-            pieces.append(dict(kind=edge[2], name=edge[3], oneway=edge[5], src=edge[7], points=pts))
+            piece = dict(kind=edge[2], name=edge[3], oneway=edge[5], src=edge[7], points=pts)
+            if pts[0] != pts[-1]:
+                pieces.append(piece)
+            elif _length(pts) >= LOOP_MIN_M:
+                # A seam can coalesce the ends of a short curved edge. Keep a real loop split into two edges.
+                x, z = pts[0]
+                middle = max(range(1, len(pts) - 1), key=lambda k: math.hypot(pts[k][0] - x, pts[k][1] - z))
+                pieces.extend((dict(piece, points=pts[:middle + 1]), dict(piece, points=pts[middle:])))
     # Split an edge where another window has a node on it.
     node_positions = sorted(set(where.values()))
     cells = defaultdict(list)
@@ -1489,15 +1549,12 @@ def join_airfields(records):
 
     runways = merge([(w, r) for w, rec in enumerate(moved) for r in rec["runways"]], "id", lambda v: _merge_runways([t[1] for t in v]))
     stands = merge([(w, s) for w, rec in enumerate(moved) for s in rec["stands"]], "id",
-                   lambda v: min(v, key=lambda t: _canonical({k: x for k, x in t[1].items() if k not in ("node", "connected", "lead", "heading_ok")}))[1])
-    stand_nodes = {}
-    for w, rec in enumerate(moved):
-        for s in rec["stands"]:
-            stand_nodes.setdefault(s["id"], index[where[(w, s["node"])]])
+                   lambda v: min(v, key=lambda t: _canonical({k: x for k, x in t[1].items() if k not in ("node", "connected", "lead", "heading_ok")})))
     out_stands = []
     for k in sorted(stands):
-        s = dict(stands[k])
-        s["node"] = stand_nodes[k]
+        w, chosen = stands[k]
+        s = dict(chosen)
+        s["node"] = index[where[(w, chosen["node"])]]
         s["lead"] = next((i for i, r in enumerate(rows) if r[2] == "lead_in" and r[7] == k and s["node"] in (r[0], r[1])), None)
         out_stands.append(s)
     holds_pool = {}

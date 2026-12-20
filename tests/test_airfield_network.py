@@ -8,13 +8,14 @@ import random
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 from shapely.geometry import LineString, Point, Polygon, box
 
 from harness.airfield import airfield_surfaces
 from harness.airfield_features import Feature
-from harness.airfield_network import (HEADING_WINDOW_M, MAX_SHAPE_TURN_DEG, MAX_TURN_DEG, Network, shape_cusps, airfield_network, block_bytes, join_blocks, pack_airfield, pose_at,
+from harness.airfield_network import (HEADING_WINDOW_M, MAX_SHAPE_TURN_DEG, MAX_TURN_DEG, Network, shape_cusps, airfield_network, block_bytes, join_blocks, network_layer_for_windows, pack_airfield, pose_at,
                                       unpack_airfield, validate_block, validate_config)
 
 VECTORS = Path(__file__).parent / "fixtures" / "airfield-network-vectors.json"
@@ -260,6 +261,37 @@ class StandsAndHoldsTest(unittest.TestCase):
         lead = next(e for e in field["edges"] if e[2] == "lead_in")
         self.assertIn(stand["node"], lead[:2])
         self.assertAlmostEqual(lead[4], 40.0, delta=0.1)
+
+    def test_a_mapped_lead_in_ends_at_the_stop_even_if_the_way_continues(self):
+        coords = [(170, -100), (170, -113), (170, -130)]
+        for way in (coords, coords[::-1]):
+            with self.subTest(way=way):
+                features = small_field(
+                    node("n5", "stand", 170, -113, aeroway="parking_position", ref="1"),
+                    line("w5", "stand", way, aeroway="parking_position", ref="1"),
+                    area("w6", "stand", 158, -117, 184, -109, aeroway="parking_position", ref="1"),
+                )
+                field, info = one(features, holds=[], config={})
+                (stand,) = field["stands"]
+                self.assertTrue(stand["connected"], info["stands"])
+                self.assertTrue(stand["heading_ok"])
+                self.assertEqual((stand["heading_deg"], stand["lead_status"]), (180.0, "Observed"))
+                lead = field["edges"][stand["lead"]]
+                self.assertAlmostEqual(lead[4], 13.0, places=1)
+
+    def test_area_stand_parallel_to_a_taxi_line_connects_only_on_apron_pavement(self):
+        parallel = area("w5", "stand", 160, -124, 220, -111, aeroway="parking_position")
+        apron = area("w6", "apron", 130, -160, 250, -90, aeroway="apron")
+        field, info = one(small_field(parallel, apron), holds=[], config={})
+        (stand,) = field["stands"]
+        self.assertTrue(stand["connected"], info["stands"])
+        self.assertTrue(stand["heading_ok"])
+        self.assertEqual(stand["lead_status"], "Estimated")
+        self.assertEqual(stand["apron"], "w6")
+        self.assertEqual(info["cusps"], 0)
+
+        without_apron, _ = one(small_field(parallel), holds=[], config={})
+        self.assertFalse(without_apron["stands"][0]["connected"])
 
     def test_a_stand_with_no_taxi_line_in_reach_is_listed_unconnected_and_counted(self):
         far = line("w300", "stand", [(-600, 120), (-600, 165)], aeroway="parking_position", ref="99")
@@ -525,8 +557,85 @@ class JoinTest(unittest.TestCase):
         for p, q in zip(joined["nodes"], whole["nodes"]):
             self.assertLessEqual(math.hypot(p[0] - q[0], p[1] - q[1]), 0.5)
 
+    def test_short_edge_that_collapses_at_a_window_seam_is_not_a_self_edge(self):
+        def window(nodes, edges):
+            field = dict(id="TEST", id_source="fixture", nodes=nodes, edges=edges, runways=[], stands=[], holds=[], exits=[])
+            return dict(version=1, origin=self.ORIGIN, airfields=[pack_airfield(field, with_src=True)])
+
+        west = window([[0, 0], [25, 0], [25.3, 0]],
+                      [[0, 1, "taxiway", "A", 25, 0, [], "w1"], [1, 2, "taxiway", "B", 0.3, 0, [], "w2"]])
+        east = window([[25.15, 0], [50, 0]], [[0, 1, "taxiway", "B", 24.85, 0, [], "w2"]])
+        joined = join_blocks([west, east])
+        validate_block(joined)
+        field = unpack_airfield(joined["airfields"][0])
+        self.assertEqual(len(field["edges"]), 2)
+        self.assertIsNotNone(Network(field).route(0, 2))
+
+    def test_join_keeps_the_stop_node_with_the_selected_stand(self):
+        variants = [line("w4", "stand", [(200, -100), (200, y)], aeroway="parking_position", ref="1")
+                    for y in (-116, -121)]
+        windows = []
+        for feature in variants:
+            field, _ = one(small_field(feature), holds=[], config={})
+            windows.append(dict(version=1, origin=self.ORIGIN, airfields=[pack_airfield(field, with_src=True)]))
+        for order in (windows, windows[::-1]):
+            joined = unpack_airfield(join_blocks(order)["airfields"][0])
+            (stand,) = joined["stands"]
+            self.assertEqual(stand["stop"], joined["nodes"][stand["node"]])
+
     def test_a_window_without_an_airfield_has_no_block(self):
         self.assertIsNone(join_blocks([None, dict(version=1, origin=self.ORIGIN, airfields=[])]))
+
+
+class WindowSourcesTest(unittest.TestCase):
+    def test_source_union_reuses_a_runway_and_groups_the_split_stand_before_routing(self):
+        runway = small_field()
+        lead = line("w5", "stand", [(170, -100), (170, -113), (170, -130)], aeroway="parking_position", ref="1")
+        stop = node("n5", "stand", 170, -113, aeroway="parking_position", ref="1")
+        observed_hold = node("n6", "hold", 100, -45, aeroway="holding_position")
+        origin = [15.0, 0.0]
+
+        def window(path, features):
+            xml = ET.Element("osm")
+            counter = 100
+            for feature in features:
+                if feature.geometry.geom_type == "Point":
+                    x, y = feature.geometry.coords[0]
+                    item = ET.SubElement(xml, "node", id=feature.id[1:], lon=str(origin[0] + x / 111320), lat=str(y / 111132))
+                else:
+                    item = ET.SubElement(xml, "way", id=feature.id[1:])
+                    for x, y in feature.geometry.coords:
+                        counter += 1
+                        ET.SubElement(xml, "node", id=str(counter), lon=str(origin[0] + x / 111320), lat=str(y / 111132))
+                        ET.SubElement(item, "nd", ref=str(counter))
+                for key, value in feature.tags.items():
+                    ET.SubElement(item, "tag", k=key, v=value)
+            ET.ElementTree(xml).write(path)
+            return SimpleNamespace(
+                config={"airfield": {"id": "TEST"}}, bbox=[14.9, -0.1, 15.1, 0.1],
+                fetch=lambda _name, _url: path,
+            )
+
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            west = window(directory / "west.xml", runway + [lead, observed_hold])
+            east = window(directory / "east.xml", [runway[2], stop, observed_hold])
+            joined = network_layer_for_windows([west, east], origin)
+            self.assertEqual(joined, network_layer_for_windows([east, west], origin))
+            self.assertEqual(joined["origin"], origin)
+            validate_block(joined)
+            packed, = joined["airfields"]
+            self.assertNotIn("srcs", packed)
+            field = unpack_airfield(packed)
+            stand, = field["stands"]
+            self.assertEqual(stand["id"], "n5")
+            self.assertEqual(stand["stop"], [170.0, 113.0])
+            self.assertTrue(stand["heading_ok"])
+            self.assertEqual(stand["heading_deg"], 180.0)
+            hold, = field["holds"]
+            self.assertEqual(hold["status"], "Observed")
+            self.assertIsNotNone(Network(field).route({"hold": hold}, {"stand": stand["id"]}))
+
 
 
 class PoseTest(unittest.TestCase):
