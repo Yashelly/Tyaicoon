@@ -734,7 +734,7 @@ async function loadViewer(data, baseUrl) {
     provisional.add(sky.mesh);
     const base = createBaseLayer({manifest: data, baseUrl, frame: streaming.sceneFrame, manager: streaming.manager, renderer,
       scene: provisional, labels: globalThis.__bisect.has('noLabels') ? null : element('district-labels'), render: () => { if (early) early.dirty = true; }, textureSize: profile.baseTextureSize,
-      releaseTextureData: profile.leanTiles && params.get('releaseTextures') !== '0'});
+      releaseTextureData: profile.leanTiles && params.get('releaseTextures') !== '0', pause: perfFlags.shots ? null : pauseFrame});
     if (!base) { releaseBaseWorker(); return; }
     // Far HLOD parents download after the base file (R8): the playable frame needs it.
     streaming.builder.holdPrefetch?.(base.downloaded);
@@ -939,7 +939,8 @@ async function loadViewer(data, baseUrl) {
   // ?base=0 leaves the base layer out (for comparisons and budgets).
   const base = early?.base ?? (surveyMode || params.get('base') === '0' ? null : createBaseLayer({manifest: data, baseUrl, frame: streaming.sceneFrame,
     manager: streaming.manager, renderer, scene, labels: globalThis.__bisect.has('noLabels') ? null : element('district-labels'), render: () => render(),
-    textureSize: profile.baseTextureSize, releaseTextureData: profile.leanTiles && params.get('releaseTextures') !== '0'}));
+    textureSize: profile.baseTextureSize, releaseTextureData: profile.leanTiles && params.get('releaseTextures') !== '0',
+    pause: perfFlags.shots ? null : pauseFrame}));
   const sky = surveyMode ? null : early?.sky ?? createSkyDome();
   if (base && !early) model.setBaseElevation(base.elevation, base.blendElevation);
   // The far plane reaches the base ground still visible through the haze.
