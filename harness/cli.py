@@ -214,6 +214,11 @@ def _build_locked(args, config, directory):
         kinds = ", ".join(f"{kind} {count}" for kind, count in objects["byKind"].items())
         statuses = ", ".join(f"{count} {status}" for status, count in objects["byStatus"].items())
         print(f"Airfield objects: {objects['count']} ({kinds}); {statuses}")
+    if network := scene["metrics"].get("airfield_network"):
+        for field in network["airfields"]:
+            stands = field["stands"]
+            print(f"Airfield network {field['id']}: {field['nodes']} nodes, {field['edges']} edges, {field['lengthM']:g} m; "
+                  f"{stands['connected']} of {stands['count']} stands connected; {field['components']['count']} components")
     print(path)
     if args.tiles:
         bundle = directory.with_name(directory.name + "-tiles")

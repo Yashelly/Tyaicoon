@@ -643,12 +643,14 @@ def _junctions(lines):
                 s = line.project(here)
                 options = [(1, line.length - s)] if s < 1.0 else [(-1, s)] if s > line.length - 1.0 else [(1, line.length - s), (-1, s)]
                 for sign, room in options:
-                    branches.append(dict(base, anchor=point, d=_branch_dir(line, s, sign), room=room, curved=_bends(line, s, sign, room)))
+                    branches.append(dict(base, anchor=point, d=_branch_dir(line, s, sign), room=room, curved=_bends(line, s, sign, room),
+                                         s=s, sign=sign, gap=0.0))     # s, sign, gap: where the branch sits on its line (airfield_network.py)
             else:
                 e = Point(line.coords[0 if mode == 0 else -1])
                 sign, s = (1, 0.0) if mode == 0 else (-1, line.length)
                 room = line.length + e.distance(here)
-                branches.append(dict(base, anchor=(e.x, e.y), d=_branch_dir(line, s, sign), room=room, curved=_bends(line, s, sign, room)))
+                branches.append(dict(base, anchor=(e.x, e.y), d=_branch_dir(line, s, sign), room=room, curved=_bends(line, s, sign, room),
+                                     s=s, sign=sign, gap=e.distance(here)))
         if len(branches) >= 2:
             out.append((point, branches))
     return out

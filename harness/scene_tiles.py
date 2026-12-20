@@ -1101,6 +1101,13 @@ def export(
         light_meta = light_meta or {k: v for k, v in layer.items() if k != "rows"}
         for row in layer["rows"]:
             light_rows.setdefault(row[0], row)
+    # The taxi network of an airfield (airfield_network.py) is one block in the always-loaded manifest: the windows' blocks are
+    # joined into the frame of the city origin, a node, an edge, a stand or a runway seen by two windows once.
+    network = None
+    if any(source.scene.get("airfield_network") for source in sources):
+        from .airfield_network import join_blocks
+
+        network = join_blocks([source.scene.get("airfield_network") for source in sources], origin)
     object_rows, object_meta = {}, None
     for source in sources:
         layer = source.scene.get("airfield_objects")
@@ -1666,6 +1673,7 @@ def export(
         not in {
             *FEATURE_SECTIONS,
             *ROW_LAYERS,
+            "airfield_network",
             "architecture",
             "terrain",
             "terrain_detail_normal",
@@ -1687,6 +1695,8 @@ def export(
         manifest["airfield_objects"] = dict(object_meta, count=len(object_rows), far=object_far_rows, farBytes=far_bytes,
                                             farGzipBytes=len(gzip.compress(encode(object_far_rows), 9, mtime=0)) if object_far_rows else 0,
                                             farAirfields=object_far_report, unplaced=len(unplaced["airfield_objects"]))
+    if network:
+        manifest["airfield_network"] = network
     if city_fountains is not None:
         manifest["fountains"] = city_fountains
         manifest["fountain_views"] = city_fountain_views or []
@@ -1828,6 +1838,8 @@ GLOBAL_REASONS = {
     "rows are tiled",
     "airfield_objects": "the legend of the tiled object rows (columns, kinds, parameters, statuses), their count and the far "
     "set of each airfield (towers and masts); the other rows are tiled",
+    "airfield_network": "the taxi graph, runway ends, stands, holding positions and exits of each airfield, one bounded block "
+    "per airfield in the city frame (docs/SCENES.md): needed whole by the planner of the flights, whichever tiles are loaded",
     "fountains": "mapped fountain basins and jets; kept whole in the city manifest",
     "fountain_views": "representative fountain camera presets",
     "requires_tiles": "tiles a deck-mounted view needs before the camera moves",
@@ -2313,6 +2325,16 @@ def summary(manifest, out=None):
                      f"({objects.get('farBytes', 0)} bytes, {objects.get('farGzipBytes', 0)} gzip, in scene.json) and "
                      f"{objects['count'] - len(objects.get('far', ()))} in {owners} tiles"
                      + (f", {lost} outside every tile (not drawn by the game)" if lost else ""))
+    if network := manifest.get("airfield_network"):
+        from .airfield_network import block_bytes, unpack_airfield
+
+        raw, packed = block_bytes(network)
+        for packed_field in network["airfields"]:
+            field = unpack_airfield(packed_field)
+            stands = field["stands"]
+            lines.append(f"airfield network {field['id']}: {len(field['nodes'])} nodes, {len(field['edges'])} edges, {len(stands)} stands "
+                         f"({sum(1 for s in stands if s['connected'])} connected), {len(field['holds'])} holds, {len(field['exits'])} exits "
+                         f"({raw} bytes, {packed} gzip, in scene.json)")
     return "\n".join(lines)
 
 
