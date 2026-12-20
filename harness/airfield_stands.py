@@ -38,6 +38,7 @@ HEADING_SPAN_M = 8.0             # the heading of a mapped way is read over this
 TERMINAL_REACH_M = 120.0         # a terminal face further than this does not orient a stand
 TAXI_REACH_M = 200.0             # nor does a taxi centre line
 LEAD_IN_MAX_M = 160.0            # the longest run from the stop position back to a taxi centre line
+LEAD_WAY_MAX_M = 100.0           # of a longer mapped way only the last stretch to the stop position is the lead-in line
 LEAD_IN_DEFAULT_M = 30.0         # the run drawn where no taxi centre line is in reach
 LEAD_IN_JOIN_M = 40.0            # a mapped lead-in that starts within this of a taxi line is joined to it
 LEAD_IN_MIN_HIT_M = 3.0          # a taxi line closer than this behind the stop position is not the lead-in's start
@@ -65,7 +66,7 @@ WING_MARGIN_M = 0.8
 # heading, beside the lead-in line where it leaves the taxi line. 5.5 m high on the 0.625 m ground texel is 8.8 texels
 # (a character 3.6 m wide, 1.0 m strokes: 1.6 texels, so a stroke never drops under a texel).
 STOP_BAR_M = 4.0
-NUMBER_HEIGHT_M, NUMBER_WIDTH_M, NUMBER_STROKE_M, NUMBER_GAP_M = 5.5, 3.6, 1.0, 1.4
+NUMBER_HEIGHT_M, NUMBER_WIDTH_M, NUMBER_STROKE_M, NUMBER_GAP_M = 7.0, 4.4, 1.25, 1.7
 NUMBER_LINE_GAP_M = 1.6          # between the lead-in line and the number
 NUMBER_FROM_TAXI_M = 2.5         # between the taxi line's edge and the foot of the number
 NUMBER_MAX_CHARS = 5
@@ -156,6 +157,8 @@ def _way_stand(feature, taxi):
         line = LineString(list(line.coords)[::-1])        # drawn from the stop end towards the taxi line: turned round
     elif not math.isfinite(near[0]) and not math.isfinite(near[1]):
         pass
+    if line.length > LEAD_WAY_MAX_M:                   # a long way (a lane drawn as a stand) is a stand only at its stop end
+        line = substring(line, line.length - LEAD_WAY_MAX_M, line.length)
     stop = Point(line.coords[-1])
     span = min(HEADING_SPAN_M, line.length / 2)
     tail = line.interpolate(line.length - span)

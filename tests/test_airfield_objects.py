@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from shapely.geometry import LineString, Point, Polygon, box
 
 from harness import airfield_objects as ao
+from harness.airfield import airfield_surfaces
 from harness.airfield_features import Feature, from_geojson, role_of
 from harness.airfield_stands import derive_stands, envelope, lead_zone, parse_ref, stand_paint
 
@@ -136,6 +137,50 @@ class StandNumberTest(unittest.TestCase):
         union = leads[0]
         for other in leads[1:]:
             self.assertTrue(union.disjoint(other) or union.intersection(other).area < 1e-6)
+
+
+class ApronPaintTest(unittest.TestCase):
+    """The land cover rows of the stand paint, from airfield_surfaces with the mapped features."""
+
+    def rows(self, config, with_features=True):
+        import xml.etree.ElementTree as ET
+
+        from harness.airfield import airfield_surfaces
+
+        def way(wid, refs, **tags):
+            w = ET.Element("way", id=str(wid))
+            for r in refs:
+                ET.SubElement(w, "nd", ref=str(r))
+            for k, v in tags.items():
+                ET.SubElement(w, "tag", k=k, v=v)
+            return w
+
+        nodes = {"1": (-200, 0), "2": (200, 0), "3": (-200, -80), "4": (200, -80), "5": (-200, 60), "6": (200, 60),
+                 "10": (-30, 0), "11": (-30, 40), "12": (30, 0), "13": (30, 40)}
+        ways = {"20": way(20, [1, 2], aeroway="taxilane"), "21": way(21, [3, 5, 6, 4, 3], aeroway="apron"),
+                "30": way(30, [10, 11], aeroway="parking_position", ref="5A"), "31": way(31, [12, 13], aeroway="parking_position", ref="101L")}
+        context = SimpleNamespace(config=dict(airfield=config))
+        features = None
+        if with_features:
+            features = [line("w20", "taxilane", [(-200, 0), (200, 0)], aeroway="taxilane"),
+                        line("w30", "stand", [(-30, 0), (-30, 40)], aeroway="parking_position", ref="5A"),
+                        line("w31", "stand", [(30, 0), (30, 40)], aeroway="parking_position", ref="101L")]
+        return {fid: (props, poly) for fid, props, poly, _ in airfield_surfaces(context, (nodes, ways, {}), lambda x, y: (x, y), None, features)}
+
+    def test_lead_ins_numbers_and_taxilane_lines_are_yellow_paint_on_the_apron(self):
+        rows = self.rows({"markings": True})
+        for fid in ("airfield-taxilane-markings", "airfield-stand-lead-ins", "airfield-stand-numbers"):
+            self.assertIn(fid, rows)
+            self.assertEqual(rows[fid][0]["cover"], "marking_yellow")
+            self.assertTrue(rows[fid][1].within(rows["airfield-way-21"][1].buffer(.01)) or fid == "airfield-taxilane-markings", fid)
+        numbers = rows["airfield-stand-numbers"][1]
+        self.assertGreaterEqual(len(getattr(numbers, "geoms", [numbers])), 5)        # the characters of 5A and 101L
+        self.assertIn("Derived", rows["airfield-stand-numbers"][0]["geometryStatus"])
+
+    def test_stand_paint_can_be_switched_off_and_needs_the_markings(self):
+        self.assertNotIn("airfield-stand-numbers", self.rows({"markings": True, "stands": False}))
+        self.assertNotIn("airfield-stand-lead-ins", self.rows({"markings": False}))
+        self.assertNotIn("airfield-stand-lead-ins", self.rows({"markings": True}, with_features=False))
 
 
 class ObjectsTest(unittest.TestCase):
