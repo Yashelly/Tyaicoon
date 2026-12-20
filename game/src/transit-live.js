@@ -189,7 +189,7 @@ export function liveTransit({url,index,clock,interval=15000,stale=120,reach=60,w
     for(const v of vehicles){
       if(!Number.isFinite(v.lat) || !Number.isFinite(v.lon))continue;
       const age=Number.isFinite(v.time)?nowMs/1000-v.time:0;
-      if(age>stale)continue;
+      if(age>=stale)continue;
       const observed=clockSeconds-Math.max(0,age);
       const named=v.trip!=null && (byBase.get(String(v.trip)) ?? byUndated.get(undated(v.trip)));
       // A feed may already name the vehicle's next trip while it finishes the current one or waits at the terminal
@@ -241,16 +241,20 @@ export function liveTransit({url,index,clock,interval=15000,stale=120,reach=60,w
     const out=[Math.floor(box[0]*100)/100,Math.floor(box[1]*100)/100,Math.ceil(box[2]*100)/100,Math.ceil(box[3]*100)/100];
     return url+(url.includes('?')?'&':'?')+'bbox='+out.map(v=>v.toFixed(2)).join(',');
   }
-  async function poll(){
+  const currentDay = () => !data.previousServiceDate || clock.date?.() === data.date;
+  let polling=false;
+  async function poll(signal){
+    if (polling || !currentDay()) return;
+    polling=true;
     try{
-      const r=await fetchImpl(request(),{cache:'no-store'});
+      const r=await fetchImpl(request(),{cache:'no-store',signal:signal ?? AbortSignal.timeout(10000)});
       if(!r.ok)throw Error('Live vehicles: '+r.status);
       const json=await r.json();
       const problems=liveFeedProblems(json);
       if(problems.length)throw Error('Live vehicles: '+problems.slice(0,3).join('; '));
       feed=json;feedAt=now();error=null;
       refresh();
-    }catch(e){error=e;}
+    }catch(e){error=e;}finally{polling=false;}
   }
   // The timetable trips a trip update names: by id (with or without a service-date prefix), all pieces of a sliced trip
   // and its previous-day copy; with a start time, only those that start then; with a service date, only the copy that
@@ -269,6 +273,7 @@ export function liveTransit({url,index,clock,interval=15000,stale=120,reach=60,w
     }
     return trips;
   }
+  let expires=Infinity;
   function refresh(){
     if(!feed)return;
     matched=match(feed.vehicles,clock.seconds());
@@ -282,12 +287,32 @@ export function liveTransit({url,index,clock,interval=15000,stale=120,reach=60,w
       for(const trip of updatedTrips(u))predicted.set(trip[0],{delay:Number.isFinite(u.delay)?u.delay:null,
         cancelled:Boolean(u.cancelled),skipped:Array.isArray(u.skipped)?u.skipped.map(String):[],update:u,trip});
     }
+    expires=Infinity;
+    for(const c of matched.values())if(Number.isFinite(c.vehicle.time))
+      expires=Math.min(expires,(c.vehicle.time+stale)*1000);
+    if(predicted.size && Number.isFinite(feed.tripsTime))expires=Math.min(expires,(feed.tripsTime+stale)*1000);
     modes=new Set([...matched.values(),...predicted.values()].map(c=>c.trip[2]));
   }
   function fresh(){
-    if(!feed || !clock.live)return false;
+    if(!feed || !clock.live || !currentDay())return false;
+    const at=now();
+    if(at>=expires){
+      expires=Infinity;
+      for(const [id,c] of matched){
+        if(!Number.isFinite(c.vehicle.time))continue;
+        const end=(c.vehicle.time+stale)*1000;
+        if(end<=at){matched.delete(id);shown.delete(id);handover.delete(id);}
+        else expires=Math.min(expires,end);
+      }
+      if(Number.isFinite(feed.tripsTime) && predicted.size){
+        const end=(feed.tripsTime+stale)*1000;
+        if(end<=at)predicted.clear();
+        else expires=Math.min(expires,end);
+      }
+      modes=new Set([...matched.values(),...predicted.values()].map(c=>c.trip[2]));
+    }
     const feedTime=Number.isFinite(feed.time)?feed.time*1000:feedAt;
-    return now()-Math.min(feedAt,feedTime+60_000)<stale*1000 && (matched.size>0 || predicted.size>0);
+    return at-Math.min(feedAt,feedTime+60_000)<stale*1000 && (matched.size>0 || predicted.size>0);
   }
   // The delay drawn for a trip at clock `time`: eases toward the matched delay at `catchUp` seconds per second, so a
   // new report slows or hurries a vehicle rather than moving it; a change of more than two minutes is taken at once.
@@ -304,8 +329,8 @@ export function liveTransit({url,index,clock,interval=15000,stale=120,reach=60,w
     return value;
   }
   return {
-    start(){if(!timer && url && fetchImpl){poll();timer=setInterval(poll,interval);}return this;},
-    stop(){clearInterval(timer);timer=null;},
+    start(immediate=true){if(!timer && url && fetchImpl){if(immediate)poll();timer=setInterval(poll,interval);}return this;},
+    stop(){clearInterval(timer);timer=null;fetchImpl?.stop?.();},
     poll,match,request,
     get active(){return fresh();},
     get error(){return error;},
@@ -314,7 +339,11 @@ export function liveTransit({url,index,clock,interval=15000,stale=120,reach=60,w
     // The trips to draw at clock `time` and the time each is drawn at: matched trips at time minus their delay; the
     // scheduled `roster` for modes the feed does not report. Call once per frame.
     roster(roster,time){
-      if(!fresh()){lastClock=time;onSchedule=new Set(roster.map(trip=>trip[0]));return null;}
+      if(!fresh()){
+        lastClock=time;onSchedule=new Set(roster.map(trip=>trip[0]));
+        shown.clear();handover.clear();
+        return null;
+      }
       const result=[];
       const drawn=new Set();
       const scheduled=new Set();
@@ -335,9 +364,23 @@ export function liveTransit({url,index,clock,interval=15000,stale=120,reach=60,w
         if(at>=trip[5][0] && at<trip[5].at(-1))result.push({trip,time:at,live:{...p,predicted:true}});
       }
       for(const id of shown.keys())if(!matched.has(id) && !predicted.has(id)){shown.delete(id);handover.delete(id);}
+      // While an earlier run still occupies its vehicle, omit the scheduled
+      // duplicate at the next departure. Keep independently reported trips.
+      const occupied=new Set();
+      for(const row of result)if(row.live && row.trip[6]!=null && row.time>=row.trip[5][0] &&
+          row.time<row.trip[5].at(-1) && Math.round(time-row.time))occupied.add(row.trip[6]);
       onSchedule=scheduled;
       lastClock=time;
-      return result;
+      if(!occupied.size)return result;
+      return result.filter(row=>{
+        if(row.live || !occupied.has(row.trip[6]))return true;
+        scheduled.delete(row.trip[0]);
+        return false;
+      });
+    },
+    observedAt(id){
+      if(!fresh())return null;
+      return matched.get(id)?.vehicle.time ?? (predicted.has(id)?feed.tripsTime:null) ?? null;
     },
     describe(id){
       const c=matched.get(id);
