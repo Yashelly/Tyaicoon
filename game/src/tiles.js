@@ -317,6 +317,8 @@ export function flightLead(previous, target, time, frame) {
   return state;
 }
 
+const FAILED_TRIES = 6;  // a weak connection drops the same tile more than once
+
 // options: manifest, baseUrl (scene.json URL), builder ({build(render, {signal})}), parent (THREE.Object3D),
 // budgetBytes (default 1 GB), maxFetches (6), fetchJson(url, signal), onChange(event), frame (sceneFrame).
 export function createTileManager(options) {
@@ -364,8 +366,10 @@ export function createTileManager(options) {
   const keepPostedMerges = options.keepPostedMerges ?? true;
   const prefetchHeldParents = options.prefetchHeldParents ?? false;
   // retryFailedMs: a tile whose fetch or build failed (a worker killed for memory, a dropped connection) is tried
-  // once more after this long; a second failure leaves it to the base layer for the rest of the load.
+  // again after this long, then after twice as long each time, at most FAILED_TRIES times.
   const retryFailedMs = options.retryFailedMs ?? 3000;
+  const retryTimers = new Set();
+  let disposed = false;
   // onEvent({type, key, ...}): tile starts, builds, unloads and ceiling holds, for the flight recorder.
   const onEvent = options.onEvent ?? null;
   let budgetBytes = options.budgetBytes ?? 1024 ** 3;
@@ -827,6 +831,7 @@ export function createTileManager(options) {
         display(clock());
         options.onPrepared?.(record);
       }
+      record.retries = 0;  // it arrived: a later visit has all its tries again
       // Load profile (DevTools performance panel, review scripts): request to shown, with the builder's timings.
       try {
         measureStream(`tile ${record.key}`, {start: started, end: performance.now(), detail: {...result.timings}});
@@ -847,14 +852,17 @@ export function createTileManager(options) {
         record.state = 'failed';
         stats.failed++;
         console.error(error);
-        if (!record.retried) {
-          record.retried = true;
-          setTimeout(() => {
-            if (record.state !== 'failed') return;
+        record.retries = (record.retries ?? 0) + 1;
+        if (!disposed && record.retries <= FAILED_TRIES) {
+          const timer = setTimeout(() => {
+            retryTimers.delete(timer);
+            if (disposed || record.state !== 'failed') return;
             record.state = 'idle';
             stats.retried++;
             pump();
-          }, retryFailedMs).unref?.();
+          }, retryFailedMs * 2 ** (record.retries - 1));
+          timer.unref?.();
+          retryTimers.add(timer);
         }
       }
     } finally {
@@ -870,6 +878,7 @@ export function createTileManager(options) {
   }
 
   function pump() {
+    if (disposed) return;
     let parentBuilds = 0, heavyBuilds = 0;
     if (maxParentBuilds !== Infinity || maxHeavyBuilds !== Infinity) {
       for (const record of pendingBuilds) {
@@ -1489,6 +1498,9 @@ export function createTileManager(options) {
       return mergeDetails(await props(record), feature, architecture);
     },
     dispose() {
+      disposed = true;
+      for (const timer of retryTimers) clearTimeout(timer);
+      retryTimers.clear();
       for (const record of records.values()) {
         record.controller?.abort();
         if (record.state === 'built') unload(record);
