@@ -8,7 +8,7 @@ from shapely import union_all
 from shapely.affinity import rotate, translate
 from shapely.geometry import LineString, Point, Polygon, box
 
-from harness.airfield import (AIMING_POINT_TABLE, GLYPHS, _designation, _glyph, airfield_surfaces, designators)
+from harness.airfield import (AIMING_POINT_TABLE, YELLOW_LINE_M, GLYPHS, _designation, _glyph, airfield_surfaces, designators)
 from harness.land_cover import disjoint_cover
 
 
@@ -388,7 +388,7 @@ class JunctionTest(SceneHelpers):
     """Fillets and turn arcs at taxiway junctions, on fictional geometry (taxiway width 18 m, fillet 13.5 m, turn 22.5 m)."""
 
     FILLET_AREA = 13.5 ** 2 * (1 - math.pi / 4)
-    ARC_AREA = 22.5 * math.pi / 2 * .6
+    ARC_AREA = 22.5 * math.pi / 2 * YELLOW_LINE_M
 
     def taxiway(self, wid, points, **tags):
         return (wid, points, dict(aeroway="taxiway", **tags))
@@ -419,7 +419,7 @@ class JunctionTest(SceneHelpers):
         self.assertTrue(fillets[1].intersects(Point(9.5, 9.5)) and fillets[1].intersects(Point(-9.5, 9.5)))
         self.assertFalse(fillets[1].intersects(Point(30, 9.5)))
         arcs = self.arcs()
-        self.assertAlmostEqual(arcs.area, 2 * self.ARC_AREA, delta=2)                # two quarter turns, 0.6 m wide
+        self.assertAlmostEqual(arcs.area, 2 * self.ARC_AREA, delta=6)                # two quarter turns; the flat ends overlap at the tangent point
         self.assertAlmostEqual(arcs.bounds[0], -22.5, delta=.05)              # tangent to the line 22.5 m from the junction
         self.assertAlmostEqual(arcs.bounds[3], 22.5, delta=.05)
         self.assertEqual(out["airfield-taxiway-turn-arcs"][0]["cover"], "marking_yellow")
@@ -433,13 +433,13 @@ class JunctionTest(SceneHelpers):
         self.assertAlmostEqual(self.arcs().area, self.ARC_AREA, delta=1)
         self.build([self.taxiway(1, [(-300, 0), (300, 0)]), self.taxiway(2, [(0, -300), (0, 300)])])
         self.assertAlmostEqual(self.fillet_area(), 4 * self.FILLET_AREA, delta=1.5)
-        self.assertAlmostEqual(self.arcs().area, 4 * self.ARC_AREA, delta=6)
+        self.assertAlmostEqual(self.arcs().area, 4 * self.ARC_AREA, delta=20)
 
     def arc_covered(self, centre, radius, start, end, white):
         """Whether the arc drawn independently here is painted, except where white paint lies over it."""
         points = [(centre[0] + radius * math.cos(math.radians(a)), centre[1] + radius * math.sin(math.radians(a)))
                   for a in [start + (end - start) * i / 60 for i in range(61)]]
-        expected = LineString(points).buffer(.3, cap_style="flat")
+        expected = LineString(points).buffer(YELLOW_LINE_M / 2, cap_style="flat")
         return expected.difference(self.arcs().union(white).buffer(.05)).area, expected
 
     def white(self):
@@ -546,3 +546,42 @@ class JunctionTest(SceneHelpers):
     def test_nothing_changes_without_taxiway_junctions(self):
         out = self.build([self.runway([(0, 0), (0, 2000)], "01/19", wid=10)])
         self.assertFalse([f for f in out if "fillet" in f or "turn-arcs" in f])
+
+    def test_an_arc_is_one_clean_polygon_as_wide_as_the_straight_line(self):
+        # The L junction has one arc. At 1.6 px/m a 0.6 m line swung between 30 and 80 percent of a texel along a curve
+        # (dotted); 1.25 m, two texels, does not. The straight line shares the width.
+        self.build([self.taxiway(1, [(0, 0), (300, 0)]), self.taxiway(2, [(0, 0), (0, 300)])])
+        arc = self.arcs()
+        self.assertEqual(arc.geom_type, "Polygon")
+        self.assertTrue(arc.is_valid and not arc.interiors)
+        centreline = LineString([(22.5 - 22.5 * math.cos(math.radians(a)), 22.5 - 22.5 * math.sin(math.radians(a))) for a in range(0, 91, 3)])
+        core = arc.buffer(-(YELLOW_LINE_M / 2 - .06))
+        for s in range(1, int(centreline.length) - 1):
+            self.assertTrue(core.contains(centreline.interpolate(s)), s)        # the full width all along the curve
+        straight = self.out["airfield-taxiway-markings"][1]
+        self.assertAlmostEqual(straight.intersection(box(100, -5, 110, 5)).area, 10 * YELLOW_LINE_M, delta=.01)
+        self.assertGreaterEqual(YELLOW_LINE_M, 2 * .625)
+
+    def test_the_straight_line_stops_where_the_exit_arc_takes_over(self):
+        out = self.build([self.runway([(0, 0), (0, 2000)], None, wid=10), self.taxiway(11, [(0, 1000), (212, 1212)])])
+        straight, arcs = out["airfield-taxiway-markings"][1], self.arcs()
+        tangent = 275 * math.tan(math.radians(22.5))
+        along = lambda s: Point(1000 * 0 + s / math.sqrt(2), 1000 + s / math.sqrt(2))
+        for s in (10, 40, 80, tangent - 3):
+            self.assertFalse(straight.buffer(-.01).contains(along(s)) or straight.contains(along(s)), s)    # replaced by the arc
+        self.assertTrue(straight.contains(along(tangent + 3)) and straight.contains(along(tangent + 60)))
+        self.assertLess(straight.intersection(arcs).area, 3.0)                       # no doubled stretch beyond the tangent point
+
+    def test_same_cover_airfield_parcels_leave_no_gaps_between_them(self):
+        runway = self.runway([(0, 0), (0, 2000)], "01/19", wid=10)
+        layout = [runway, self.taxiway(11, [(0, 1000), (212, 1212)]), self.taxiway(12, [(300, 100), (300, 800)]),
+                  self.taxiway(13, [(300, 400), (0, 400)]), self.taxiway(14, [(0, 400), (-300, 400)])]
+        self.build(layout)
+        rows = sorted((prio - 3, poly.area, fid, props, poly) for fid, props, poly, prio in self.rows)
+        visible = [vis for _, vis in disjoint_cover(rows, [])]
+        merged, original = union_all(visible), union_all([r[4] for r in rows])
+        self.assertLess(original.difference(merged).area, .05)                          # the resolver leaves no hairline
+        self.assertLess(len(getattr(merged, "geoms", [merged])), 3)
+        # The faint seam the game showed along the end caps came from antialiasing the parcels' shared edges
+        # (game/src/land-cover.js AIRFIELD_BLEED_PX), not from a gap: the parcels are disjoint and cover the union.
+        self.assertAlmostEqual(sum(v.area for v in visible), merged.area, delta=.05)

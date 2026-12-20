@@ -107,6 +107,12 @@ JUNCTION_MERGE_M = 2.0
 # Holding position, pattern A (Annex 14 5.2.10): two solid lines on the holding side, two dashed on the runway side.
 # The standard's 0.15 m lines are widened to 0.3 m, for the 0.625 m texel of the ground raster (as the taxiway line).
 HOLD_LINE_M, HOLD_DASH_M, HOLD_RUNWAY_RANGE_M = .3, 1.5, 400.0
+# Yellow taxiway centre line and its turn arcs: the standard's 0.15 m drawn 1.25 m wide, two texels of the 1.6 px/m ground
+# raster (0.625 m). A line under a texel wide is steady only when it lies along a texel row: a curve or a diagonal
+# swings between 30 and 80 percent coverage from texel to texel and breaks into dots (measured: 0.6 m peaks 0.29 to
+# 0.80, 1.25 m never under 0.85). The straight line and the arcs share the width, so they read as one line.
+YELLOW_LINE_M = 1.25
+ARC_SAGITTA_M = .03        # how far a chord of a drawn arc may lie inside the true circle
 
 def _line(element, nodes, to_metric):
     try:
@@ -487,7 +493,8 @@ def _minor_arc(centre, start, end, step_deg=6.0):
     a1 = math.atan2(end[1] - centre[1], end[0] - centre[0])
     delta = (a1 - a0 + math.pi) % (2 * math.pi) - math.pi
     radius = math.hypot(start[0] - centre[0], start[1] - centre[1])
-    n = max(2, int(math.ceil(abs(math.degrees(delta)) / step_deg)), int(math.ceil(radius * abs(delta) / 5.0)))   # chords of 5 m at most
+    step = 2 * math.acos(max(0.0, 1 - ARC_SAGITTA_M / radius)) if radius > ARC_SAGITTA_M else math.radians(step_deg)
+    n = max(2, int(math.ceil(abs(delta) / min(step, math.radians(step_deg)))))        # chords no further than 3 cm from the arc
     return [(centre[0] + radius * math.cos(a0 + delta * k / n), centre[1] + radius * math.sin(a0 + delta * k / n)) for k in range(n + 1)]
 
 
@@ -568,7 +575,7 @@ def _turn_arcs(junctions, config):
                 tj = (point[0] + bj["d"][0] * t, point[1] + bj["d"][1] * t)
                 bis = _unit(bi["d"][0] + bj["d"][0], bi["d"][1] + bj["d"][1])
                 centre = (point[0] + bis[0] * radius / math.sin(half), point[1] + bis[1] * radius / math.sin(half))
-                arcs.append((LineString(_minor_arc(centre, ti, tj)), (bi, bj), point, deflection))
+                arcs.append((LineString(_minor_arc(centre, ti, tj)), (bi, bj), point, deflection, t))
     return arcs
 
 
@@ -659,7 +666,7 @@ def airfield_surfaces(context, document, to_metric, holding=None):
     arcs = _turn_arcs(junctions, config)
     if config.get("fillets", True) and junctions and config.get("fillet_radius_m", 1) != 0:
         pieces = _wedge_fillets(junctions, config)
-        for arc, (bi, bj), _, deflection in arcs:        # a high-speed exit is paved along its lead-off curve
+        for arc, (bi, bj), _, deflection, _ in arcs:        # a high-speed exit is paved along its lead-off curve
             if "runway" in (bi["kind"], bj["kind"]) and deflection < EXIT_ANGLE_DEG:
                 taxi = bi if bi["kind"] == "taxiway" else bj
                 pieces.append((arc.buffer(taxi["width"] / 2, cap_style="flat"), taxi["cover"]))
@@ -760,13 +767,16 @@ def airfield_surfaces(context, document, to_metric, holding=None):
         white = union_all([row[2] for row in out if row[1].get("cover") == "marking"] or [Polygon()])
         runway_polys = [ln.buffer(w / 2, cap_style="flat") for _, ln, w, t in runway_shapes if t.get("runway") != "displaced_threshold"]
         cuts = {}                                         # where an arc leads onto a runway the straight line stops at its edge
-        for arc, (bi, bj), point, _ in arcs:
+        for arc, (bi, bj), point, _, tangent in arcs:
             for b, other in ((bi, bj), (bj, bi)):
                 if b["kind"] == "taxiway" and other["kind"] == "runway":
                     cuts.setdefault(b["key"], []).append(union_all(runway_polys).intersection(Point(point).buffer(other["width"])))
+                    # The arc replaces the straight line from the junction to its tangent point on the taxiway.
+                    reach = LineString([point, (point[0] + b["d"][0] * tangent, point[1] + b["d"][1] * tangent)])
+                    cuts[b["key"]].append(reach.buffer(YELLOW_LINE_M, cap_style="flat"))
         yellow = []
         for key, line, _ in taxiway_lines:
-            stripe = line.buffer(.3, cap_style="flat")
+            stripe = line.buffer(YELLOW_LINE_M / 2, cap_style="flat")
             yellow.append(stripe.difference(union_all(cuts[key])) if key in cuts else stripe)
         if yellow:
             out.append(("airfield-taxiway-markings", dict(cover="marking_yellow", materialStatus=status, geometryStatus=status,
@@ -774,7 +784,7 @@ def airfield_surfaces(context, document, to_metric, holding=None):
                         union_all(yellow).difference(white), PRIORITY["marking_yellow"]))
         if arcs:
             on_pavement = union_all([row[2] for row in out if row[1].get("cover") in ("asphalt", "concrete")]).buffer(.05)
-            drawn = union_all([arc.buffer(.3, cap_style="flat") for arc, *_ in arcs]).intersection(on_pavement).difference(white)
+            drawn = union_all([arc.buffer(YELLOW_LINE_M / 2, cap_style="flat") for arc, *_ in arcs]).intersection(on_pavement).difference(white)
             note = ("Derived (tangent turn arcs of the yellow centre line at junctions where the map draws none: radius "
                     + (f"{config['turn_radius_m']:g} m from airfield.turn_radius_m" if "turn_radius_m" in config else
                        f"{TURN_FACTOR:g} x the taxiway width, shortened to half the straight length")
