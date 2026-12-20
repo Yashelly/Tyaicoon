@@ -120,3 +120,36 @@ test('the aircraft view extends beyond a short city far plane without changing i
   assert.ok(camera.projectionMatrix.equals(old));
   layer.dispose();
 });
+
+test('mapped taxi routes resolve conflicts without moving runway reservations', async () => {
+  const {flightNetwork}=await import('../src/flight-frame.js');
+  const {compileDay}=await import('../src/flight-service.js');
+  const source=JSON.parse(readFileSync(new URL('../../tests/fixtures/airfield-network-vectors.json',import.meta.url)));
+  const field=flightNetwork(source.block,'APRN');
+  const flights={
+    version:1,airport:'APRN',date:'2026-12-21',timeZone:'UTC',
+    flights:[
+      {minute:720,direction:'arrival',type:'C172',stand:'w125'},
+      {minute:720,direction:'departure',type:'C172',stand:'w120'},
+      {minute:723,direction:'departure',type:'C172',stand:'w122'},
+    ],
+  };
+  for (const [runway,action,lastMinute] of [['09','Release early',723],['27','Wait on taxiway',725]]) {
+    const options={runway};
+    flights.flights[2].minute=lastMinute;
+    const planned=planFlightDay(flights,field,options);
+    const {plan,trips}=compileDay(flights,field,options);
+    assert.deepEqual(plan.movements.map(m=>m.runwayOccupancy),planned.movements.map(m=>m.runwayOccupancy));
+    assert.ok(plan.issues.some(i=>i.kind==='taxi resequenced' && i.action===action));
+    assert.ok(!plan.issues.some(i=>i.kind==='taxi conflict'));
+    for (const a of trips) for (const b of trips) {
+      if (a.m.sourceIndex>=b.m.sourceIndex) continue;
+      const p={},q={};
+      const end=Math.min(a.ground.end,b.ground.end);
+      for(let t=Math.max(a.ground.start,b.ground.start);t<end;t+=.25) {
+        a.ground.sample(t,p); b.ground.sample(t,q);
+        assert.ok(Math.hypot(p.x-q.x,p.z-q.z)>5);
+      }
+    }
+  }
+});

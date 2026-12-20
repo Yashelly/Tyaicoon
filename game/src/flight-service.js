@@ -7,6 +7,7 @@ import {flightNetwork} from './flight-frame.js';
 
 const day=86400;
 export const bucketSeconds=60;
+const maxTaxiDelay=240;
 
 // When parking is exhausted, follow an outbound taxi lane to the edge of
 // the apron. Never invent a parking spot beside a live runway exit.
@@ -38,7 +39,8 @@ function overflow(m,field,network,air,options) {
     const side=m.sourceIndex%2?1:-1;
     stand={id:'remote',stop:[p.x+side*480,p.z+(m.sourceIndex%10)*55],heading_deg:side*90};
   }
-  const route=stand && createGroundPath({...m,stand,taxiRoute},field,network?.poseAt?network:null,air,0,options);
+  const remoteOptions={...options,reserveCrossing:(start,end,id)=>options.reserveCrossing(start,end,id,m)};
+  const route=stand && createGroundPath({...m,stand,taxiRoute},field,network?.poseAt?network:null,air,0,remoteOptions);
   if(!route) throw Error('No safe route to remote parking');
   m.overflow=taxiRoute?'Remote taxiway transfer':'Synthetic remote parking';
   return route;
@@ -46,7 +48,7 @@ function overflow(m,field,network,air,options) {
 
 function runwayBookings(rows) {
   const bookings=rows.map(m=>({...m.runwayOccupancy,id:m.runway.id}));
-  return (start,end,id,m)=>{
+  function reserve(start,end,id,m) {
     const duration=end-start;
     const arrival=m.direction==='arrival';
     for(;;) {
@@ -54,9 +56,14 @@ function runwayBookings(rows) {
       if(!clash) break;
       start=arrival?clash.end+1:clash.start-duration-1;
     }
-    bookings.push({start,end:start+duration,id});
+    bookings.push({start,end:start+duration,id,m});
     return start;
+  }
+  reserve.has=m=>bookings.some(b=>b.m===m);
+  reserve.release=m=>{
+    for(let i=bookings.length-1;i>=0;i--) if(bookings[i].m===m) bookings.splice(i,1);
   };
+  return reserve;
 }
 
 function journey(m,field,network,previous,reserveCrossing) {
@@ -77,10 +84,11 @@ function journey(m,field,network,previous,reserveCrossing) {
     ground=null;
   }
   if(!ground) {
+    reserveCrossing.release(m);
     m.standReason??='No route';
     ground=overflow(m,field,network,air,options);
   }
-  return {m,air,ground,start:arrival?air.start:ground.start,end:arrival?ground.end:air.end,arrival,
+  return {m,air,ground,airframe,holdSeconds,noseOffset,start:arrival?air.start:ground.start,end:arrival?ground.end:air.end,arrival,
     sample(t,p) {
       const taxi=arrival?t>air.end:t<air.start;
       (taxi?this.ground:air).sample(t,p);
@@ -88,9 +96,117 @@ function journey(m,field,network,previous,reserveCrossing) {
     }};
 }
 
+// Compare moving taxi poses at half-second intervals. The clearance
+// envelope scales with aircraft size. Runway and parking have their own
+// reservations and are excluded from this taxiway pass.
+function taxiConflict(a,b) {
+  if(a.m.pair===b.index) return null;
+  const start=Math.max(a.ground.start,b.ground.start), end=Math.min(a.ground.end,b.ground.end);
+  if(end<=start) return null;
+  const safe=Math.min(22,(a.airframe.length+b.airframe.length)*.24+2);
+  const x={},y={};
+  for(let t=start;t<end;t+=.5) {
+    a.ground.sample(t,x); b.ground.sample(t,y);
+    if(Math.hypot(x.x-y.x,x.z-y.z)<safe) return t;
+  }
+  return null;
+}
+
+function waitOnTaxiway(path,at,delay) {
+  const entry=path.start+at, speed=path.sample(entry,{}).speed;
+  const brake=Math.min(8,Math.max(3,speed/1.5)), resume=entry+delay;
+  if(delay<brake || entry+brake>=path.end) return null;
+  return {...path,end:path.end+delay,sample(t,out) {
+    if(t<=entry) return path.sample(t,out);
+    if(t>=resume+brake) return path.sample(t-delay,out);
+    const waited=t-entry;
+    // Brake to zero at the same point used for the wait. Accelerate
+    // smoothly into the original trajectory, with continuous pose and yaw.
+    const u=Math.min(brake,waited), v=Math.max(0,t-resume);
+    path.sample(entry+u-u*u/(2*brake)+v*v/(2*brake),out);
+    out.speed*=1-u/brake+v/brake;
+    if(out.speed<1e-8) out.phase='hold';
+    return out;
+  }};
+}
+
+function* taxiOptions(leg,field,network,conflict,reserve) {
+  if(!leg.m.stand || leg.m.overflow || reserve.has(leg.m)) return;
+  const connection=leg.m.occupancy, ground=leg.originalGround;
+  const margin=leg.arrival ? connection.end-ground.end : ground.start-connection.start;
+  const step=8, limit=Math.min(maxTaxiDelay,margin);
+  for(let delay=step;delay<=limit;delay+=step) {
+    if(leg.arrival) {
+      for(let at=0;at<Math.min(45,conflict-ground.start-8);at+=12) {
+        const path=waitOnTaxiway(ground,at,delay);
+        if(path) yield {path,delay};
+      }
+    } else {
+      const path=createGroundPath(leg.m,field,network,leg.air,leg.noseOffset,{
+        holdSeconds:leg.holdSeconds+delay,
+      });
+      if(path) yield {path,delay};
+    }
+  }
+}
+
+function settleTaxiways(plan,legs,field,network,reserve) {
+  for(let i=0;i<legs.length;i++) {
+    legs[i].index=i;
+    legs[i].originalGround=legs[i].ground;
+  }
+  // Adjacent rows may both be on taxiways for several minutes. Only
+  // compare overlapping ground legs within the same apron time window.
+  const neighbors=legs.map(a=>legs.filter(b=>a!==b && a.ground.start<b.ground.end+2*maxTaxiDelay
+    && b.ground.start<a.ground.end+2*maxTaxiDelay));
+  for(let i=0;i<legs.length;i++) {
+    const a=legs[i];
+    for(const b of neighbors[i]) {
+      if(b.index<=i) continue;
+      const conflict=taxiConflict(a,b);
+      if(conflict===null) continue;
+      // Try the outbound leg first, moving the taxi earlier and leaving
+      // the line-up time unchanged. Every accepted change clears at least
+      // one conflict without reintroducing a cleared conflict.
+      for(const leg of a.arrival?[b,a]:[a,b]) {
+        let adjusted=false;
+        const previous=leg.ground, other=leg===a?b:a;
+        const nearby=neighbors[leg.index];
+        const wereConflicting=new Set(nearby.filter(n=>taxiConflict(leg,n)!==null));
+        const partner=legs[leg.m.pair];
+        for(const candidate of taxiOptions(leg,field,network,conflict,reserve)) {
+          leg.ground=candidate.path;
+          const connects=!partner || (leg.arrival ? leg.ground.end<=partner.ground.start
+            : leg.ground.start>=partner.ground.end);
+          if(connects && taxiConflict(leg,other)===null
+              && !nearby.some(n=>!wereConflicting.has(n) && taxiConflict(leg,n)!==null)) {
+            if(leg.arrival) leg.end=leg.ground.end;
+            else leg.start=leg.ground.start;
+            leg.m.taxiAdjustment={seconds:candidate.delay,action:leg.arrival?'Wait on taxiway':'Release early'};
+            adjusted=true;
+            break;
+          }
+          leg.ground=previous;
+        }
+        if(adjusted) break;
+      }
+    }
+  }
+  for(const a of legs) {
+    if(a.m.taxiAdjustment) plan.issues.push({kind:'taxi resequenced',sourceIndex:a.m.sourceIndex,...a.m.taxiAdjustment});
+    for(const b of neighbors[a.index]) {
+      if(b.index<=a.index) continue;
+      const time=taxiConflict(a,b);
+      if(time!==null) plan.issues.push({kind:'taxi conflict',sourceIndex:a.m.sourceIndex,
+        otherSourceIndex:b.m.sourceIndex,time,reason:'Taxi clearance could not be maintained within existing runway and stand reservations'});
+    }
+  }
+}
+
 function rotations(plan,field,network) {
   const reserve=runwayBookings(plan.movements);
   const legs=plan.movements.map((m,i,rows)=>journey(m,field,network,rows[i-1],reserve));
+  if(network?.poseAt) settleTaxiways(plan,legs,field,network,reserve);
   const result=[];
   for(let i=0;i<legs.length;i++) {
     const a=legs[i];
@@ -111,6 +227,7 @@ function rotations(plan,field,network) {
       for(const leg of b?[a,b]:[a]) {
         leg.m.pair=null;
         leg.m.standReason=reason;
+        reserve.release(leg.m);
         leg.ground=overflow(leg.m,field,network,leg.air,{holdSeconds:1,reserveCrossing:reserve});
         if(leg.arrival) leg.end=leg.ground.end;
         else leg.start=leg.ground.start;
