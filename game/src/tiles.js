@@ -1235,6 +1235,8 @@ export function createTileManager(options) {
       distance: node => {
         const record = records.get(node.key);
         const distance = record.box.distanceToPoint(camera.position);
+        // A parent above the drawable level only leads to its children: near content must open it.
+        if (node.level > maxParentLevel && reaches(record)) return Math.min(distance, record.reachBox.distanceToPoint(camera.position));
         return record.contentBox && !record.builtBefore
           ? Math.min(distance, record.contentBox.distanceToPoint(camera.position)) : distance;
       },

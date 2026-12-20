@@ -262,3 +262,20 @@ test('a tile counts from where its content reaches, not only from its square', a
     manager.dispose();
   }
 });
+
+test('a parent that may not be drawn still opens for a child that reaches near', () => {
+  const tiles = [0, 1, 2, 3, 4].map(column => ({column, row: 0, file: column + '.json', bytes: 10}));
+  tiles[2].content_bounds = [.002, -.0045, .014, 0];
+  const camera = new THREE.PerspectiveCamera(42, 1, 1, 5000), target = new THREE.Vector3(250, 0, 250);
+  camera.position.set(250, 100, 251);
+  camera.lookAt(target);
+  camera.updateMatrixWorld(true);
+  camera.userData.viewportHeight = 1000;
+  for (const maxParentLevel of [0, 1]) {
+    const {manager} = fixture({maxParentLevel, ceilingBytes: 192 * 2 ** 20,
+      manifest: {version: 3, kind: 'city-tiles', origin: [0,0], bbox: [-.02,-.02,.02,.02], tile_size_m: 500, tiles},
+      builder: {prefetch() {}, build() {}, buildParent() {}}});
+    assert.deepEqual(manager.prefetchFor(camera, target, 700), ['0,0', '2,0']);
+    manager.dispose();
+  }
+});
