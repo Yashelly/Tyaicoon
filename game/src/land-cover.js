@@ -51,8 +51,15 @@ const PAINT_GLSL = `abs(classAlpha * 255.0 - ${PAINT_CLASS.toFixed(1)}) < 4.5 ? 
 // of two neighbours keeps a quarter of the unknown swatch, and in the class channel (unknown is 255) the blend lands on
 // lawn and meadow, a faint dashed outline where an end cap or a branch ends inside the same pavement. A one texel
 // stroke in the parcel's own value, drawn underneath every exact fill, leaves no unknown at a seam. Only airfield
-// parcels take it: elsewhere it would move water and class boundaries.
-export const AIRFIELD_BLEED_PX = 1;
+// parcels take it: elsewhere it would move water and class boundaries. The stroke is one texel at most and never wider
+// than AIRFIELD_BLEED_M on the ground (0.7 m: one leaf texel at 1.6 px/m), so a coarse parent raster, where a texel is
+// several metres, does not grow the pavement into its neighbours.
+export const AIRFIELD_BLEED_PX = 1, AIRFIELD_BLEED_M = 0.7;
+export function bleedWidth(bbox, width) {
+  const [west, south, east, north] = bbox;
+  const metresPerPixel = (east - west) * 111320 * Math.cos((south + north) / 2 * Math.PI / 180) / width;
+  return Math.min(AIRFIELD_BLEED_PX, AIRFIELD_BLEED_M / metresPerPixel);
+}
 export const isAirfieldParcel = (feature) => typeof feature.id === 'string' && feature.id.startsWith('airfield-')
   && !PAINT_COVERS.has(feature.properties.cover);
 
@@ -92,12 +99,13 @@ export function rasterParcels(features, bbox, width, height, makeCanvas = defaul
       paths.push([path, style, PAINT_COVERS.has(feature.properties.cover), isAirfieldParcel(feature)]);
     }
   }
+  const bleed = bleedWidth(bbox, width);
   function draw(styleIndex) {
     const color = (style) => styleIndex === 0 ? style[0] : 'rgb(' + Math.min(255, style[1] * 40) + ',0,0)';
     paint.fillStyle = color(materials.unknown);
     paint.fillRect(0, 0, canvas.width, canvas.height);
     if (paths.some(([, , , bleed]) => bleed)) {
-      paint.lineWidth = AIRFIELD_BLEED_PX;
+      paint.lineWidth = bleed;
       for (const [path, style, , bleed] of paths) {
         if (!bleed) continue;
         paint.fillStyle = paint.strokeStyle = color(style);
