@@ -15,12 +15,10 @@ from shapely import Polygon, from_wkb, make_valid
 from shapely.geometry import LineString, Point, box, mapping, shape
 from shapely.ops import unary_union
 
-from .airports import find_airports, relevant
+from .airports import TAG_PAIRS, find_airports, relevant
 
 OURAIRPORTS = dict(name="OurAirports", url="https://ourairports.com/data/", license="Public domain")
 POLYGON_AEROWAYS = {"aerodrome", "heliport", "apron", "terminal", "hangar", "helipad", "fuel"}
-OSM_KEYS = ("aeroway", "landuse", "barrier", "building", "man_made", "amenity", "fuel:avgas", "fuel:jet_a1",
-            "fuel:100ll", "content")
 
 
 def _feature(kind, osm_id, tags, geometry, bounds):
@@ -79,6 +77,15 @@ def features_from_xml(path, bounds=None):
     return sorted((f for f in out if f), key=lambda f: f["osm"])
 
 
+def _near(location, bounds, margin=0.05):
+    """Whether a node location is within the read bounds plus a margin of about 5 km. A way whose first node is
+    farther is skipped before its nodes are copied: a fence or a taxiway is far shorter than the margin."""
+    if location is None or not location.valid():
+        return False
+    west, south, east, north = bounds
+    return west - margin <= location.lon <= east + margin and south - margin <= location.lat <= north + margin
+
+
 def features_from_pbf(path, bounds=None):
     """Features of an OSM PBF extract, read with osmium."""
     import osmium
@@ -87,8 +94,8 @@ def features_from_pbf(path, bounds=None):
     processor = (
         osmium.FileProcessor(str(path))
         .with_locations("flex_mem")
-        .with_areas(osmium.filter.KeyFilter("aeroway", "landuse"))
-        .with_filter(osmium.filter.KeyFilter(*OSM_KEYS))
+        .with_areas(osmium.filter.TagFilter(*TAG_PAIRS))
+        .with_filter(osmium.filter.TagFilter(*TAG_PAIRS))
     )
     out = []
     for obj in processor:
@@ -98,6 +105,8 @@ def features_from_pbf(path, bounds=None):
         if obj.is_node():
             out.append(_feature("node", obj.id, tags, Point(obj.location.lon, obj.location.lat), bounds))
         elif obj.is_way():
+            if bounds and not _near(obj.nodes[0].location if len(obj.nodes) else None, bounds):
+                continue
             coords = [(n.lon, n.lat) for n in obj.nodes if n.location.valid()]
             geometry = way_geometry(tags, coords)
             if geometry is not None:

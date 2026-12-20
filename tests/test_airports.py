@@ -136,7 +136,7 @@ def oa_rows():
     runway_g = dict(blank, id="11", airport_ident="XXGW", length_ft="9843", width_ft="148", surface="CON", lighted="1",
                     closed="0", le_ident="09", he_ident="27", le_latitude_deg="0.15", le_longitude_deg="0.44",
                     he_latitude_deg="0.15", he_longitude_deg="0.46", le_heading_degT="90", he_heading_degT="270")
-    runway_b = dict(blank, id="12", airport_ident="XXBR", length_ft="3000", surface="GRS", closed="0",
+    runway_b = dict(blank, id="12", airport_ident="XXBR", length_ft="3000", surface="GRS", closed="0", lighted="1",
                     le_ident="09L", he_ident="27R", le_heading_degT="90", he_heading_degT="270")
     return dict(airports=[far, closed, gateway, birch, airport], runways=[runway_g, runway_a, runway_b])
 
@@ -312,6 +312,19 @@ class AirportsTest(unittest.TestCase):
         self.assertEqual({"stands", "tower", "navaid_papi", "perimeter_fence"} & set(empty["missing"]),
                          {"stands", "tower", "navaid_papi", "perimeter_fence"})
 
+    def test_coverage_counts_what_the_map_tags_not_what_a_register_fills(self):
+        # The 09L/27R record takes `lit` from OurAirports (observed there); the map has no `lit` tag.
+        north = self.airports["XXBR"]["runways"][0]
+        self.assertEqual(north["lit"], dict(value=True, status="observed", source="ourairports:runways:12"))
+        self.assertEqual(self.report["XXBR"]["coverage"]["runways"]["detail"]["with_lit"], 0)
+        self.assertEqual(self.report["XXAH"]["coverage"]["runways"]["detail"]["with_lit"], 1)
+        for airport in (a for a in self.airports.values() if a["runways"]):
+            mapped = [r for r in airport["runways"] if r["osm"]]
+            detail = self.report[airport["id"]]["coverage"]["runways"]["detail"]
+            for key, field in (("with_lit", "lit"), ("with_width", "width_m"), ("with_surface", "surface")):
+                self.assertEqual(detail[key], sum(
+                    1 for r in mapped if r[field]["status"] == "observed" and r[field]["source"].startswith("osm:")))
+
     def test_heliport_reports_only_what_applies(self):
         heliports = [a for a in self.airports.values() if a["kind"]["value"] == "heliport"]
         self.assertEqual(len(heliports), 2)
@@ -404,6 +417,61 @@ class AirportsTest(unittest.TestCase):
                          [(f["osm"], f["tags"], f["geometry"]["type"]) for f in xml])
         self.assertEqual(json.dumps(find_airports(xml, None), sort_keys=True),
                          json.dumps(find_airports(pbf_features, None), sort_keys=True))
+
+    def test_heliport_keys_and_names(self):
+        def pad(osm, lon, lat, **tags):
+            return dict(osm=osm, tags=dict(aeroway="helipad", **tags),
+                        geometry=dict(type="Point", coordinates=[lon, lat]))
+
+        def place(osm, name, west, south, size, **tags):
+            ring = [[west, south], [west + size, south], [west + size, south + size], [west, south + size],
+                    [west, south]]
+            return dict(osm=osm, tags=dict(name=name, **tags), geometry=dict(type="Polygon", coordinates=[ring]))
+
+        hospital = place("way/500", "Birch Hospital", 0.10, 0.10, 0.004, amenity="hospital")
+        campus = place("way/501", "Birch Care Campus", 0.099, 0.099, 0.0055, amenity="clinic")
+        features = [
+            hospital, campus,
+            pad("node/10", 0.1015, 0.1015),                     # in the hospital and in the larger campus
+            pad("node/9", 0.1016, 0.1015),                      # within 150 m of node/10: one heliport, key by number
+            pad("node/20", 0.15, 0.15),                         # far from every named place
+            pad("node/30", 0.2, 0.2, name="Own Name"),
+            pad("node/40", 0.1050, 0.1020),                     # outside both places, 55 m from the campus edge
+            place("way/502", "Far Hotel", 0.3, 0.3, 0.001, tourism="hotel"),
+        ]
+        result = find_airports(features, None, area=AREA)
+        found = {a["id"]: a for a in result["airports"]}
+        self.assertEqual(sorted(found), ["local-node-20", "local-node-30", "local-node-40", "local-node-9"])
+        self.assertIn("local-node-9", found)                   # 9 before 10 by number, not by text
+        self.assertNotIn("local-node-10", found)
+        self.assertEqual(len(found["local-node-9"]["helipads"]), 2)
+        for heliport in found.values():
+            self.assertEqual(heliport["kind"]["value"], "heliport")
+            self.assertIn("No ICAO code", heliport["notes"][0])
+        self.assertEqual(found["local-node-9"]["name"], dict(
+            value="Birch Hospital", status="derived", source="osm:way/500 name of the enclosing named place"))
+        self.assertEqual(found["local-node-30"]["name"]["status"], "observed")
+        self.assertEqual(found["local-node-30"]["name"]["value"], "Own Name")
+        self.assertEqual(found["local-node-20"]["name"]["status"], "missing")      # too far from any named place
+        near = found["local-node-40"]["name"]
+        self.assertEqual((near["value"], near["status"]), ("Birch Care Campus", "derived"))
+        self.assertIn("nearest", near["source"])
+        # Keys do not change when unrelated features are added or the others are left out.
+        alone = find_airports([hospital, pad("node/30", 0.2, 0.2, name="Own Name")], None, area=AREA)
+        self.assertEqual([a["id"] for a in alone["airports"]], ["local-node-30"])
+        more = find_airports(features + [pad("node/1", 0.25, 0.05), place("way/1", "Elsewhere", 0.25, 0.04, 0.003,
+                                                                       amenity="hospital")], None, area=AREA)
+        self.assertEqual(set(found) - {"local-node-1"}, {a["id"] for a in more["airports"]} - {"local-node-1"})
+        self.assertEqual(json.dumps(find_airports(list(reversed(features)), None, area=AREA)),
+                         json.dumps(result))
+
+    def test_area_as_geojson_geometry(self):
+        from shapely.geometry import box, mapping
+
+        expected = json.dumps(find_airports(self.features, oa_rows(), area=box(*AREA)), sort_keys=True)
+        self.assertEqual(expected, json.dumps(find_airports(self.features, oa_rows(), area=mapping(box(*AREA))),
+                                              sort_keys=True))
+        self.assertEqual(expected, json.dumps(self.result, sort_keys=True))
 
     def test_helpers(self):
         self.assertEqual(parse_ref("09L/27R"), ["09L", "27R"])

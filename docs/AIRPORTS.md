@@ -45,7 +45,7 @@ The command is `./city municipal airports CITY`. `CITY` is a profile with an `in
 | [OpenStreetMap](https://www.openstreetmap.org/copyright) `aeroway=*` and a few related tags | Aerodromes and heliports, runways with `ref`, geometry, `width`, `surface`, `lit`, taxiways, aprons, stands, gates, jet bridges, holding positions, navigation aids, towers, windsocks, hangars, terminals, fence, fuel | ODbL 1.0. Credit OpenStreetMap contributors and share derived databases alike. |
 | [OurAirports](https://ourairports.com/data/) `airports.csv`, `runways.csv` | ICAO, IATA and local identifiers, names, types, elevations, runway end headings, displaced thresholds, end elevations, lighting flag | Public domain. The files change nightly, so record the download date. |
 
-The reader takes an OSM XML or PBF extract. Tags read: `aeroway` (aerodrome, heliport, helipad, runway, taxiway, taxilane, apron, parking_position, gate, jet_bridge, holding_position, navigationaid, windsock, tower, terminal, hangar), `man_made=tower` with `tower:type=aircraft_control`, `building=hangar|terminal|control_tower`, `barrier=fence`, `landuse=military`, `military=airfield`, `aerodrome`, `aerodrome:type`, `icao`, `iata`, `ele`, `ref`, `width`, `surface`, `lit`, `name`, `name:en`, and for fuel `amenity=fuel`, `aeroway=fuel`, `fuel:jet_a1`, `fuel:avgas`, `fuel:100ll` and `content` of kerosene or avgas. No displaced-threshold tag is read from OSM. The values come from OurAirports. Closed OurAirports runways and airports of type `closed` or `balloonport` are ignored.
+The reader takes an OSM XML or PBF extract. A PBF is filtered by tag inside osmium before any geometry is built, and ways whose first node is more than about 5 km outside the area are skipped. A whole-country PBF takes about 10 seconds. Tags read: `aeroway` (aerodrome, heliport, helipad, runway, taxiway, taxilane, apron, parking_position, gate, jet_bridge, holding_position, navigationaid, windsock, tower, terminal, hangar), `man_made=tower` with `tower:type=aircraft_control`, `building=hangar|terminal|control_tower`, `barrier=fence`, `landuse=military`, `military=airfield`, `aerodrome`, `aerodrome:type`, `icao`, `iata`, `ele`, `ref`, `width`, `surface`, `lit`, `name`, `name:en`, and, as a name for a nameless heliport, named places with `amenity=hospital|clinic|university|college`, `healthcare=hospital`, `building=hospital|hotel` or `tourism=hotel`, and for fuel `amenity=fuel`, `aeroway=fuel`, `fuel:jet_a1`, `fuel:avgas`, `fuel:100ll` and `content` of kerosene or avgas. No displaced-threshold tag is read from OSM. The values come from OurAirports. Closed OurAirports runways and airports of type `closed` or `balloonport` are ignored.
 
 ## Which airports are found
 
@@ -54,7 +54,7 @@ The reader takes an OSM XML or PBF extract. Tags read: `aeroway` (aerodrome, hel
 - Runways that no aerodrome object claims (within 3 km) form an airport of their own. A helipad outside every aerodrome and heliport is a heliport. Pads within 150 m belong to one heliport.
 - An OurAirports airport within `ourairports_radius_km` of the area (default 30 km) that OSM does not have becomes a gateway without geometry (`"geometry": "ourairports_only"`). Without an area no gateway is added.
 - The OSM airport and the OurAirports row are paired by ICAO code, then IATA code, then by position within 2 km (a heliport only pairs with a heliport). The pairing method is in the record.
-- The key `id` is the ICAO code. With none, it is the OurAirports identifier, else `local-way-123`, taken from the lowest OSM object. A note says which. The ICAO code is the OSM `icao` tag, else the four-letter `icao_code`, `gps_code` or `ident` of OurAirports.
+- The key `id` is the ICAO code. With none, it is the OurAirports identifier, else `local-way-123`, taken from the first OSM object of the airport (by type, then by number, so `node/9` comes before `node/10`). A note says which. Adding unrelated features never changes it. The ICAO code is the OSM `icao` tag, else the four-letter `icao_code`, `gps_code` or `ident` of OurAirports.
 
 Kind is one of `international_airport`, `regional_airport`, `airfield`, `heliport` and `military`. The first rule that applies decides:
 
@@ -84,7 +84,7 @@ An airport record holds:
 | Field | Content |
 | --- | --- |
 | `id` | The stable key. |
-| `icao`, `iata`, `name`, `name_en` | Values with status. OSM wins; OurAirports fills a gap. |
+| `icao`, `iata`, `name`, `name_en` | Values with status. OSM wins; OurAirports fills a gap. A heliport with no name takes the name of the named place around it, else the nearest within 150 m (status `derived`, the source names the object). Otherwise the name stays missing. |
 | `kind` | One of the five kinds, with the rule that chose it. |
 | `reference_point` | `[lon, lat]`: the mapped node, else the centre of the area, else the centre of the runways, else the OurAirports point. |
 | `elevation_m` | OSM `ele`, else OurAirports, else missing. |
@@ -126,6 +126,8 @@ OSM geometry wins for positions. OurAirports fills identifiers, elevations, disp
 ## The coverage report
 
 `report.summary` counts airports, mapped airports, gateways, kinds, airports outside the area and disagreements. `report.parameters` lists the limits in use. `report.airports` has one entry per airport: `coverage`, `missing` and `disagreements`.
+
+In the runway detail, `with_ref`, `with_width`, `with_surface` and `with_lit` count values taken from OSM tags. A value that OurAirports filled in is observed in the record but does not count there: the report says what the map has.
 
 Each coverage item has `count`, `status` (`observed` or `missing`), `detail` and `fallback`. A missing item names the rule a later part uses, and marks it `estimated`. A fixed-wing airport reports these items; a heliport reports `helipads` and the common ones.
 

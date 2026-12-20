@@ -29,7 +29,7 @@ import re
 import numpy as np
 import shapely
 from shapely.geometry import Point, shape
-from shapely.ops import unary_union
+from shapely.ops import nearest_points, unary_union
 
 from .geo import METRES_PER_DEGREE_LAT, NorthFrame, metres_per_degree_lon
 from .osm_values import length_m
@@ -47,6 +47,7 @@ ATTACH_RUNWAY_M = 3000.0
 ATTACH_DEFAULT_M = 100.0
 ATTACH_NAVIGATION_AID_M = 1500.0
 ATTACH_FENCE_M = 150.0
+CONTEXT_REACH_M = 150.0
 HELIPAD_CLUSTER_M = 150.0
 POSITION_MATCH_M = 2000.0
 END_MATCH_M = 400.0
@@ -102,6 +103,21 @@ AEROWAY_ROLES = {
 }
 FUEL_TAGS = ("fuel:avgas", "fuel:jet_a1", "fuel:100ll")
 FUEL_CONTENT = {"kerosene", "jet_fuel", "aviation_fuel", "avgas"}
+
+
+# Named places a nameless heliport can take its name from.
+CONTEXT_PAIRS = (
+    ("amenity", "hospital"), ("amenity", "clinic"), ("healthcare", "hospital"), ("building", "hospital"),
+    ("amenity", "university"), ("amenity", "college"), ("tourism", "hotel"), ("building", "hotel"),
+)
+
+# The (key, value) pairs of `roles`, for a reader that filters in its parser before it builds any geometry.
+TAG_PAIRS = (
+    *(("aeroway", value) for value in sorted(AEROWAY_ROLES | {"tower", "control_tower", "fuel", "fuel_station"})),
+    *CONTEXT_PAIRS, ("barrier", "fence"), ("landuse", "military"), ("amenity", "fuel"), ("man_made", "tower"),
+    *(("building", value) for value in ("hangar", "terminal", "control_tower")),
+    *((key, "yes") for key in FUEL_TAGS), *(("content", value) for value in sorted(FUEL_CONTENT)),
+)
 
 
 def _value(value, status, source=None):
@@ -183,6 +199,8 @@ def roles(tags):
         found.add("fence")
     if tags.get("landuse") == "military":
         found.add("military_zone")
+    if (tags.get("name") or tags.get("name:en")) and any(tags.get(k) == v for k, v in CONTEXT_PAIRS):
+        found.add("context")
     if (
         tags.get("amenity") == "fuel"
         or aeroway in {"fuel", "fuel_station"}
@@ -394,7 +412,7 @@ def _group_airports(features):
     pads = []
     for feature in features:
         found = feature["roles"]
-        if found & {"aerodrome", "heliport", "runway"} or found == {"military_zone"}:
+        if found & {"aerodrome", "heliport", "runway"} or found <= {"military_zone", "context"}:
             continue
         reach = ATTACH_NAVIGATION_AID_M if "navigationaid" in found else (
             ATTACH_FENCE_M if "fence" in found else ATTACH_DEFAULT_M)
@@ -425,10 +443,16 @@ def _has_geometry(group):
     return bool(group["objects"] or group["runways"] or group["members"])
 
 
+def osm_order(osm):
+    """Sort key of an OSM reference such as "way/12": the type, then the number (not the text)."""
+    kind, _, number = osm.partition("/")
+    return kind, int(number) if number.isdigit() else 0
+
+
 def _anchor(group):
     """The first mapped object of a group, by OSM id, for a stable key and a point to match on."""
     candidates = group["objects"] or group["runways"] or group["members"].get("helipad", [])
-    return min(candidates, key=lambda f: f["osm"]) if candidates else None
+    return min(candidates, key=lambda f: osm_order(f["osm"])) if candidates else None
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -688,8 +712,10 @@ def _runway_record(runway, airport_elevation, report):
 
 
 def _tag(group, key):
-    """The first non-empty value of a tag over the aerodrome objects (areas before points) and its OSM object."""
-    for obj in sorted(group["objects"], key=lambda o: (not _is_area(o), o["osm"])):
+    """The first non-empty value of a tag over the aerodrome objects (areas before points) and its OSM object.
+    A heliport that is only a helipad takes it from the pads."""
+    objects = group["objects"] or group["members"].get("helipad", [])
+    for obj in sorted(objects, key=lambda o: (not _is_area(o), osm_order(o["osm"]))):
         if _text(obj["tags"].get(key)):
             return _text(obj["tags"][key]), obj["osm"]
     return None, None
@@ -744,11 +770,16 @@ def _coverage(group, kind, runways):
                     without_ref=sum(1 for m in mapped if not m["tags"].get("ref")))
 
     mapped = [r for r in runways if r["osm"]]
+
+    def tagged(value):
+        """Taken from the map: a value observed in OSM, not one OurAirports filled in."""
+        return value["status"] == "observed" and (value["source"] or "").startswith("osm:")
+
     add("runways", len(mapped), dict(
-        with_ref=sum(1 for r in mapped if all(e["designator"]["status"] == "observed" for e in r["ends"])),
-        with_width=sum(1 for r in mapped if r["width_m"]["status"] == "observed"),
-        with_surface=sum(1 for r in mapped if r["surface"]["status"] == "observed"),
-        with_lit=sum(1 for r in mapped if r["lit"]["status"] == "observed")))
+        with_ref=sum(1 for r in mapped if all(tagged(e["designator"]) for e in r["ends"])),
+        with_width=sum(1 for r in mapped if tagged(r["width_m"])),
+        with_surface=sum(1 for r in mapped if tagged(r["surface"])),
+        with_lit=sum(1 for r in mapped if tagged(r["lit"]))))
     add("stands", len(members.get("parking_position", [])), refs("parking_position"))
     add("gates", len(members.get("gate", [])), refs("gate"))
     add("jet_bridges", len(members.get("jet_bridge", [])))
@@ -809,7 +840,24 @@ def _reference_point(group, oa_row, oa_source):
     return _missing()
 
 
-def _record(group, oa_row, oa_runway_rows, military_zones, report):
+def _context_name(point, context):
+    """The name of the smallest named place around a point, else of the nearest within 150 m (derived)."""
+    here = Point(point)
+    enclosing = [c for c in context if _is_area(c) and c["geometry"].covers(here)]
+    if enclosing:
+        found, how = min(enclosing, key=lambda c: (c["geometry"].area, osm_order(c["osm"]))), "enclosing"
+    else:
+        near = [(_metres(point, nearest_points(c["geometry"], here)[0].coords[0]), osm_order(c["osm"]), c)
+                for c in context]
+        near = [n for n in near if n[0] <= CONTEXT_REACH_M]
+        if not near:
+            return None
+        found, how = min(near, key=lambda n: n[:2])[2], "nearest"
+    name = found["tags"].get("name") or found["tags"].get("name:en")
+    return _value(name, "derived", f"osm:{found['osm']} name of the {how} named place")
+
+
+def _record(group, oa_row, oa_runway_rows, military_zones, report, context=()):
     """The record and the coverage of one airport, with the OurAirports row (or None) already chosen."""
     oa_ident = _text(oa_row.get("ident")) if oa_row else None
     oa_source = f"ourairports:airports:{oa_ident}" if oa_row else None
@@ -841,6 +889,8 @@ def _record(group, oa_row, oa_runway_rows, military_zones, report):
     else:
         name = _missing()
     reference = _reference_point(group, oa_row, oa_source)
+    if name["status"] == "missing" and reference["value"] and context:
+        name = _context_name(reference["value"], context) or name
     if oa_row and reference["status"] != "missing" and reference["source"] != oa_source:
         lat, lon = _number(oa_row.get("latitude_deg")), _number(oa_row.get("longitude_deg"))
         if lat is not None and lon is not None and _metres(reference["value"], (lon, lat)) > REFERENCE_TOLERANCE_M:
@@ -935,12 +985,14 @@ def find_airports(features, ourairports=None, *, area=None, near_km=10.0, ourair
 
     features: OSM features `{"osm", "tags", "geometry"}` (lon/lat GeoJSON); objects of no airport role are ignored.
     ourairports: `{"airports": [rows], "runways": [rows]}` of the OurAirports CSV files, or None.
-    area: a shapely geometry (lon/lat) or a [west, south, east, north] box. OSM airports within `near_km` of it
+    area: a shapely geometry or GeoJSON geometry (lon/lat) or a [west, south, east, north] box. OSM airports within `near_km` of it
         count, and OurAirports airports within `ourairports_radius_km` that OSM lacks become gateways without
         geometry. Without an area every OSM airport counts and no gateway is added.
     """
     if isinstance(area, (list, tuple)):
         area = shapely.box(*area)
+    elif isinstance(area, dict):
+        area = shape(area)
     rows = sorted(
         (r for r in (ourairports or {}).get("airports", [])
          if _text(r.get("type")) in ourairports_types and _text(r.get("ident"))
@@ -956,6 +1008,7 @@ def find_airports(features, ourairports=None, *, area=None, near_km=10.0, ourair
         return _result([], [], [], 0, near_km, ourairports_radius_km, ourairports_types)
     frame = _Frame(*origin)
     prepared = _prepare(features, frame)
+    context = [f for f in prepared if "context" in f["roles"]]
     military = [f["metric"] for f in prepared if "military_zone" in f["roles"] and _is_area(f)]
     metric_area = frame(area) if area is not None else None
     groups, outside = [], 0
@@ -965,7 +1018,7 @@ def find_airports(features, ourairports=None, *, area=None, near_km=10.0, ourair
         else:
             groups.append(group)
     taken = set()
-    for group in sorted(groups, key=lambda g: _anchor(g)["osm"]):
+    for group in sorted(groups, key=lambda g: osm_order(_anchor(g)["osm"])):
         row, method = _match_oa(group, rows, taken)
         if row:
             taken.add(_text(row["ident"]))
@@ -981,7 +1034,7 @@ def find_airports(features, ourairports=None, *, area=None, near_km=10.0, ourair
     for group in groups:
         oa = group["oa"]
         local = []
-        record, coverage = _record(group, oa, runway_rows.get(_text(oa["ident"]), []) if oa else [], military, local)
+        record, coverage = _record(group, oa, runway_rows.get(_text(oa["ident"]), []) if oa else [], military, local, context)
         for item in local:
             item["airport"] = record["id"]
         records.append(record)
