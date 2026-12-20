@@ -4,11 +4,14 @@ import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import * as THREE from 'three';
 import {appendOrdinaryBuilding} from '../src/building-fabric.js';
-import {facadeName, palettes, paintFacade, wallOf} from '../src/fabric-materials.js';
+import {facadeName, palettes, paintFacade, renderedTones, wallOf} from '../src/fabric-materials.js';
+import {computeTile} from '../src/geometry.js';
 import {panelBays} from '../src/panel-blocks.js';
+import {createSharedResources, makeTile, wrapV1} from '../src/tile-build.js';
 
 const rectangle = [[0, 0], [58, 0], [58, 12], [0, 12]];
 const families = Object.keys(panelBays);
+const originalDesigns = families.filter(family => family !== 'panel-renovated');
 function build(family, coords = rectangle, options = {}, floors = 5, holes = [], wall_color = '#c4c0b9') {
   const ring = data => data.map(p => new THREE.Vector2(...p));
   const footprint = new THREE.Shape(ring(coords));
@@ -104,6 +107,85 @@ test('mapped wall and roof finishes override the panel defaults at every distanc
     const start = part.surfaceStart * 3;
     assert.deepEqual(out.colors.slice(start, start + 3), new THREE.Color(finish.roof_color).toArray());
   }
+});
+
+test('a coat of plaster keeps the original openings, footprint and selected paint through LOD changes', () => {
+  const shape = new THREE.Shape(rectangle.map(p => new THREE.Vector2(...p)));
+  function draw(family, options, wall_finish, override) {
+    const fabric = {family, wall_finish, wall_color:'#ddd9ca', roof:'flat'};
+    const properties = {fabric, finish:{wall_color:override}, height_m:34, floors:12};
+    const out = {positions:[], uvs:[], colors:[]};
+    const part = appendOrdinaryBuilding({id:'slab-3', properties}, shape, 0, () => 0, out, [0,0], options);
+    return {out, part};
+  }
+  for (const family of originalDesigns) for (const options of [{}, {dropBelow:.5}, {dropBelow:1, roofGrid:4}]) {
+    const plain = draw(family, options);
+    const painted = draw(family, options, 'plaster');
+    assert.deepEqual(painted.out, plain.out);
+    assert.equal(painted.part.family, options.roofGrid ? 'rendered' : family);
+    assert.equal(painted.part.wallFinish, options.roofGrid ? undefined : 'plaster');
+    assert.equal(painted.part.wallColor, '#ddd9ca');
+    assert.equal(draw(family, options, 'plaster', 'white').part.wallColor, 'white');
+    assert.equal(draw(family, options, 'plaster', {}).part.wallColor, '#ddd9ca');
+    assert.deepEqual(draw(family, options, 'unrecognised'), plain);
+  }
+  for (const family of ['panel', 'panel-renovated', 'brick']) {
+    assert.deepEqual(draw(family, {}, 'plaster'), draw(family, {}));
+  }
+});
+
+function paintRecord(family, finish, mask = false, wall = '#ddd9ca') {
+  const rects = [];
+  paintFacade(family, wall, mask, finish)({
+    createLinearGradient: () => ({addColorStop(){}}),
+    fillRect(x,y,w,h) { rects.push([x,y,w,h,this.fillStyle]); },
+  });
+  return rects;
+}
+
+test('plaster covers concrete joints and aggregate without changing the night glazing mask', () => {
+  for (const family of originalDesigns) {
+    const painted = paintRecord(family, 'plaster');
+    assert.ok(painted.every(([,,w,h]) => !(w === 384 && h < 12 || h === 128 && w <= 2 || h === 1 && w <= 2)));
+    assert.ok(painted.some(r => r[4] === '#fffdf53d'));
+    const glass = finish => paintRecord(family, finish, true).filter(r => r[4] === '#fff');
+    assert.deepEqual(glass('plaster'), glass(undefined));
+    if (family === 'panel-loggia') assert.ok(painted.some(r => r[4] === '#636568'));
+    if (family === 'panel-relief') assert.ok(painted.some(r => r[4] === '#ffffff63'));
+  }
+});
+
+test('renovated panel accents stay muted on the near and far layers without changing other rendered blocks', () => {
+  for (const color of ['#ead9a0', '#e2b8a2', '#808080']) {
+    const accent = renderedTones(color, true).accent;
+    const hsl = new THREE.Color(accent).getHSL({}, THREE.SRGBColorSpace);
+    assert.ok(hsl.s <= .19);
+    if (color === '#808080') assert.equal(hsl.s, 0);
+    assert.ok(paintRecord('panel-renovated', undefined, false, color).some(r => r[4] === accent));
+    assert.ok(paintRecord('rendered', 'panel-renovated', false, color).some(r => r[4] === accent));
+    assert.ok(!paintRecord('rendered', undefined, false, color).some(r => r[4] === accent));
+  }
+});
+
+test('a worker tile reuses plaster layers without merging them with bare concrete or adding a draw', () => {
+  const features = [undefined,'plaster','plaster'].map((wall_finish, i) => {
+    const x = .0001 + i * .00025;
+    const ring = [[x,.0001],[x+.0002,.0001],[x+.0002,.0007],[x,.0007],[x,.0001]];
+    const fabric = {family:'panel-loggia', roof:'flat', wall_color:'#ddd9ca', wall_finish};
+    return {id:String(i), type:'Feature', geometry:{type:'Polygon',coordinates:[ring]},
+      properties:{height_m:15, floors:5, fabric}};
+  });
+  const tile = wrapV1({bbox:[0,0,.001,.001],buildings:{features}});
+  const computed = computeTile(tile);
+  assert.deepEqual(computed.fabric.facades, [['panel-loggia','#ddd9ca'], ['panel-loggia','#ddd9ca','plaster']]);
+  assert.equal(computed.items.filter(item => item.material === 'fabric:wall').length, 1);
+  assert.equal(computed.items.filter(item => item.material === 'fabric:roof').length, 1);
+  const shared = createSharedResources(tile.manifest);
+  shared.fabric.finish = () => {}; // Skip the browser canvas upload.
+  const made = makeTile(structuredClone(computed), tile, shared);
+  assert.deepEqual(shared.fabric.table(), computed.fabric);
+  made.dispose();
+  shared.dispose();
 });
 
 test('medium detail preserves projecting balconies above ground-floor windows and entrance canopies', () => {

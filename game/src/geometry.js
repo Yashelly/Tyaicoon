@@ -1427,7 +1427,7 @@ export function computeTile(tile, info = {}, {decksOnly = false} = {}) {
           // One wall and one roof material for all fabric; facade and roof finish are texture array layers.
           // A shopfront's walls are two ranges, the ground floor and the storeys above it (building-fabric.js).
           const groundEnd = part.groundEnd ?? part.wallEnd, split = groundEnd < part.wallEnd;
-          const [wallLayer, roofLayer, upperLayer] = fabric.layers(part.family, part.seed, part.roofFinish, part.wallColor, split);
+          const [wallLayer, roofLayer, upperLayer] = fabric.layers(part.family, part.seed, part.roofFinish, part.wallColor, split, part.wallFinish);
           const entry = {feature, modeledRoof: part.modeledRoof};
           const options = {normals, normalsStart, heightColor};
           use('fabric');

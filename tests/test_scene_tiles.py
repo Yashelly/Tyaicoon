@@ -385,6 +385,17 @@ class VariantLook(unittest.TestCase):
         self.assertEqual(rest["properties"]["fabric"], dict(context="mixed", rule="variant-row"))
         self.assertEqual(tiles.merge_feature(render, rest), feature)
 
+    def test_plaster_reaches_the_panel_renderer_without_changing_the_structural_fact(self):
+        fabric = dict(family="panel-loggia", roof="flat", wall_finish="plaster", wall_color="#e6ddcc")
+        facts = dict(wall=dict(value="panel"), finish=dict(value="plaster"))
+        feature = dict(type="Feature", id="way/2", geometry=dict(type="Point", coordinates=[0, 0]),
+                       properties=dict(fabric=dict(fabric, facts=facts), finish=dict(wall_color="white")))
+        render, rest = tiles.split_feature("buildings", feature)
+        self.assertEqual(render["properties"]["fabric"], fabric)
+        self.assertEqual(render["properties"]["finish"]["wall_color"], "white")
+        self.assertEqual(rest["properties"]["fabric"]["facts"], facts)
+        self.assertEqual(tiles.merge_feature(render, rest), feature)
+
 
 class AirfieldLightRows(unittest.TestCase):
     """The `airfield_lights` layer is compact rows, owned by the square the light stands in (docs/SCENES.md)."""

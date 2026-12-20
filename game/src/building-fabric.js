@@ -62,6 +62,7 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
   const white = new THREE.Color(dormantFacadeTint(feature.properties));
   const cap = Math.min(rendered ? 0.3 : 0.25, height * 0.06);
   const isPanelBlock = Object.hasOwn(panelBays, family);
+  const plastered = isPanelBlock && family !== 'panel-renovated' && fabric.wall_finish === 'plaster';
   const plant = !plan && flat && clearance > 3 && height > 7 && (isPanelBlock || ['office', 'panel', 'hall', 'rendered'].includes(family));
   // A city that builds without chimneys says so in its defaults (`fabric.chimney: false`).
   const stack = !flat && clearance > 1.4 && height > 4 && fabric.chimney !== false && ['plaster', 'brick', 'timber', 'shopfront'].includes(family);
@@ -232,7 +233,8 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
     start, wallEnd: wallVertices, groundEnd, end: positions.length / 3, surfaceStart, surfaceNormals,
     // At L2+ the wall is one repeated quad. The panel atlas contains separate
     // stair and balcony cells, so use the plain window repeat on this shell.
-    family: isPanelBlock && roofGrid ? (rendered ? 'rendered' : 'panel') : family, seed, roofFinish,
+    family: isPanelBlock && roofGrid ? (rendered || plastered ? 'rendered' : 'panel') : family, seed, roofFinish,
+    wallFinish: plastered && !roofGrid ? 'plaster' : roofGrid && family === 'panel-renovated' ? 'panel-renovated' : undefined,
     wallColor: isPanelBlock && roofGrid ? wallOf(family, seed, wallColor) : wallColor,
     roofDeckY: flat ? eave - cap * .6 : eave, modeledRoof: !flat,
   };
@@ -254,7 +256,7 @@ export function ordinaryBuilding(feature, shape, base, elevation, materials, uvO
   geometry.addGroup(part.wallEnd, part.end - part.wallEnd, 1);
   geometry.computeVertexNormals();
   writeNormals(geometry, part.surfaceNormals, part.surfaceStart);
-  const mesh = new THREE.Mesh(geometry, materials(part.family, part.seed, part.roofFinish, part.wallColor));
+  const mesh = new THREE.Mesh(geometry, materials(part.family, part.seed, part.roofFinish, part.wallColor, part.wallFinish));
   mesh.castShadow = mesh.receiveShadow = true;
   mesh.userData.roofDeckY = part.roofDeckY;
   mesh.userData.feature = feature;

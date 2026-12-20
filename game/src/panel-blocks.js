@@ -26,14 +26,21 @@ function concreteJoints(rect, wall) {
   }
 }
 
-export function paintPanels(ctx, rect, family, wall, accent) {
+export function paintPanels(ctx, rect, family, wall, accent, plastered = false) {
   const early = family === 'panel-balcony', relief = family === 'panel-relief';
   const tower = family === 'panel-tower', renovated = family === 'panel-renovated';
   const frame = early ? '#e2ded1' : renovated ? '#eef0ed' : '#e8e7de';
-  if (!renovated) concreteJoints(rect, wall);
+  if (!renovated && !plastered) concreteJoints(rect, wall);
   // Gradients write the night mask. Frames, parapets and grille shadows remain solid.
   function glass(x, y, w, h, panes, trim) {
-    rect(x - 4, y - 5, w + 9, h + 13, '#37302a61');
+    if (plastered && (x < 128 || x >= 332)) {
+      // Narrow painted reveals on the matte field. Leave the strip sampled
+      // by the blank gables untouched, even next to wide tower windows.
+      const left = Math.max(18, x - 6);
+      rect(left, y - 7, x + w + 6 - left, h + 15, '#fffdf53d');
+      rect(left, y - 5, x + w + 4 - left, h + 10, '#55534e30');
+      rect(x - 3, y + h + 6, w + 7, 2, '#4f4d4324');
+    } else rect(x - 4, y - 5, w + 9, h + 13, '#37302a61');
     rect(x - 2, y - 3, w + 5, h + 7, '#494943');
     rect(x, y, w, h, trim);
     for (let i = 0; i < panes; i++) {
@@ -76,7 +83,7 @@ export function paintPanels(ctx, rect, family, wall, accent) {
   rect(128, 0, 128, 83, '#32393b');
   glass(133, 5, 118, 73, early ? 5 : 4, early ? '#c1bdb5' : frame);
   rect(128, 0, 128, 10, '#211f2150');
-  // Keep the parapet in the same concrete as the rest of the block.
+  // Keep the original parapet profile under a coat of paint.
   rect(128, 80, 128, 48, wall);
   rect(128, 80, 128, 48, '#24252412');
   rect(128, 80, 128, 4, '#545457');
@@ -91,6 +98,9 @@ export function paintPanels(ctx, rect, family, wall, accent) {
         rect(x + 7, 90 + j * 5, w, 5, '#25262355');
       }
     }
+  } else if (plastered) {
+    rect(128, 88, 128, 2, '#faf9f431');
+    rect(128, 119, 128, 3, '#4a494724');
   } else {
     const pitch = early ? 5 : 8;
     for (let x = 130; x < 254; x += pitch) rect(x, 89, 1, 33, early ? '#635d552e' : '#fff7df35');
@@ -123,7 +133,8 @@ export function paintPanels(ctx, rect, family, wall, accent) {
       x += w + 3;
     }
   }
-  rect(332, 0, 52, 128, relief ? '#eeeadd' : '#86857d');
+  rect(332, 0, 52, 128, plastered ? wall : relief ? '#eeeadd' : '#86857d');
+  if (plastered) rect(332, 0, 52, 128, '#292d3024');
   glass(338, 42, 40, 35, 2, frame);
 }
 

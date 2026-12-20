@@ -231,6 +231,10 @@ The optional panel families default to a flat roof. Keep the structural fact `wa
 
 These are estimates of a facade. A storey count alone cannot identify a building series. Mapped wall colour and roof finishes take priority over the defaults.
 
+When a survey records plaster over a panel wall, a city adapter can set `fabric.wall_finish` to `"plaster"` before tiling. This works with `panel-balcony`, `panel-loggia`, `panel-relief` and `panel-tower`. It covers concrete joints and aggregate while preserving the original windows, projecting or recessed balconies, relief and stair screens. Keep the wall and finish facts separate. Plaster alone does not establish that insulation or new glazing was installed.
+
+The render tile carries the finish and `fabric.wall_color`. A mapped `finish.wall_color` still takes priority. The distant shell uses the smooth `rendered` texture with the same base colour. Without a finish the original concrete surface remains.
+
 For example, a fictional survey in Lindenmere found projecting balconies on five-storey slabs from 1962–1969. A rule in the profile's `rules` array can use that local finding. Placing it after `wall-brick` gives the built-in renovation rules priority. Missing dates and conflicting storey counts leave this rule unmatched.
 
 ```json
