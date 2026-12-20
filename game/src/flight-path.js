@@ -2,6 +2,7 @@
 // Estimated motion model. Speeds are representative still-air values in m/s,
 // not aircraft performance data. All positions use scene metres, Y up.
 import {flightAirframe, flightSpeeds} from './flight-speeds.js';
+import {exitRoute, lineupRoute, mappedGeometry, runwayAxis, taxiMotion} from './flight-taxi-motion.js';
 export {flightSpeeds, flightSpeedStatus, arrivalFinalSeconds, flightMinRunway} from './flight-speeds.js';
 const rad = Math.PI / 180;
 const tau = 2 * Math.PI;
@@ -27,7 +28,10 @@ function distanceCurve(evaluate) {
     z = p.z;
   }
   const length = lengths[count];
-  return {length, at(distance, out) {
+  return {length, distanceAt(u) {
+    const i = Math.min(count - 1, Math.floor(u * count));
+    return lengths[i] + (u * count - i) * (lengths[i + 1] - lengths[i]);
+  }, at(distance, out) {
     const s = clamp(distance, 0, length);
     let lo = 0, hi = count;
     while (hi - lo > 1) {
@@ -68,21 +72,24 @@ function cubicCurve(x0, z0, x1, z1, x2, z2, x3, z3) {
   });
 }
 
-export function createFlightPath(movement, field) {
+export function createFlightPath(movement, field, network = null) {
   const {direction, time, end, runway, exit, hold} = movement;
   if (!['arrival', 'departure'].includes(direction) || !Number.isFinite(time))
     throw new Error('Invalid flight direction or time');
   const [cx, cz] = end.threshold;
-  const heading = end.heading_deg * rad, dx = Math.sin(heading), dz = -Math.cos(heading);
+  const mapped = typeof network?.poseAt === 'function';
+  const heading = mapped ? runwayAxis(runway, end) : end.heading_deg * rad;
+  const dx = Math.sin(heading), dz = -Math.cos(heading);
   const otherEnd = runway.ends?.find(e => e.designator !== end.designator);
-  const elevation = Number.isFinite(end.elevation_m) ? end.elevation_m : 0;
+  const elevation = end.elevation_m ?? field?.terrainHeight?.(cx, cz) ?? field?.elevation_m ?? 0;
   const runwayLength = runway.length_m;
   const grade = Number.isFinite(otherEnd?.elevation_m) && runwayLength > 0
     ? (otherEnd.elevation_m - elevation) / runwayLength : 0;
   const ground = s => elevation + grade * clamp(s, 0, runwayLength);
   const speeds = flightSpeeds(movement.type);
   if (!speeds) throw new Error('Rotorcraft require a helipad path');
-  const {approach:app,touchdown,rotation:rotate,initialClimb,climb} = speeds;
+  const {approach: app, touchdown} = speeds;
+  const {rotation: rotate, initialClimb, climb} = movement.takeoffSpeeds ?? speeds;
   const frame = flightAirframe(movement.visualType??movement.type);
   const pivot = (frame.mainGear-.5)*frame.length;
   const pitchLimit = (groundPitchDegrees[frame.type]??8)*rad;
@@ -158,6 +165,39 @@ export function createFlightPath(movement, field) {
       line(s);
       pose(out, ground(s)+Math.max(0,h), rad+(flarePitch-rad)*smooth(u), speed, 'flare', 1, true, true);
     });
+    const leadOff = mapped ? exitRoute(network, runway, end, exit) : null;
+    if (mapped && !leadOff) throw new Error('Arrival exit has no mapped lead-off route');
+    const approachDuration = duration;
+    const approachGate = radius => time - approachDuration + arc.distanceAt(clamp((35000 - radius) / 25000, 0, 1)) / app;
+    if (leadOff) {
+      const geometry = mappedGeometry(network, leadOff.route, 0, leadOff.length, {heading});
+      const limit = Math.min(touchdown, movement.exitSpeed ?? (exit.kind === 'rapid' ? 25 : 8));
+      const options = {speedLimit: limit, endSpeed: Math.min(8, limit)};
+      const envelope = taxiMotion(geometry, 0, leadOff.length, options);
+      const exitSpeed = envelope.admissibleStart;
+      const lead = taxiMotion(geometry, 0, leadOff.length, {...options, startSpeed: exitSpeed});
+      const rollTime = 2 * (exitS - touchS) / (touchdown + exitSpeed);
+      add(rollTime, (t, out) => {
+        const speed = touchdown + (exitSpeed - touchdown) * t / rollTime;
+        const s = touchS + t * (touchdown + speed) / 2;
+        line(s);
+        const u = smooth(clamp(1 - (exitS - s) / 20, 0, 1));
+        scratch.x += u * (node[0] - cx - dx * exitS);
+        scratch.z += u * (node[1] - cz - dz * exitS);
+        pose(out, ground(s), flarePitch * (1 - smooth(clamp(t / Math.min(3, rollTime), 0, 1))),
+          speed, 'rollout', 1, true, true);
+      });
+      add(lead.duration, (t, out) => {
+        lead.sample(t, scratch);
+        scratch.dx = Math.sin(scratch.heading); scratch.dz = -Math.cos(scratch.heading);
+        scratch.ddx = 0; scratch.ddz = 0;
+        const s = (scratch.x - cx) * dx + (scratch.z - cz) * dz;
+        pose(out, ground(s), 0, scratch.speed, 'exit', 1, true, false);
+      });
+      const endTime = time + rollTime + lead.duration;
+      return makeSampler(endTime - duration, endTime, segments,
+        {runwayStart: time, runwayEnd: endTime, approachGate, exitNode: leadOff.node});
+    }
     const endDX = node[0] - (cx+dx*exitS), endDZ = node[1] - (cz+dz*exitS);
     const lateral=endDX* -dz + endDZ*dx;
     // Ignore round-off on nominally collinear exit nodes. Diverge only near the exit.
@@ -186,36 +226,57 @@ export function createFlightPath(movement, field) {
     });
     const endTime = time + rollTime;
     const startTime = endTime - duration;
-    return makeSampler(startTime, endTime, segments);
+    return makeSampler(startTime, endTime, segments, {runwayStart: time, runwayEnd: endTime, approachGate});
   }
   const node = field.nodes[hold.node];
   if (!node) throw new Error('Departure requires a hold node');
   const holdS = (node[0]-cx)*dx + (node[1]-cz)*dz;
-  const rollS = clamp(holdS+40, 0, runwayLength*.2);
-  const rx = cx+dx*rollS, rz = cz+dz*rollS;
-  const lineDistance = Math.hypot(rx-node[0], rz-node[1]);
-  const handle = lineDistance*.3;
-  const lx = lineDistance ? (rx-node[0])/lineDistance : dx;
-  const lz = lineDistance ? (rz-node[1])/lineDistance : dz;
-  const lineup = cubicCurve(node[0], node[1], node[0]+lx*handle, node[1]+lz*handle,
-    rx-dx*handle, rz-dz*handle, rx, rz);
-  const lineupAccelTime = Math.min(3, 2*lineup.length/4.5);
-  const lineupTime = lineup.length/4.5 + lineupAccelTime/2;
-  add(lineupTime, (t, out) => {
-    const u = Math.min(t, lineupAccelTime);
-    const speed = lineupAccelTime ? 4.5*u/lineupAccelTime : 4.5;
-    const distance = .5*speed*u + 4.5*Math.max(0,t-lineupAccelTime);
-    lineup.at(distance, scratch);
-    const s = (scratch.x-cx)*dx+(scratch.z-cz)*dz;
-    pose(out, ground(s), 0, speed, 'lineup', 1, true, false);
-  });
-  const a = 2, rollTime = (rotate-4.5)/a;
-  const rotationTime = 2, rollDistance = (rotate*rotate-4.5*4.5)/(2*a);
+  const entry = mapped ? lineupRoute(network, runway, end, hold) : null;
+  if (mapped && !entry) throw new Error('Departure hold has no mapped line-up route');
+  const rollS = entry?.s ?? clamp(holdS+40, 0, runwayLength*.2);
+  const rx = entry?.x ?? cx+dx*rollS, rz = entry?.z ?? cz+dz*rollS;
+  const rollOffsetX = rx - cx - dx*rollS, rollOffsetZ = rz - cz - dz*rollS;
+  let lineupTime, rollStartSpeed = 4.5;
+  if (entry) {
+    const geometry = mappedGeometry(network, entry.route, 0, entry.length, null, {heading});
+    const lineup = taxiMotion(geometry, 0, entry.length, {speedLimit: 5, endSpeed: 4.5});
+    lineupTime = lineup.duration;
+    rollStartSpeed = lineup.endSpeed;
+    add(lineupTime, (t, out) => {
+      lineup.sample(t, scratch);
+      scratch.dx = Math.sin(scratch.heading); scratch.dz = -Math.cos(scratch.heading);
+      scratch.ddx = 0; scratch.ddz = 0;
+      const s = (scratch.x - cx) * dx + (scratch.z - cz) * dz;
+      pose(out, ground(s), 0, scratch.speed, 'lineup', 1, true, false);
+    });
+  } else {
+    const lineDistance = Math.hypot(rx-node[0], rz-node[1]);
+    const handle = lineDistance*.3;
+    const lx = lineDistance ? (rx-node[0])/lineDistance : dx;
+    const lz = lineDistance ? (rz-node[1])/lineDistance : dz;
+    const lineup = cubicCurve(node[0], node[1], node[0]+lx*handle, node[1]+lz*handle,
+      rx-dx*handle, rz-dz*handle, rx, rz);
+    const lineupAccelTime = Math.min(3, 2*lineup.length/4.5);
+    lineupTime = lineup.length/4.5 + lineupAccelTime/2;
+    add(lineupTime, (t, out) => {
+      const u = Math.min(t, lineupAccelTime);
+      const speed = lineupAccelTime ? 4.5*u/lineupAccelTime : 4.5;
+      const distance = .5*speed*u + 4.5*Math.max(0,t-lineupAccelTime);
+      lineup.at(distance, scratch);
+      const s = (scratch.x-cx)*dx+(scratch.z-cz)*dz;
+      pose(out, ground(s), 0, speed, 'lineup', 1, true, false);
+    });
+  }
+  const a = 2, rollTime = (rotate-rollStartSpeed)/a;
+  const rotationTime = 2, rollDistance = (rotate*rotate-rollStartSpeed*rollStartSpeed)/(2*a);
   const liftS = rollS+rollDistance+rotate*rotationTime;
-  if (liftS > runwayLength) throw new Error('Runway too short for estimated takeoff');
+  if (liftS > runwayLength - (end.displaced_m ?? 0)) throw new Error('Runway too short for estimated takeoff');
   add(rollTime, (t, out) => {
-    line(rollS+4.5*t+.5*a*t*t);
-    pose(out, ground(rollS+4.5*t+.5*a*t*t), 0, 4.5+a*t, 'takeoff-roll', 1, true, true);
+    const s = rollS + rollStartSpeed * t + .5 * a * t * t;
+    line(s);
+    const u = smooth(clamp(1 - (s - rollS) / 25, 0, 1));
+    scratch.x += rollOffsetX * u; scratch.z += rollOffsetZ * u;
+    pose(out, ground(s), 0, rollStartSpeed + a*t, 'takeoff-roll', 1, true, true);
   });
   add(rotationTime, (t, out) => {
     const s = rollS+rollDistance+rotate*t;
@@ -255,11 +316,12 @@ export function createFlightPath(movement, field) {
     pose(out, ground(s)+agl, pitch, speed, d<straightDistance?'climb':'turn', gear, agl<3048, true);
   });
   const startTime = time-lineupTime;
-  return makeSampler(startTime, startTime+duration, segments);
+  return makeSampler(startTime, startTime+duration, segments,
+    {runwayStart: startTime, runwayEnd: time + rollTime + rotationTime});
 }
 
-function makeSampler(start, end, segments) {
-  return {start, end, sample(absoluteSeconds, out) {
+function makeSampler(start, end, segments, boundaries) {
+  return {start, end, ...boundaries, sample(absoluteSeconds, out) {
     const t = clamp(absoluteSeconds-start, 0, end-start);
     for (let i = 0; i < segments.length; i++) {
       const segment = segments[i];

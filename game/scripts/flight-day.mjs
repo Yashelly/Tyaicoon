@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, realpathSync, statSync } from 'node:fs';
 import { resolve, dirname, basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { planFlightDay, checkFlightDay } from '../src/flight-plan.js';
+import { flightNetwork } from '../src/flight-frame.js';
+import { compileDay } from '../src/flight-service.js';
 
 const DAY = 86400000;
 const statuses = new Set(['Observed', 'Derived', 'Estimated', 'Synthetic', 'missing']);
@@ -58,7 +59,7 @@ function provenance(source, fallback) {
 }
 
 function cleanSchedule(raw) {
-  if (!raw || raw.version !== 1 || typeof raw.airport !== 'string' || !/^[A-Z]{4}$/.test(raw.airport)
+  if (!raw || raw.version !== 1 || typeof raw.airport !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(raw.airport)
       || typeof raw.timeZone !== 'string' || !raw.timeZone || !Array.isArray(raw.flights))
     throw Error('Invalid versioned schedule');
   const s = scalars(raw, ['version', 'airport', 'date', 'timeZone', 'from', 'to', 'status','season','mode']);
@@ -152,6 +153,11 @@ function cleanOptions(raw = {}) {
 
 function cleanNetwork(raw) {
   if (!raw || raw.version !== 1 || !Array.isArray(raw.airfields)) throw Error('Invalid airfield network');
+  if(raw.airfields.some(a=>a.enc)) {
+    position(raw.origin);
+    for(const a of raw.airfields) flightNetwork(raw,a.id);
+    return raw;
+  }
   return { version: 1, ...(raw.origin?{origin:position(raw.origin)}:{}), airfields: raw.airfields.map(a => ({
     ...scalars(a, ['id','name','id_source','elevation_m']),
     runways: a.runways.map(r => ({
@@ -236,11 +242,12 @@ export function main(args) {
   if(scene.origin && network.origin && Array.isArray(scene.origin) &&
       network.origin.some((x,i)=>Math.abs(x-scene.origin[i])>1e-7))
     throw Error('Airfield network uses another scene origin');
+  const field = flightNetwork(network, schedule.airport);
   const dates = serviceDates(schedule, options);
   const days = dates.map(date => {
     const opts = { ...options, date };
-    const plan = planFlightDay(schedule, network, opts);
-    checkFlightDay(schedule, plan, {...opts,allowDropped:true});
+    const {plan} = compileDay(schedule,field,opts);
+
     return { date, movements: plan.movements.length, dropped:plan.dropped, issues:plan.issues,
       shifts: plan.movements.filter(m => m.shiftSeconds !== 0).length,
       pairs: plan.movements.filter(m => m.direction === 'arrival' && m.pair !== null).length,
@@ -248,7 +255,7 @@ export function main(args) {
       assignments:plan.movements.map(m=>({sourceIndex:m.sourceIndex,scheduled:m.scheduledTime,
         time:m.time,shift:m.shiftSeconds,type:m.type,typeStatus:m.typeStatus,typeReason:m.typeReason,
         stand:m.stand?.id??null,standReason:m.standReason,pair:m.pair,runway:m.end.designator,
-        visualType:m.visualType??m.type,overflow:m.stand?null:'Synthetic holding position',
+        visualType:m.visualType??m.type,overflow:m.overflow??null,
         exit:m.exit?.id??null,exitSpeed:m.exitSpeed??null})),
       assumptions: plan.assumptions };
   });

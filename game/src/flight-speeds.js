@@ -11,8 +11,8 @@ const values = {
   E190: [65, 61, 69, 78, 100], E195: [67, 63, 71, 80, 100],
   CRJ9: [66, 62, 70, 79, 100], AT76: [56.6, 51, 56, 65, 85],
   DH8D: [58, 53, 58, 67, 90], A333: [72, 67, 78, 88, 115],
-  WIDE: [75, 70, 81, 92, 120], C25C: [60, 55, 62, 72, 100],
-  C172: [30, 26, 30, 35, 48]
+  WIDE: [75, 70, 81, 92, 120], C25C: [53, 49, 55, 63, 88],
+  C172: [30, 26, 30, 35, 38]
 };
 const rotors = new Set(('R22 R44 R66 EC135 H120 H125 H130 H135 H145 H160 H175 H215 H225 EC20 EC25 EC30 EC35 EC45 '+
   'EC55 EC75 EC85 AS32 AS50 AS55 AS65 B06 B407 B412 B429 B505 B212 B206 S61 S76 S92 '+
@@ -23,17 +23,22 @@ const profiles = Object.fromEntries(Object.entries(values).map(([key,v])=>[key,O
 })]));
 export const flightSpeedStatus = 'Estimated';
 const code = type => typeof type==='string'?type.trim().toUpperCase():'';
+const modelCode = key => Object.hasOwn(aliases,key)?aliases[key]:key;
 function rotor(key) {
   return rotors.has(key) || /^H(?:1|2)T$/.test(key);
 }
 export function flightAirframe(type) {
-  const key=code(type), id=Object.hasOwn(aliases,key)?aliases[key]:key;
+  const id=modelCode(code(type));
   return Object.hasOwn(airframes,id)?airframes[id]:airframes.A320;
+}
+export function flightTypeKnown(type) {
+  const key=code(type);
+  return rotor(key) || Object.hasOwn(airframes,modelCode(key));
 }
 export function flightSpeeds(type) {
   const key=code(type);
   if(rotor(key)) return null;
-  const id=Object.hasOwn(aliases,key)?aliases[key]:key;
+  const id=modelCode(key);
   if(id==='A319S' || id==='A320S' || id==='A321S') return profiles[id.slice(0,4)];
   if(Object.hasOwn(profiles,id)) {
     if(id==='A333' && /^(A35|A38|B7[478]|B77)/.test(key)) return profiles.WIDE;
@@ -56,5 +61,25 @@ export function arrivalFinalSeconds(type, touchS=300) {
 // Conservative bound allowing the line-up point to lie 20% along the runway.
 export function flightMinRunway(type) {
   const s=flightSpeeds(type);
-  return s ? ((s.rotation*s.rotation-4.5*4.5)/4+2*s.rotation)/.8 : null;
+  return s ? takeoffDistance(s.rotation)/.8 : null;
+}
+
+const takeoffDistance = rotation => (rotation*rotation-4.5*4.5)/4+2*rotation;
+
+// Keep the same acceleration and model lower rotation and initial climb
+// speeds through the square-root speed/weight relationship. Allow for a
+// standing start at the line-up point. A 20% weight reduction bounds this
+// scenario. These estimates are for animation.
+export function flightTakeoffSpeeds(type, runwayLength, rollStart = runwayLength*.2) {
+  const speeds=flightSpeeds(type);
+  if (!speeds) return null;
+  if (!Number.isFinite(runwayLength)) return speeds;
+  const available=runwayLength-rollStart;
+  const {rotation,initialClimb,climb}=speeds;
+  if (rotation*rotation/4+2*rotation<=available) return speeds;
+  const maxRotation=Math.sqrt(16+4*available)-4-.01;
+  const factor=maxRotation/rotation;
+  if (factor<Math.sqrt(.8)) return null;
+  return {rotation:maxRotation,initialClimb:initialClimb*factor,climb,
+    weightFraction:factor*factor,status:'Estimated'};
 }

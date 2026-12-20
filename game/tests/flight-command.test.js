@@ -10,14 +10,7 @@ import { main } from '../scripts/flight-day.mjs';
 const cli = fileURLToPath(new URL('../scripts/flight-day.mjs', import.meta.url));
 
 function network() {
-  const end = designator => ({ designator, threshold: [1000, 2000], heading_deg: 180 });
-  return { version: 1, airfields: [{
-    id: 'ZZZZ', runways: [{ id: '18/36', length_m: 2700, ends: [end('18'), end('36')] }],
-    stands: [{ id: 'S1', stop: [1000, 2000], size_class: 'C', bridge: true }],
-    nodes: [[1000, 2000]], edges: [],
-    holds: ['18', '36'].map(end => ({ runway: '18/36', end, node: 0 })),
-    exits: ['18', '36'].map(end => ({ runway: '18/36', end, node: 0, distance_m: 1800, kind: 'rapid' }))
-  }] };
+  return JSON.parse(readFileSync(new URL('./fixtures/flight-network.json',import.meta.url)));
 }
 
 function fixture(t) {
@@ -104,11 +97,22 @@ test('rejects outputs that alias inputs or one another before writing', t => {
   assert.match(result.stderr, /option/);
 });
 
-test('overcapacity writes a failure report without publishing an incomplete scene',t=>{
-  const {file,put,read,schedule}=fixture(t);
-  schedule.flights=Array.from({length:41},(_,i)=>({...schedule.flights[0],flight_number:'QZ'+i}));
+test('overcapacity names the rejected hour and publishes no incomplete scene',t=>{
+  const {file,put,schedule}=fixture(t);
+  schedule.flights=Array.from({length:61},(_,i)=>({...schedule.flights[0],flight_number:'QZ'+i}));
   put('schedule',schedule);
-  assert.throws(()=>main([file('scene'),file('schedule'),'--out',file('out'),'--report',file('report')]),/dropped/);
-  assert.equal(read('report').days[0].dropped.length,1);
+  assert.throws(()=>main([file('scene'),file('schedule'),'--out',file('out')]),/08:00/);
   assert.equal(existsSync(file('out')),false);
+});
+
+test('accepts a packed graph with a local airfield id, preserving the original graph',t=>{
+  const {file,put,read,schedule}=fixture(t);
+  const {block}=JSON.parse(readFileSync(new URL('../../tests/fixtures/airfield-network-vectors.json',import.meta.url)));
+  for(const row of schedule.flights) row.type='AT76';
+  schedule.airport=block.airfields[0].id='local-way-1';
+  put('scene',{airfield_network:block});
+  put('schedule',schedule);
+  const report=main([file('scene'),file('schedule'),'--out',file('out')]);
+  assert.equal(report.days[0].movements,2);
+  assert.deepEqual(read('out').airfield_network,block);
 });

@@ -1,24 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {flightPayload,flightWorld} from '../src/flight-frame.js';
+import {flightPayload,flightNetwork} from '../src/flight-frame.js';
 import {sceneFrame} from '../src/tiles.js';
 
-test('city metres are centred exactly once, including curved edges, stops and thresholds',()=>{
-  const origin=[2,46],frame=sceneFrame({origin,bbox:[2.1,46.1,2.2,46.2]});
-  const field={nodes:[[30,20],[50,70]],edges:[[0,1,'taxiway','A',60,0,[38,33,45,52],'arc']],
-    stands:[{stop:[50,70]}],runways:[{ends:[{end:[10,0],threshold:[30,20]}]}]};
-  const input={version:1,origin,airfields:[field]},original=structuredClone(input);
-  const [out]=flightWorld(input,frame).airfields;
-  const expected=(x,z)=>frame.project(frame.city.unproject(x,z));
-  const check=(p,q)=>assert.ok(Math.hypot(p[0]-q[0],p[1]-q[1])<1e-6);
-  check(out.nodes[0],expected(30,20));
-  check(out.stands[0].stop,expected(50,70));
-  check(out.edges[0][6].slice(2),expected(45,52));
-  check(out.runways[0].ends[0].threshold,expected(30,20));
-  check(out.runways[0].ends[0].end,expected(10,0));
-  assert.deepEqual(input,original);
-  assert.throws(()=>flightWorld({...input,origin:[3,46]},frame),/origin/);
+import {readFileSync} from 'node:fs';
+
+test('packed routes, stops and thresholds use the world frame and vertical datum once',()=>{
+  const {block}=JSON.parse(readFileSync(new URL('../../tests/fixtures/airfield-network-vectors.json',import.meta.url)));
+  const [lon,lat]=block.origin;
+  const frame=sceneFrame({origin:block.origin,bbox:[lon,lat,lon+.02,lat+.01]});
+  const field=block.airfields[0];
+  field.runways[0].ends[0].elevation_m=197;
+  const original=structuredClone(block);
+  const local=flightNetwork(block,field.id),world=flightNetwork(block,field.id,frame,192);
+  const check=(p,q)=>assert.ok(Math.hypot(p[0]-q[0]+frame.center[0],p[1]-q[1]+frame.center[1])<1e-6);
+  check(world.nodes[0],local.nodes[0]);
+  check(world.stands[0].stop,local.stands[0].stop);
+  check(world.runways[0].ends[0].threshold,local.runways[0].ends[0].threshold);
+  assert.equal(world.runways[0].ends[0].elevation_m,5);
+  assert.equal(world.runways[0].ends[1].elevation_m,null);
+  assert.deepEqual(block,original);
 });
 
 test('schedule references stay beside the manifest and fail locally', async()=>{

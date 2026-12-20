@@ -175,3 +175,83 @@ window.__flightDemo={inspect,show,
     renderer.render(scene,camera);
   },
   seek(t){seconds=t;draw();}};
+
+if (params.has('loadCheck')) {
+  renderer.setAnimationLoop(null);
+  layer.dispose();
+  sun.castShadow=false;
+  const stands=[], flights=[];
+  const types=['A320','E190','B738','A321'];
+  for (let i=0;i<40;i++) {
+    const id='S'+i;
+    stands.push({id,stop:[145+(i%8)*58,500+Math.floor(i/8)*64],heading_deg:270,size_class:'C'});
+    const minute=540+Math.floor(i*80/60);
+    const movement={type:types[i%types.length],airline:'QJA',stand:id};
+    flights.push({...movement,direction:'arrival',minute,flight_number:'QJ'+(100+i)});
+    flights.push({...movement,direction:'departure',minute:minute+70,flight_number:'QJ'+(200+i)});
+  }
+  const runway={id:'18/36',length_m:2700,ends:[
+    {designator:'18',threshold:[-250,0],heading_deg:180,elevation_m:0},
+    {designator:'36',threshold:[-250,2700],heading_deg:0,elevation_m:0}
+  ]};
+  const fixture={id:'LOAD',runways:[runway],stands,nodes:[[-180,40],[-250,1800]],
+    holds:[{runway:runway.id,end:'18',node:0}],
+    exits:[{runway:runway.id,end:'18',node:1,distance_m:1800,kind:'ordinary'}]};
+  const fixtureDay={version:1,airport:fixture.id,date:schedule.date,flights};
+  const fleetLayer=createFlightLayer({scene,profile,airfields:{version:1,airfields:[fixture]},
+    block:{schedule:fixtureDay,options:{runway:'18',intervalSeconds:80}}});
+  const body=scene.getObjectByName('Scheduled aircraft');
+  const fleet=body.parent;
+  camera.position.set(348,1160,628);
+  camera.up.set(0,0,-1);
+  camera.lookAt(348,0,628);
+  camera.fov=65;
+  camera.updateProjectionMatrix();
+  dome.position.copy(camera.position);
+  const moment=36180;
+  const frame=(t=moment)=>fleetLayer.frame(camera,t,false,fixtureDay.date);
+  frame();
+  renderer.render(scene,camera);
+  window.__flightLoadCheck={
+    inspect() {
+      const {visible,triangles,paintBytes,movements,issues,dropped,aircraft}=fleetLayer.stats();
+      const {calls}=renderer.info.render;
+      const {textures,geometries}=renderer.info.memory;
+      fleet.visible=false;
+      renderer.render(scene,camera);
+      const aircraftCalls=calls-renderer.info.render.calls;
+      fleet.visible=true;
+      renderer.render(scene,camera);
+      const geometryBytes=fleet.children.reduce((sum,mesh)=>sum
+        +Object.values(mesh.geometry.attributes).reduce((n,a)=>n+a.array.byteLength,0)
+        +(mesh.geometry.index?.array.byteLength??0),0);
+      return {profile:profile.name,standCount:stands.length,movements,issues,dropped,visible,
+        parked:aircraft.filter(a=>a.phase==='parked').length,triangles,paintBytes,geometryBytes,
+        poseBytes:40*16*Float32Array.BYTES_PER_ELEMENT,drawCalls:{total:calls,aircraft:aircraftCalls},
+        memoryObjects:{textures,geometries},drawingBuffer:[canvas.width,canvas.height]};
+    },
+    async measure(sampleCount) {
+      const raf=new Float64Array(sampleCount),flight=new Float64Array(sampleCount),submit=new Float64Array(sampleCount);
+      let previous=0;
+      for (let i=-30;i<sampleCount;i++) {
+        const now=await new Promise(requestAnimationFrame);
+        const start=performance.now();
+        frame(moment+Math.sin(i/20)*3);
+        const rendered=performance.now();
+        renderer.render(scene,camera);
+        const finish=performance.now();
+        if (i>=0) { raf[i]=now-previous; flight[i]=rendered-start; submit[i]=finish-rendered; }
+        previous=now;
+      }
+      const summarize=series=>{
+        series.sort();
+        return {p50:series[Math.floor(series.length*.5)],p95:series[Math.ceil(series.length*.95)-1],
+          max:series.at(-1)};
+      };
+      return {samples:sampleCount,rafMs:summarize(raf),flightCpuMs:summarize(flight),renderSubmitMs:summarize(submit)};
+    },
+    spin(frames) {
+      for (let i=0;i<frames;i++) frame(moment+Math.sin(i/20)*3);
+    }
+  };
+}

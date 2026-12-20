@@ -2,66 +2,84 @@
 import {lookupAircraft} from './aircraft.js';
 import {planFlightDay,checkFlightDay} from './flight-plan.js';
 import {createFlightPath,flightSpeedStatus} from './flight-path.js';
-import {createGroundPath,exitTangent} from './flight-ground.js';
+import {createGroundPath} from './flight-ground.js';
+import {flightNetwork} from './flight-frame.js';
 
 const day=86400;
 export const bucketSeconds=60;
 
-// A short, explicitly synthetic hold replaces an unavailable parking leg.
-// Keep the boundary pose and speed continuous even when there is no stand.
-function overflow(m,air,reason) {
-  m.standReason=reason;
-  m.overflow='Synthetic holding position';
-  const arrival=m.direction==='arrival', t0=arrival?air.end:air.start;
-  const p=air.sample(t0,{});
-  // A synthetic quarter turn clears the runway when no stand is
-  // reachable. The aircraft slows to rest, then waits for 30 seconds.
-  const radius=Math.max(50,p.speed*p.speed/2);
-  const length=radius*Math.PI/2, brake=arrival?2*length/p.speed:0;
-  const side=m.exit?.id?.endsWith('L')?-1:1;
-  return {start:arrival?t0:t0-30,end:arrival?t0+brake+30:t0,sample(t,out) {
-    const u=brake?Math.max(0,Math.min(1,(t-t0)/brake)):0;
-    const heading=p.heading+side*Math.PI*.5*u*(2-u);
-    out.x=p.x+side*radius*(Math.cos(p.heading)-Math.cos(heading));
-    out.z=p.z+side*radius*(Math.sin(p.heading)-Math.sin(heading));
-    out.y=p.y; out.heading=heading; out.ground=p.ground; out.grade=p.grade;
-    out.pitch=p.pitch; out.bank=p.bank; out.gear=1;
-    out.speed=p.speed*(1-u);
-    out.phase=out.speed>0?'taxi':'hold';
-    out.landing=false; out.strobe=false; out.beacon=true; out.nav=true;
-    return out;
-  }};
+// When parking is exhausted, follow an outbound taxi lane to the edge of
+// the apron. Never invent a parking spot beside a live runway exit.
+function overflow(m,field,network,air,options) {
+  const arrival=m.direction==='arrival', t=arrival?air.end:air.start;
+  const p=air.sample(t,{});
+  let stand, taxiRoute;
+  if(network?.poseAt) {
+    const taxi=new Set(), excluded=new Set();
+    for(const [a,b,kind] of network.edges) {
+      const nodes=kind==='runway'?excluded:taxi;
+      if(kind!=='lead_in') { nodes.add(a); nodes.add(b); }
+    }
+    const candidates=[...taxi].filter(n=>!excluded.has(n));
+    const distance=n=>Math.hypot(field.nodes[n][0]-p.x,field.nodes[n][1]-p.z);
+    candidates.sort((a,b)=>distance(b)-distance(a));
+    const start=Number.isInteger(air.exitNode)?{node:air.exitNode}:{exit:m.exit};
+    for(const node of candidates) {
+      const route=arrival?network.route(start,{node}):network.route({node},{hold:m.hold});
+      if(!route || route.backtrack || route.length<60) continue;
+      const {heading}=network.poseAt(route,arrival?route.length:0);
+      stand={id:'remote-'+node,stop:field.nodes[node],heading_deg:heading};
+      taxiRoute=route;
+      break;
+    }
+  } else {
+    // Only the fictional fallback has no taxi graph. Keep its remote row
+    // outside the strip and spread aircraft across distinct stops.
+    const side=m.sourceIndex%2?1:-1;
+    stand={id:'remote',stop:[p.x+side*480,p.z+(m.sourceIndex%10)*55],heading_deg:side*90};
+  }
+  const route=stand && createGroundPath({...m,stand,taxiRoute},field,network?.poseAt?network:null,air,0,options);
+  if(!route) throw Error('No safe route to remote parking');
+  m.overflow=taxiRoute?'Remote taxiway transfer':'Synthetic remote parking';
+  return route;
 }
 
-function journey(m,field,network) {
+function runwayBookings(rows) {
+  const bookings=rows.map(m=>({...m.runwayOccupancy,id:m.runway.id}));
+  return (start,end,id,m)=>{
+    const duration=end-start;
+    const arrival=m.direction==='arrival';
+    for(;;) {
+      const clash=bookings.find(b=>b.id===id && start<b.end+1 && start+duration>b.start-1);
+      if(!clash) break;
+      start=arrival?clash.end+1:clash.start-duration-1;
+    }
+    bookings.push({start,end:start+duration,id});
+    return start;
+  };
+}
+
+function journey(m,field,network,previous,reserveCrossing) {
   const arrival=m.direction==='arrival';
-  let routeError;
-  if(network && m.stand) {
-    try {
-      if(!arrival && network.holdFor)
-        m.hold=network.holdFor(m.runway.id,m.end.designator,m.stand.id)??m.hold;
-      m.taxiRoute=arrival?network.route(m.exit,m.stand.id):network.route(m.stand.id,m.hold);
-      if(!m.taxiRoute) routeError=network.reason||'No route';
-      // Graph lead-offs begin at the tangent point on the runway centre line.
-      if(arrival && network.poseAt)
-        m.exitTangent=exitTangent(m.taxiRoute,field.nodes[m.exit.node]);
-    } catch(error) { routeError=error.message; }
-  }
-  const air=createFlightPath(m,field);
+  const air=createFlightPath(m,field,network);
   const {airframe}=lookupAircraft(m.visualType??m.type,m.airline);
   const noseOffset=(.5-airframe.noseGear)*airframe.length;
-  let ground=null;
-  if(!routeError && m.stand) {
-    try { ground=createGroundPath(m,field,network,air,noseOffset); }
-    catch(error) { routeError=error.message; }
-  }
-  delete m.taxiRoute;
+  // Plan backwards from line-up. An aircraft ready up to a minute early
+  // queues for the previous runway user. A clear runway needs only a stop.
+  const prior=previous?.runwayOccupancy;
+  if(prior && prior.end>=air.runwayStart) throw Error('Runway still occupied at clearance');
+  const holdSeconds=arrival?0:Math.max(1,(prior?.end??-Infinity)-(air.start-60)+1);
+  const options={holdSeconds,reserveCrossing};
+  let ground=m.stand && createGroundPath(m,field,network,air,noseOffset,options);
   if(ground && !Number.isInteger(m.pair) && m.occupancy
       && (ground.start<m.occupancy.start||ground.end>m.occupancy.end)) {
-    routeError='Taxi outside reserved time';
+    m.standReason='Taxi outside reserved time';
     ground=null;
   }
-  ground??=overflow(m,air,routeError||m.standReason||'No route');
+  if(!ground) {
+    m.standReason??='No route';
+    ground=overflow(m,field,network,air,options);
+  }
   return {m,air,ground,start:arrival?air.start:ground.start,end:arrival?ground.end:air.end,arrival,
     sample(t,p) {
       const taxi=arrival?t>air.end:t<air.start;
@@ -71,15 +89,8 @@ function journey(m,field,network) {
 }
 
 function rotations(plan,field,network) {
-  const legs=plan.movements.map(m=>{
-    try { return journey(m,field,network); }
-    catch(error) {
-      const issue={kind:'path unavailable',sourceIndex:m.sourceIndex,reason:error.message};
-      plan.issues.push(issue);
-      plan.dropped.push(issue);
-      return null;
-    }
-  });
+  const reserve=runwayBookings(plan.movements);
+  const legs=plan.movements.map((m,i,rows)=>journey(m,field,network,rows[i-1],reserve));
   const result=[];
   for(let i=0;i<legs.length;i++) {
     const a=legs[i];
@@ -99,7 +110,8 @@ function rotations(plan,field,network) {
       const reason=b?'Taxi routes exceed turnaround or are unavailable':'Incomplete turnaround';
       for(const leg of b?[a,b]:[a]) {
         leg.m.pair=null;
-        leg.ground=overflow(leg.m,leg.air,reason);
+        leg.m.standReason=reason;
+        leg.ground=overflow(leg.m,field,network,leg.air,{holdSeconds:1,reserveCrossing:reserve});
         if(leg.arrival) leg.end=leg.ground.end;
         else leg.start=leg.ground.start;
       }
@@ -138,24 +150,31 @@ function index(rotations,offset,buckets) {
   }
 }
 
-export function compileService(block,networkBlock,network=null,localDate) {
+export function compileDay(schedule,field,options) {
+  const network=field.route?field:null;
+  const config={...options,network};
+  const plan=planFlightDay(schedule,field,config);
+  checkFlightDay(schedule,plan,config);
+  const trips=rotations(plan,field,network);
+  plan.assumptions.push({kind:'speeds',status:flightSpeedStatus},
+    {kind:'path',status:'Synthetic',routing:network?'network':'straight fallback'});
+  return {plan,trips};
+}
+
+export function compileService(block,networkBlock,network=null,localDate,elevation=null) {
   const {schedule,options={}}=block;
-  if(networkBlock?.version!==1) throw Error('Expected airfield_network version 1');
-  const field=networkBlock.airfields.find(f=>f.id===schedule.airport);
-  if(!field) throw Error('Schedule airport missing from airfield network');
+  const field=network?.runways?network:{...flightNetwork(networkBlock,schedule.airport),...network};
+  if(elevation) field.terrainHeight=elevation;
   const date=options.date??schedule.date??localDate;
   const descriptors=new Map();
   function build(date) {
-    const config={...options,date,network};
-    const plan=planFlightDay(schedule,field,config);
-    checkFlightDay(schedule,plan,{...config,allowDropped:true});
+    const {plan,trips}=compileDay(schedule,field,{...options,date});
     for(const m of plan.movements) {
       const t=m.visualType??m.type, key=t+'/'+m.airline;
       if(!descriptors.has(key)) descriptors.set(key,lookupAircraft(t,m.airline));
+      m.aircraftDescriptor=descriptors.get(key);
     }
-    plan.assumptions.push({kind:'speeds',status:flightSpeedStatus},
-      {kind:'path',status:'Synthetic',routing:network?'network':'straight fallback'});
-    return {plan,trips:rotations(plan,field,network)};
+    return {plan,trips};
   }
   const current=build(date);
   const buckets=Array.from({length:day/bucketSeconds},()=>[]);

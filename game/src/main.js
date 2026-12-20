@@ -1130,7 +1130,7 @@ async function loadViewer(data, baseUrl) {
   if (clock && data.flight_day && data.airfield_network) {
     import('./flight-entry.js').then(async ({loadFlightLayer})=>{
       const layer=await loadFlightLayer({scene,block:data.flight_day,baseUrl,airfields:data.airfield_network,
-        frame:streaming.sceneFrame,elevation:model.elevation,profile,date:clock.serviceDate()});
+        frame:streaming.sceneFrame,datum:data.terrain?.datum_m,elevation:model.elevation,profile,date:clock.serviceDate()});
       if(discarded) { layer.dispose(); return; }
       flights=layer;
       render();

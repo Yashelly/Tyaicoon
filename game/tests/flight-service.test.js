@@ -37,8 +37,8 @@ test('same minute bank, midnight clearance and true offline weekly source slots'
   const rows=[0,565,565,565,565,1439].map((minute,i)=>({...schedule.flights[i],minute,weekday:0}));
   const weekly={...schedule,flights:rows,date:undefined,fields:{type:{status:'Observed'}}};
   const options={date:schedule.date,intervalSeconds:120};
-  const plan=planFlightDay(weekly,airfields,options);
-  assert.deepEqual(plan.movements.map(m=>m.time),[0,33717,33837,33964,34084,86280]);
+  const plan=planFlightDay(weekly,airfields.airfields[0],options);
+  assert.deepEqual(plan.movements.map(m=>m.time),[0,33471,33591,34167,34330,86340]);
   assert.ok(checkFlightDay(weekly,plan,options));
   plan.movements[0].direction='departure';
   assert.throws(()=>checkFlightDay(weekly,plan,options),/Source flight differs/);
@@ -84,26 +84,28 @@ test('a straight rollout does not swerve at a north-south heading',()=>{
   }
 });
 
-test('bad legs and overflow remain local to the service, with a timed hold',()=>{
+test('strict service rejects missing legs and routes stand overflow away from the runway',()=>{
   const field=structuredClone(airfields);
   field.airfields[0].stands=[];
   const flights=[{minute:420,direction:'arrival',type:'A320'},
-    {minute:480,direction:'departure',type:'R44'},
     {minute:520,direction:'departure',type:'A320'}];
   const service=compileService({...block,schedule:{...schedule,flights}},field);
   assert.equal(service.trips.length,2);
-  assert.equal(service.plan.dropped.length,1);
   for(const trip of service.trips) {
-    assert.equal(trip.m.overflow,'Synthetic holding position');
+    assert.equal(trip.m.overflow,'Synthetic remote parking');
     const p={};
-    trip.sample(trip.arrival?trip.end-1:trip.start+1,p);
-    assert.equal(p.phase,'hold');
+    trip.sample(trip.arrival?trip.end:trip.start,p);
+    assert.ok(Math.abs(p.x)>400);
     assert.equal(p.speed,0);
   }
-  field.airfields[0].exits[0].node=999;
-  const broken=compileService({...block,schedule:{...schedule,flights}},field);
-  assert.equal(broken.trips.length,1);
-  assert.ok(broken.plan.issues.some(i=>i.kind==='path unavailable'));
+  flights.push({minute:480,direction:'departure',type:'R44'});
+  assert.throws(()=>compileService({...block,schedule:{...schedule,flights}},field),/dropped/);
+});
+
+test('the card identifies an unsupported type and its substitute',()=>{
+  const flights=[{minute:420,direction:'arrival',type:'ZZ99'}];
+  const {plan}=compileService({...block,schedule:{...schedule,flights}},airfields);
+  assert.match(flightDetails(plan.movements[0]).join(' '),/ZZ99.*A320/);
 });
 
 test('the aircraft view extends beyond a short city far plane without changing it',()=>{

@@ -1,26 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Airfield network v1 uses city metres. Both paint and the camera use the
-// manifest's centred world metres. Translate once, before routing and planning.
-export function flightWorld(block, frame) {
-  if (!frame || !block.origin) return block; // Legacy practice data is already centred.
-  const [lon,lat]=block.origin, {city,center:[cx,cz]}=frame;
-  if (Math.abs(city.lon0-lon)>1e-7 || Math.abs(city.lat0-lat)>1e-7)
-    throw Error('Airfield network uses another scene origin');
-  if (!cx && !cz) return block;
-  const point=([x,z])=>[x-cx,z-cz];
-  return {...block,airfields:block.airfields.map(field=>({
-    ...field, nodes:field.nodes.map(point),
-    edges:field.edges.map(edge=>{
-      if(!edge[6]?.length) return edge;
-      const copy=edge.slice();
-      copy[6]=edge[6].map((v,i)=>v-(i%2?cz:cx));
-      return copy;
-    }),
-    stands:field.stands.map(s=>({...s,stop:point(s.stop)})),
-    runways:field.runways.map(r=>({...r,ends:r.ends.map(e=>({
-      ...e,threshold:point(e.threshold),...(e.end?{end:point(e.end)}:{})
-    }))}))
-  }))};
+import {createAirfieldNetwork} from './airfield-network.js';
+
+// Only the practice field predates the packed graph. Its positions are already
+// world metres. Do not silently downgrade an invalid mapped network.
+export function flightNetwork(block,airfield,frame,datum=0) {
+  if(block?.version!==1) throw Error('Expected airfield_network version 1');
+  const field=block.airfields.find(row=>row.id===airfield);
+  if(!field) throw Error('Schedule airport missing from airfield network');
+  if(!field.enc) return field;
+  const network=createAirfieldNetwork(block,{airfield,frame});
+  // Aerodrome elevation is absolute. Model heights are relative to the
+  // terrain datum, even above the distance where relief blending ends.
+  for(const runway of network.runways) for(const end of runway.ends)
+    if(Number.isFinite(end.elevation_m)) end.elevation_m-=datum;
+  return network;
 }
 
 export async function flightPayload(block, baseUrl, request=fetch) {

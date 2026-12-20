@@ -50,3 +50,28 @@ test('prepared mixed bodies reuse one mesh and atlas across visibility and level
   assert.equal(geometry.drawRange.count, 0);
   layer.dispose();
 });
+
+test('scheduled slots reuse their handle and upload records across visible aircraft', () => {
+  const bodies=mixedBodies(1,()=>new T.Texture());
+  const a=lookupAircraft('A320','QZX',catalogue),b=lookupAircraft('E190','QZY',catalogue);
+  bodies.prepare([a,b]);
+  const layer=createAircraftLayer({capacity:1,bodies,reuseHandles:true});
+  const first=layer.createPreparedAircraft(a,'near');
+  first.setPose({x:1,y:2,z:3});
+  layer.setTime(1);
+  const {geometry}=bodies.mesh;
+  const {position}=geometry.attributes;
+  const [vertexRange]=position.updateRanges,[indexRange]=geometry.index.updateRanges;
+  position.clearUpdateRanges();
+  geometry.index.clearUpdateRanges();
+  first.dispose();
+  const second=layer.createPreparedAircraft(b,'mid');
+  assert.equal(second,first);
+  assert.equal(second.airframe,b.airframe);
+  assert.equal(second.livery,b.livery);
+  layer.setTime(2);
+  assert.equal(position.updateRanges[0],vertexRange);
+  assert.equal(geometry.index.updateRanges[0],indexRange);
+  assert.ok(geometry.drawRange.count>0);
+  layer.dispose();
+});

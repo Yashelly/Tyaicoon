@@ -10,6 +10,7 @@ export function flightDetails(m) {
   const arrival=m.direction==='arrival';
   const labels=[m.airline_name,m.airline].filter(Boolean).join(' · ');
   const estimates=['runway '+m.end.designator,'path'];
+  if(m.typeFallback) estimates.push(m.typeReason);
   if(m.typeStatus!=='Observed') estimates.unshift(m.type+' model');
   if(m.stand&&!m.standReason) estimates.push('stand '+(m.stand.ref??m.stand.id));
   if(m.status?.airline==='Estimated'||m.status?.airline==='Derived') estimates.push('carrier');
@@ -62,8 +63,8 @@ function intersects(planes,x,y,z,radius) {
 
 export function createFlightLayer({scene,block,airfields,network=null,date,profile={},atlas,elevation=null}) {
   const capacity=40;
-  let service=compileService(block,airfields,network,date);
-  const bodies=mixedBodies(capacity,atlas), fleet=createAircraftLayer({capacity,bodies,lamps:flightLamps});
+  let service=compileService(block,airfields,network,date,elevation);
+  const bodies=mixedBodies(capacity,atlas), fleet=createAircraftLayer({capacity,bodies,lamps:flightLamps,reuseHandles:true});
   function prepare() {
     bodies.prepare(service.descriptors);
   }
@@ -76,7 +77,7 @@ export function createFlightLayer({scene,block,airfields,network=null,date,profi
 
   function frame(camera,time,night,localDate) {
     if(localDate && !block.options?.date && !block.schedule.date && service.plan.date!==localDate) {
-      service=compileService(block,airfields,network,localDate);
+      service=compileService(block,airfields,network,localDate,elevation);
       prepare();
     }
     if(lastNight!==night) { fleet.setNight(night); lastNight=night; }
@@ -125,7 +126,7 @@ export function createFlightLayer({scene,block,airfields,network=null,date,profi
       r.retain=false;
       const level=i<(phone?6:12)&&distances[i]<(phone?350:650)**2?'near':
         i<(phone?18:32)&&distances[i]<(phone?1500:2400)**2?'mid':'far';
-      if(!r.handle) r.handle=fleet.createAircraft(m.visualType??m.type,m.airline,level);
+      if(!r.handle) r.handle=fleet.createPreparedAircraft(m.aircraftDescriptor,level);
       else r.handle.setLevel(level);
       const l=r.lights;
       l.navigation=p.nav; l.beacon=p.beacon; l.strobe=p.strobe; l.landing=p.landing; l.logo=night;

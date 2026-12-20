@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Ground paths use scene metres and clockwise bearings from north (-Z).
+import {angleDelta, clamp, flatLength, mappedGeometry, routeLength, taxiMotion} from './flight-taxi-motion.js';
 const radians = Math.PI / 180;
 const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
 const smooth = x => { x = Math.max(0, Math.min(1, x)); return x*x*(3-2*x); };
@@ -85,7 +86,150 @@ export function exitTangent(route,origin) {
   return next?Math.atan2(next[0]-p[0][0],p[0][1]-next[1]):undefined;
 }
 
-export function createGroundPath(movement,field,network,airPath,noseOffset=0) {
+const standing = (geometry, d, duration, phase, nextHeading) => {
+  const pose = geometry(d, {});
+  const heading = pose.heading;
+  const turn = nextHeading === undefined ? 0 : angleDelta(nextHeading - heading);
+  return {duration, phase, sample(t, out) {
+    out.x = pose.x; out.z = pose.z;
+    out.heading = heading + turn * smooth(duration ? t / duration : 1);
+    out.speed = 0;
+  }};
+};
+
+// A flagged route enters runway pavement at an interior graph node, or
+// travels along a runway edge. Prefer a mapped hold on each side. Where
+// unavailable, start outside the pavement with clearance for the aircraft.
+function crossingSpans(network, route, from, to, clearance) {
+  if (!route.crossesRunway && !route.backtrack) return [];
+  const nodes = Array.from(route.nodes), edges = Array.from(route.edges, i => network.edges[i]);
+  const offsets = [0];
+  for (const [a, b, , , , , inner] of edges)
+    offsets.push(offsets.at(-1) + flatLength([...network.nodes[a], ...inner, ...network.nodes[b]]));
+  const result = [];
+  for (const runway of network.runways) {
+    const center = new Set(network.edges.filter(e => e[2] === 'runway' && e[3] === runway.ref)
+      .flatMap(e => e.slice(0, 2)));
+    const holds = new Set(network.holds.filter(h => h.runway === runway.id).map(h => h.node));
+    const padding = runway.width_m / 2 + clearance;
+    for (let i = 1; i < nodes.length - 1; i++) {
+      if (!center.has(nodes[i])) continue;
+      const before = nodes.findLastIndex((n, k) => k < i && offsets[i] - offsets[k] < padding + 100 && holds.has(n));
+      const after = nodes.findIndex((n, k) => k > i && offsets[k] - offsets[i] < padding + 100 && holds.has(n));
+      const start = clamp(before < 0 ? offsets[i] - padding : offsets[before], from, to);
+      const end = clamp(after < 0 ? offsets[i] + padding : offsets[after], from, to);
+      if (end > start) result.push({start, end, runway: runway.id});
+    }
+    for (let i = 0; i < edges.length; i++) {
+      if (edges[i][2] !== 'runway' || edges[i][3] !== runway.ref) continue;
+      const start = clamp(offsets[i] - padding, from, to);
+      const end = clamp(offsets[i + 1] + padding, from, to);
+      if (end > start) result.push({start, end, runway: runway.id});
+    }
+  }
+  result.sort((a, b) => a.start - b.start);
+  const merged = [];
+  for (const span of result) {
+    const previous = merged.at(-1);
+    if (previous?.runway === span.runway && previous.end >= span.start)
+      previous.end = Math.max(previous.end, span.end);
+    else merged.push(span);
+  }
+  return merged;
+}
+
+function mappedGround(movement, field, network, airPath, pose, noseOffset, options) {
+  const arrival = movement.direction === 'arrival', stand = movement.stand;
+  const airTime = arrival ? airPath.end : airPath.start;
+  const from = arrival ? (Number.isInteger(airPath.exitNode) ? {node: airPath.exitNode} : {exit: movement.exit}) : stand.id;
+  const to = arrival ? stand.id : {hold: movement.hold};
+  const push = arrival ? null : network.pushback?.(stand.id, to);
+  const route = push?.route ?? movement.taxiRoute ?? network.route(from, to);
+  if (!route || route.length <= .1) return null;
+  const parked = {heading: stand.heading_deg * radians,
+    x: stand.stop[0] - noseOffset * Math.sin(stand.heading_deg * radians),
+    z: stand.stop[1] + noseOffset * Math.cos(stand.heading_deg * radians)};
+  const length = routeLength(route), trim = Math.min(noseOffset, length * .5);
+  const taxiFrom = arrival || push ? 0 : trim, taxiTo = arrival ? length - trim : length;
+  const geometry = mappedGeometry(network, route, taxiFrom, taxiTo,
+    arrival ? pose : push ? null : parked, arrival ? parked : pose);
+  const episodes = [];
+  function drive(start, end, startSpeed, endSpeed, cross) {
+    if (end - start < 1e-5) return;
+    const motion = taxiMotion(geometry, start, end, {startSpeed, endSpeed});
+    episodes.push({...motion, phase: 'taxi', cross});
+  }
+  if (push && routeLength(push) > .1) {
+    const pushLength = routeLength(push), start = Math.min(noseOffset, pushLength * .5);
+    const reverse = mappedGeometry(network, push, start, pushLength, parked);
+    const reverseGeometry = (d, out) => {
+      reverse(d, out);
+      out.heading = push.headingStart * radians;
+      return out;
+    };
+    const motion = taxiMotion(reverseGeometry, start, pushLength, {speedLimit: 1.6, endSpeed: 0});
+    episodes.push({...motion, phase: 'pushback'});
+    const nextHeading = geometry(taxiFrom, {}).heading;
+    const align = Math.abs(angleDelta(nextHeading - push.headingStart * radians));
+    episodes.push(standing(reverseGeometry, pushLength, 2 + 1.5 * align / (14 * radians), 'pushback', nextHeading));
+  }
+  const spans = crossingSpans(network, route, taxiFrom, taxiTo, Math.max(12, 2 * noseOffset));
+  let distance = taxiFrom, speed = arrival ? pose.speed : 0;
+  for (const crossing of spans) {
+    drive(distance, crossing.start, speed, 0);
+    episodes.push(standing(geometry, crossing.start, 1, 'hold'));
+    drive(crossing.start, crossing.end, 0, 0, crossing);
+    distance = crossing.end;
+    speed = 0;
+  }
+  drive(distance, taxiTo, speed, arrival ? 0 : pose.speed);
+  const {holdSeconds = 0, reserveCrossing} = options;
+  if (!arrival && holdSeconds > 0) episodes.push(standing(geometry, taxiTo, holdSeconds, 'hold'));
+  if (!episodes.length) return null;
+  let time = airTime;
+  const timeline = [];
+  // A landing is anchored at the runway exit, a departure at its line-up
+  // clearance. Crossings can move away from that anchor to find a free gap.
+  if (!arrival) episodes.reverse();
+  for (const episode of episodes) {
+    const earliest = arrival ? time : time - episode.duration;
+    const latest = earliest + episode.duration;
+    const booked = episode.cross && reserveCrossing
+      ? reserveCrossing(earliest, latest, episode.cross.runway, movement) : earliest;
+    if (!Number.isFinite(booked) || (arrival ? booked < earliest : booked > earliest))
+      throw new Error('No free runway crossing for taxi route');
+    const end = booked + episode.duration;
+    if (booked !== earliest) {
+      // Wait at the protected side on arrivals and at the cleared side
+      // on departures whose crossing must complete before line-up.
+      const d = arrival ? episode.cross.start : episode.cross.end;
+      const hold = standing(geometry, d, Math.abs(booked - earliest), 'hold');
+      timeline.push({...hold, start: arrival ? time : end, end: arrival ? booked : time});
+    }
+    timeline.push({...episode, start: booked, end});
+    time = arrival ? end : booked;
+  }
+  if (!arrival) timeline.reverse();
+  const start = arrival ? airTime : time, end = arrival ? time : airTime;
+  const standY = stand.elevation_m ?? field?.terrainHeight?.(parked.x, parked.z) ?? field?.elevation_m ?? pose.y;
+  return {start, end, length, sample(seconds, out) {
+    const t = clamp(seconds, start, end);
+    let i = 0;
+    while (i < timeline.length - 1 && timeline[i].end < t) i++;
+    const episode = timeline[i];
+    episode.sample(clamp(t - episode.start, 0, episode.duration), out);
+    if (field?.terrainHeight && t !== airTime)
+      out.y = field.terrainHeight(out.x, out.z) ?? pose.y;
+    else out.y = pose.y + (standY - pose.y) * smooth(Math.min(1, Math.abs(airTime - t) / 15));
+    out.ground = out.y; out.grade = 0; out.pitch = 0; out.bank = 0;
+    const parkedNow = arrival ? seconds >= end : seconds <= start;
+    out.phase = parkedNow ? 'parked' : episode.phase;
+    out.gear = 1; out.beacon = !parkedNow; out.nav = !parkedNow; out.landing = false; out.strobe = false;
+    return out;
+  }};
+}
+
+export function createGroundPath(movement,field,network,airPath,noseOffset=0,options={}) {
   const arrival=movement.direction==='arrival', stand=movement.stand;
   const boundary=arrival?movement.exit:movement.hold;
   if(!['arrival','departure'].includes(movement.direction) || !stand || !boundary ||
@@ -97,6 +241,8 @@ export function createGroundPath(movement,field,network,airPath,noseOffset=0) {
   const airPoint=[pose.x,pose.z], stop=stand.stop;
   if(!valid(airPoint) || !Number.isFinite(pose.y) || !Number.isFinite(pose.heading) ||
     !Number.isFinite(pose.speed) || pose.speed<0) return null;
+  if (typeof network?.poseAt === 'function')
+    return mappedGround(movement, field, network, airPath, pose, noseOffset, options);
   let points;
   if(network) {
     if(typeof network.route!=='function') return null;
@@ -152,7 +298,7 @@ export function createGroundPath(movement,field,network,airPath,noseOffset=0) {
     headings.push(h);
   }
   const profile=speedProfile(lengths,headings,arrival?pose.speed:0,arrival?0:pose.speed);
-  const dwell=!arrival && pose.speed===0?6:0;
+  const dwell=!arrival && pose.speed===0 ? (options.holdSeconds ?? 0) : 0;
   const start=arrival?airTime:airTime-profile.duration-dwell, end=arrival?airTime+profile.duration:airTime;
   const standY=stand.elevation_m??field?.elevation_m??pose.y;
   if(!Number.isFinite(standY)) return null;

@@ -29,9 +29,11 @@ export function mixedBodies(capacity, atlas=paintAtlas) {
   mesh.customDepthMaterial=depth;
   mesh.frustumCulled=false;
   mesh.visible=false;
-  const templates=new Map(), paints=new Map(), rows=[];
+  const templates=new Map(), paints=new Map(), preparedPaints=new WeakMap(), rows=[];
   let dirty=false, maxVertices=0, maxIndices=0, allocatedVertices=0, allocatedIndices=0;
-  let slotTemplates=new Array(capacity), slotIndices=null, indexCount=0, triangles=0;
+  const indexRange={start:0,count:0};
+  const vertexRanges=Array.from({length:capacity},()=>columns.map(()=>({start:0,count:0})));
+  let slotTemplates=new Array(capacity), indexCount=0, triangles=0;
 
   function ensureType(airframe) {
     if(templates.has(airframe.type)) return;
@@ -60,7 +62,6 @@ export function mixedBodies(capacity, atlas=paintAtlas) {
     const Index=vertices>65535?Uint32Array:Uint16Array;
     geometry.setIndex(new T.BufferAttribute(new Index(capacity*allocatedIndices),1).setUsage(T.DynamicDrawUsage));
     geometry.setDrawRange(0,0);
-    slotIndices=new Index(capacity*allocatedIndices);
     slotTemplates=new Array(capacity);
     mesh.geometry.dispose();
     mesh.geometry=geometry;
@@ -69,14 +70,18 @@ export function mixedBodies(capacity, atlas=paintAtlas) {
 
   function prepare(descriptors) {
     let repaint=false;
-    for(const {airframe,livery} of descriptors) {
+    for(const descriptor of descriptors) {
+      const {airframe,livery}=descriptor;
       ensureType(airframe);
       const key=airframe.type+'/'+livery.code;
-      if(paints.has(key)) continue;
-      const row=rows.length;
-      paints.set(key,row);
-      rows.push({airframe,livery,batch:templates.get(airframe.type).near});
-      repaint=true;
+      let row=paints.get(key);
+      if(row===undefined) {
+        row=rows.length;
+        paints.set(key,row);
+        rows.push({airframe,livery,batch:templates.get(airframe.type).near});
+        repaint=true;
+      }
+      preparedPaints.set(descriptor,row);
     }
     allocate();
     if(repaint) {
@@ -93,9 +98,8 @@ export function mixedBodies(capacity, atlas=paintAtlas) {
     // Standalone callers may omit prepare. The scheduled layer prepares the
     // complete fleet before the first frame.
     if(h.paint===undefined) {
-      const key=h.airframe.type+'/'+h.livery.code;
-      if(!paints.has(key)) prepare([h]);
-      h.paint=paints.get(key);
+      if(!preparedPaints.has(h.descriptor)) prepare([h.descriptor]);
+      h.paint=preparedPaints.get(h.descriptor);
     }
     const offset=h.index*16;
     h.matrix.toArray(values,offset);
@@ -105,17 +109,26 @@ export function mixedBodies(capacity, atlas=paintAtlas) {
     texture.needsUpdate=true;
   }
 
+  function uploadRange(attribute,range,start,count) {
+    if(attribute.updateRanges.includes(range)) {
+      range.count=Math.max(range.count,count);
+    } else {
+      range.start=start;
+      range.count=count;
+      attribute.updateRanges.push(range);
+    }
+    attribute.needsUpdate=true;
+  }
+
   function copySlot(slot, template) {
     const source=template.geometry, geometry=mesh.geometry;
     const v=slot*allocatedVertices;
-    for(const key of columns) {
+    for(let i=0;i<columns.length;i++) {
+      const key=columns[i];
       const from=source.attributes[key], to=geometry.attributes[key];
       to.array.set(from.array,v*from.itemSize);
-      to.addUpdateRange(v*from.itemSize,from.array.length);
-      to.needsUpdate=true;
+      uploadRange(to,vertexRanges[slot][i],v*from.itemSize,from.array.length);
     }
-    const base=slot*allocatedIndices, src=source.index.array;
-    for(let i=0;i<src.length;i++) slotIndices[base+i]=v+src[i];
     slotTemplates[slot]=template;
   }
 
@@ -131,19 +144,18 @@ export function mixedBodies(capacity, atlas=paintAtlas) {
       dirty=false;
       mesh.visible=active.length>0;
       indexCount=0; triangles=0;
-      for(const h of active) {
+      const target=mesh.geometry.index.array;
+      for(let j=0;j<active.length;j++) {
+        const h=active[j];
         const slot=h.index, template=h.batch;
         if(slotTemplates[slot]!==template) copySlot(slot,template);
-        const count=template.geometry.index.count, base=slot*allocatedIndices;
-        mesh.geometry.index.array.set(slotIndices.subarray(base,base+count),indexCount);
+        const source=template.geometry.index.array, count=source.length, base=slot*allocatedVertices;
+        for(let i=0;i<count;i++) target[indexCount+i]=base+source[i];
         indexCount+=count;
         triangles+=count/3;
       }
       mesh.geometry.setDrawRange(0,indexCount);
-      if(indexCount) {
-        mesh.geometry.index.addUpdateRange(0,indexCount);
-        mesh.geometry.index.needsUpdate=true;
-      }
+      if(indexCount) uploadRange(mesh.geometry.index,indexRange,0,indexCount);
     },
     stats() {
       return {drawCalls:mesh.visible?1:0,triangles,paintBytes:material.map.userData.bytes??0};

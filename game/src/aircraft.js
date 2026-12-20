@@ -100,6 +100,8 @@ export function aircraftMaterial(combined) {
         ${combined && m===material ? 'gl_Position.z = min(gl_Position.z, gl_Position.w * .9999999);' : ''}
         if (gear > 0. && aircraftState.x <= 0.) gl_Position = vec4(2.,2.,2.,1.);`);
     if(m===material) {
+      // Operational aircraft are cleared before use, including wings and engines.
+      shader.fragmentShader='#define SNOW_CLEARED\n'+shader.fragmentShader;
       // Only the two fin faces occupy these UV rectangles. Solve the beam in fin-local coordinates
       // before selecting the paint row so both sides and every airline use the same light field.
       shader.vertexShader='varying vec3 finLight;\n'+shader.vertexShader.replace('#include <uv_vertex>',`#include <uv_vertex>
@@ -175,7 +177,7 @@ function batchFor(a,lod,capacity,atlas) {
   };
 }
 
-export function createAircraftLayer({capacity=40,catalogue=liveries,atlas=paintAtlas,bodies=null,lamps=lightLayer}={}) {
+export function createAircraftLayer({capacity=40,catalogue=liveries,atlas=paintAtlas,bodies=null,lamps=lightLayer,reuseHandles=false}={}) {
   const group=new T.Group(), batches=new Map(), active=[];
   const light=lamps(capacity);
   group.add(light.points);
@@ -223,15 +225,35 @@ export function createAircraftLayer({capacity=40,catalogue=liveries,atlas=paintA
     upload(h);
   }
   let disposed=false;
-  function createAircraft(type,airline,lod='near') {
+  const emptyLights=Object.freeze({});
+  const pool=reuseHandles?Array.from({length:capacity},makeHandle):null;
+  function createPreparedAircraft(descriptor,lod='near') {
     if(disposed || active.length>=capacity) return null;
-    const h={...lookupAircraft(type,airline,catalogue),index:active.length,matrix:new T.Matrix4(),gear:true,lights:{}};
+    const h=pool?pool.pop():makeHandle();
+    h.descriptor=descriptor;
+    h.airframe=descriptor.airframe;
+    h.livery=descriptor.livery;
+    h.index=active.length;
+    h.matrix.identity();
+    h.gear=true;
+    h.lights=emptyLights;
+    h.paint=undefined;
     active.push(h);
     light.resize(active.length);
     light.points.visible=true;
-    attach(h,['near','mid','far'].includes(lod)?lod:'near');
-    return {
-      airframe:h.airframe,livery:h.livery,
+    attach(h,lod==='near'||lod==='mid'||lod==='far'?lod:'near');
+    return h.handle;
+  }
+  function createAircraft(type,airline,lod) {
+    return createPreparedAircraft(lookupAircraft(type,airline,catalogue),lod);
+  }
+  // The scheduled layer only keeps an acquired handle while it is visible.
+  // Catalogue callers retain the normal permanently disposed handles.
+  function makeHandle() {
+    const h={index:-1,matrix:new T.Matrix4()};
+    h.handle={
+      get airframe() { return h.airframe; },
+      get livery() { return h.livery; },
       setPose(position,heading=0,pitch=0,roll=0,gear,lights) {
         if(h.index<0) return;
         const array = Array.isArray(position) || (ArrayBuffer.isView(position) && !(position instanceof DataView));
@@ -280,12 +302,14 @@ export function createAircraftLayer({capacity=40,catalogue=liveries,atlas=paintA
           light.write(last);
         }
         h.index=-1;
+        if(pool) pool.push(h);
         light.points.visible=active.length>0;
         light.resize(active.length);
       }
     };
+    return h;
   }
-  return {group,createAircraft,
+  return {group,createAircraft,createPreparedAircraft,
     setTime(seconds) { light.clock.value=seconds; bodies?.commit(active); },
     setNight(value) {
       night=!!value;

@@ -186,3 +186,63 @@ test('all fixed-wing meshes clear the pavement when rotating on their main axle'
     }
   }
 });
+
+test('mapped line-up follows the lead-on, with a shorter roll for reduced takeoff speeds', async () => {
+  const {poseAt} = await import('../src/airfield-network.js');
+  const end={designator:'09',threshold:[0,0],end:[0,0],heading_deg:90,elevation_m:0};
+  const runway={id:'w1',ref:'09/27',length_m:1800,ends:[end,
+    {designator:'27',threshold:[1800,0],end:[1800,0],heading_deg:270}]};
+  const nodes=[[0,0],[120,0],[1800,0],[80,70]];
+  const hold={node:3,distance_m:80};
+  const arc=[[80,70]];
+  for(let i=0;i<=16;i++) arc.push([120-40*Math.cos(i*Math.PI/32),40-40*Math.sin(i*Math.PI/32)]);
+  const flat=Float64Array.from(arc.flat());
+  const route={flat,length:30+20*Math.PI};
+  const network={nodes,edges:[[0,1,'runway',runway.ref],[1,2,'runway',runway.ref]],
+    route(from,to){return to.node===1?route:null;},poseAt};
+  const movement={direction:'departure',time:43200,type:'A320',runway,end,hold};
+  const standard=createFlightPath(movement,network,network);
+  const reduced=createFlightPath({...movement,takeoffSpeeds:{rotation:65,initialClimb:75,climb:110}},network,network);
+  const p=sample(reduced,reduced.start);
+  near(p.x,80); near(p.z,70); near(p.heading,0); near(p.speed,0);
+  const roll=sample(reduced,43200);
+  near(roll.x,120); near(roll.z,0); near(roll.heading,Math.PI/2);
+  let last=p;
+  for(let t=reduced.start+.05;t<43200;t+=.05) {
+    const v=sample(reduced,t);
+    if(v.z>40) near(v.x,80);
+    else assert.ok(Math.abs(Math.hypot(v.x-120,v.z-40)-40)<.1);
+    assert.ok(angle(v.heading,last.heading)<15*rad*.05);
+    last=v;
+  }
+  assert.ok(reduced.runwayEnd < standard.runwayEnd);
+  assert.ok(sample(reduced,reduced.runwayEnd).x+200<sample(standard,standard.runwayEnd).x);
+});
+
+test('mapped lead-off clears the runway and follows the selected edge', async () => {
+  const {poseAt} = await import('../src/airfield-network.js');
+  const {runway,end}=fixture();
+  runway.ref='09/27';
+  const exit={node:1,kind:'rapid',angle_deg:0,ref:'A'};
+  const nodes=[[100,200],[1600,200],[2700,200],[1700,242]];
+  const geometry=[1600,200,1630,201,1658,210,1680,225,1700,242];
+  const mapped={flat:Float64Array.from(geometry),length:110,edges:[2]};
+  const network={nodes,poseAt,edges:[[0,1,'runway',runway.ref],[1,2,'runway',runway.ref],[1,3,'taxiway','A']],
+    route(from,to){return to.node===3?mapped:null;}};
+  const p=createFlightPath({direction:'arrival',time:43200,type:'A320',exitSpeed:25,exit,runway,end},network,network);
+  assert.equal(p.runwayStart,43200);
+  assert.equal(p.runwayEnd,p.end);
+  assert.equal(p.exitNode,3);
+  near(p.approachGate(35000),p.start);
+  near(Math.hypot(sample(p,p.approachGate(24000)).x-end.threshold[0],sample(p,p.approachGate(24000)).z-end.threshold[1]),24000,.1);
+  const clear=sample(p,p.end);
+  near(clear.x,1700); near(clear.z,242);
+  assert.ok(clear.speed<=8+1e-6);
+  let peak=0;
+  for(let t=43200;t<=p.end;t+=.05) {
+    const s=sample(p,t);
+    if(s.phase==='exit') peak=Math.max(peak,s.speed);
+    if(s.x<1600) near(s.z,200,.01);
+  }
+  assert.ok(peak>8 && peak<=25);
+});

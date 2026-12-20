@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { planFlightDay, checkFlightDay } from '../src/flight-plan.js';
+import { createFlightPath } from '../src/flight-path.js';
+import { flightSpeeds } from '../src/flight-speeds.js';
 
 const end = designator => ({ designator, threshold: [0, 0], heading_deg: 180 });
 function field(stands = 2) {
@@ -10,11 +12,11 @@ function field(stands = 2) {
     holds: ['18', '36'].map(end => ({ runway: '18/36', end, node: 1 })),
     exits: ['18', '36'].map(end => ({ runway: '18/36', end, node: 2, kind: 'rapid', distance_m: 1800 })),
     stands: Array.from({ length: stands }, (_, i) =>
-      ({ id: 'S' + i, size_class: 'C', bridge: i === 0, stop: [i, 0] }))
+      ({ id: 'S' + i, size_class: 'C', bridge: i === 0, stop: [i * 50, 0] }))
   };
 }
 const flight = (minute, direction, changes = {}) => ({
-  minute, direction, airline: 'QZX', flight_number: 'QZ12', type: 'A320',
+  minute, direction, airline: 'QZX', flight_number: 'QZ' + minute, type: 'A320',
   other_airport: 'YYYY', other_position: [1, 0], status: { type: 'Observed' }, ...changes
 });
 const schedule = flights => ({
@@ -39,7 +41,7 @@ test('pairs matching flights and reserves entire runway interval on a compatible
   assert.equal(p.movements[0].otherBearing, 90);
 });
 
-test('spacing stays inside each original hour and reports impossible intervals', () => {
+test('spacing stays inside each original hour across consecutive banks', () => {
   const s = schedule([flight(539, 'arrival'), flight(540, 'departure'), flight(540, 'arrival')]);
   const p = planFlightDay(s, field(), { intervalSeconds: 120 });
   assert.equal(checkFlightDay(s, p, { intervalSeconds: 120 }), true);
@@ -47,10 +49,6 @@ test('spacing stays inside each original hour and reports impossible intervals',
     assert.equal(Math.floor(r.time / 3600), Math.floor(r.scheduledTime / 3600));
     assert.equal(r.time - r.scheduledTime, r.shiftSeconds);
   }
-  const crowded=planFlightDay(s,field(),{intervalSeconds:7200});
-  assert.ok(crowded.dropped.length);
-  assert.throws(()=>checkFlightDay(s,crowded,{intervalSeconds:7200}),/dropped/);
-  assert.equal(checkFlightDay(s,crowded,{intervalSeconds:7200,allowDropped:true}),true);
   const tampered = structuredClone(p);
   tampered.movements.pop();
   assert.throws(() => checkFlightDay(s, tampered, { intervalSeconds: 120 }), /counts/);
@@ -73,7 +71,7 @@ test('weekly schedules use selected weekday and estimate missing aircraft', () =
   assert.equal(checkFlightDay(s, p, options), true);
 });
 
-test('unknown airline cannot pair, while same-size aircraft share a turn', () => {
+test('unknown airline and mismatched aircraft cannot share a turn', () => {
   const s = schedule([
     flight(0, 'arrival', { airline: null, other_position: null }),
     flight(60, 'departure', { airline: null }),
@@ -82,8 +80,9 @@ test('unknown airline cannot pair, while same-size aircraft share a turn', () =>
   const p = planFlightDay(s, field());
   assert.equal(p.movements[0].pair,null);
   assert.equal(p.movements[1].pair,null);
-  assert.equal(p.movements[2].pair,3);
-  assert.equal(p.movements[3].visualType,'A320');
+  assert.equal(p.movements[2].pair,null);
+  assert.equal(p.movements[3].type,'E190');
+  assert.equal(p.movements[3].visualType,undefined);
   assert.equal(p.movements[0].otherBearing, null);
   assert.equal(p.movements[0].occupancy.end, 900);
   assert.equal(checkFlightDay(s, p), true);
@@ -130,31 +129,84 @@ test('remote preference and runway exit distance are respected', () => {
   assert.equal(planFlightDay(override, f, { remoteAirlines: ['QZX'] }).movements[0].stand.id, 'S0');
 });
 
-test('gate separation prevents a faster arrival overtaking a slower one', () => {
-  const s=schedule([flight(600,'arrival',{type:'A320',flight_number:'QZ1'}),
-    flight(602,'arrival',{type:'AT72',flight_number:'QZ2'}),
-    flight(604,'arrival',{type:'A320',flight_number:'QZ3'})]);
-  const p=planFlightDay(s,field(3));
+function geometricField(length=2700) {
+  const f=field(3);
+  f.runways=[{id:'18/36',length_m:length,ends:[
+    {designator:'36',threshold:[0,0],heading_deg:90},
+    {designator:'18',threshold:[length,0],heading_deg:270}
+  ]}];
+  const exitDistance=Math.min(1800,length-100);
+  f.nodes=[[exitDistance,0],[40,240],[length-exitDistance,0],[length-40,240]];
+  f.exits[1]={...f.exits[1],node:0,distance_m:exitDistance};
+  f.holds[0]={...f.holds[0],node:3};
+  f.exits[0]={...f.exits[0],distance_m:exitDistance};
+  return f;
+}
+
+test('aircraft sequence across the entire approach arc and runway occupancy does not touch', () => {
+  const f=geometricField();
+  const s=schedule([
+    flight(600,'arrival',{type:'A320',other_position:[0,1]}),
+    flight(601,'departure'),
+    flight(602,'arrival',{type:'AT72',other_position:[-.7,-.3]}),
+    flight(604,'arrival',{type:'A320',other_position:[0,1]})
+  ]);
+  const p=planFlightDay(s,f,{runway:'36'});
   assert.equal(checkFlightDay(s,p),true);
-  assert.ok(p.movements.some(r=>r.shiftSeconds!==0));
-  assert.ok(p.movements.every(r=>r.exitSpeed===25));
+  const paths=p.movements.map(m=>createFlightPath(m,f));
+  for (let i=1;i<paths.length;i++) {
+    assert.ok(paths[i].runwayStart-paths[i-1].runwayEnd>=1);
+    assert.ok(Math.abs(paths[i].runwayStart-p.movements[i].runwayOccupancy.start)<1e-8);
+  }
+  const arrivals=paths.filter(path=>path.approachGate);
+  for (let i=1;i<arrivals.length;i++) {
+    for (let radius=35000;radius>=10000;radius-=125)
+      assert.ok(arrivals[i].approachGate(radius)-arrivals[i-1].approachGate(radius)>=90-1e-8);
+    const previous=arrivals[i-1],next=arrivals[i];
+    for (let t=next.start;t<=previous.runwayStart;t+=1) {
+      const a=previous.sample(t,{}),b=next.sample(t,{});
+      assert.ok(Math.hypot(a.x-b.x,a.z-b.z)>500);
+    }
+  }
+  assert.ok(p.movements.every(r=>r.direction==='departure'||r.exitSpeed===8));
+  const tampered=structuredClone(p);
+  tampered.movements[1].runwayOccupancy.start=tampered.movements[0].runwayOccupancy.end;
+  assert.throws(()=>checkFlightDay(s,tampered),/Runway separation/);
 });
 
-test('capacity and short runways report dropped flights without taking down the day', () => {
-  const crowded=schedule(Array.from({length:45},(_,i)=>
+test('preserves more than forty movements per hour and names an impossible hour', () => {
+  const bank=n=>schedule(Array.from({length:n},(_,i)=>
     flight(600,'departure',{flight_number:'QZ'+String(i).padStart(2,'0')})));
+  const crowded=bank(45);
   const p=planFlightDay(crowded,field());
-  assert.equal(p.movements.length,40);
-  assert.equal(p.dropped.length,5);
-  assert.equal(p.issues.filter(i=>i.kind==='dropped').length,5);
-  assert.throws(()=>checkFlightDay(crowded,p),/dropped/);
-  assert.equal(checkFlightDay(crowded,p,{allowDropped:true}),true);
-  const f=field(); f.runways[0].length_m=2000;
-  const mixed=schedule([flight(600,'departure'),flight(610,'arrival',{type:'A359'})]);
-  const q=planFlightDay(mixed,f);
-  assert.equal(q.movements.length,1);
-  assert.match(q.dropped[0].reason,/short/);
-  assert.equal(checkFlightDay(mixed,q,{allowDropped:true}),true);
+  assert.equal(p.movements.length,45);
+  assert.deepEqual(p.dropped,[]);
+  assert.equal(checkFlightDay(crowded,p),true);
+  const spacing=p.assumptions.find(a=>a.kind==='spacing');
+  assert.deepEqual(spacing.hourly,[{hour:10,count:45,seconds:80}]);
+  assert.throws(()=>planFlightDay(bank(61),field()),/2026-02-03 10:00.*61 movements/);
+});
+
+test('narrow-body departures model a reduced takeoff weight on an 1800 m runway', () => {
+  const f=geometricField(1800);
+  const s=schedule([flight(600,'departure'),flight(610,'departure',{type:'B738'}),
+    flight(620,'arrival',{type:'A359'})]);
+  const p=planFlightDay(s,f,{runway:'36'});
+  assert.equal(p.movements.length,2);
+  assert.equal(p.issues.filter(i=>i.kind==='reduced-weight takeoff').length,2);
+  assert.match(p.dropped[0].reason,/short/);
+  assert.throws(()=>checkFlightDay(s,p),/dropped/);
+  assert.equal(checkFlightDay(s,p,{allowDropped:true}),true);
+  for (const m of p.movements) {
+    assert.ok(m.takeoffSpeeds.weightFraction>=.8 && m.takeoffSpeeds.weightFraction<1);
+    assert.ok(m.takeoffSpeeds.rotation<flightSpeeds(m.type).rotation);
+    const path=createFlightPath(m,f),lift=path.sample(path.runwayEnd,{});
+    assert.ok(lift.x < 1800);
+    assert.ok(Math.abs(lift.speed-m.takeoffSpeeds.rotation)<1e-7);
+  }
+  const shorter=planFlightDay(s,geometricField(900),{runway:'36'});
+  assert.equal(shorter.movements.length,0);
+  assert.ok(shorter.dropped.every(row=>row.code==='runway length'));
 });
 
 test('first reachable exit is chosen by braking distance and exit kind', () => {
@@ -179,6 +231,7 @@ test('short taxi turnarounds are split and stand shortages reported', () => {
   const p=planFlightDay(s,f,{minimumTurnSeconds:0,network});
   assert.ok(p.movements.every(r=>r.pair===null));
   assert.ok(p.issues.some(i=>i.kind==='stand overflow'));
+  assert.ok(p.issues.some(i=>i.kind==='turnaround unpaired'));
   assert.equal(checkFlightDay(s,p,{minimumTurnSeconds:0}),true);
 });
 
@@ -188,4 +241,62 @@ test('a count-only sample cannot establish a turnaround identity',()=>{
   assert.equal(plan.movements.length,2);
   assert.ok(plan.movements.every(r=>r.pair===null));
   assert.equal(checkFlightDay(s,plan),true);
+});
+
+
+test('keeps one occurrence of a service on its selected weekday', () => {
+  const s=schedule([
+    flight(510,'arrival',{flight_number:'QZ25',weekday:1}),
+    flight(480,'arrival',{flight_number:'QZ25',weekday:1}),
+    flight(470,'arrival',{flight_number:'QZ25',weekday:0}),
+    flight(585,'departure',{flight_number:'QZ25',weekday:1}),
+    flight(600,'departure',{flight_number:'QZ25',weekday:1,unassigned_service:true})
+  ]);
+  const p=planFlightDay(s,field());
+  assert.deepEqual(p.movements.map(r=>r.sourceIndex),[1,3,4]);
+  assert.deepEqual(p.duplicates.map(d=>[d.sourceIndex,d.keptSourceIndex]),[[0,1]]);
+  assert.ok(p.issues.some(i=>i.kind==='duplicate service'));
+  assert.equal(checkFlightDay(s,p),true);
+  assert.throws(()=>checkFlightDay(s,{...p,duplicates:[]}),/Duplicate service exclusions/);
+});
+
+test('unknown reported types record the estimated A320 in the movement and issue', () => {
+  const s=schedule([flight(600,'departure',{type:'ZZ99'})]);
+  const p=planFlightDay(s,field());
+  const m=p.movements[0];
+  assert.equal(m.sourceType,'ZZ99');
+  assert.equal(m.type,'A320');
+  assert.equal(m.typeStatus,'Estimated');
+  assert.match(m.typeReason,/ZZ99.*A320/);
+  assert.ok(p.issues.some(i=>i.kind==='aircraft type fallback'&&i.reason===m.typeReason));
+});
+
+test('business jet speeds and light piston climb match the representative lower estimates', () => {
+  assert.deepEqual([flightSpeeds('C25C').approach,flightSpeeds('C25C').touchdown,
+    flightSpeeds('C25C').rotation,flightSpeeds('C25C').initialClimb,flightSpeeds('C25C').climb],
+  [53,49,55,63,88]);
+  assert.equal(flightSpeeds('C172').climb,38);
+});
+
+test('size class bounds pairing while leaving unpaired stand occupancy short', () => {
+  const s=schedule([flight(480,'arrival'),flight(500,'departure'),
+    flight(600,'arrival'),flight(680,'departure')]);
+  const p=planFlightDay(s,field());
+  assert.ok(p.movements.every(r=>r.pair===null));
+  assert.ok(p.movements.every(r=>r.occupancy.end-r.occupancy.start===900));
+  assert.ok(p.issues.some(i=>i.kind==='turnaround unpaired'&&/shorter/.test(i.reason)));
+  assert.equal(checkFlightDay(s,p),true);
+});
+
+test('nearby stand alternatives cannot hold overlapping aircraft of the assigned size', () => {
+  const f=field(3);
+  f.stands[1].stop=[32.35,0];
+  const s=schedule([flight(600,'arrival',{gate:'S0'}),flight(610,'arrival',{gate:'S1'}),
+    flight(630,'arrival',{gate:'S1'})]);
+  const p=planFlightDay(s,f);
+  assert.deepEqual(p.movements.map(m=>m.stand.id),['S0','S2','S1']);
+  assert.equal(checkFlightDay(s,p),true);
+  const tampered=structuredClone(p);
+  tampered.movements[1].stand=f.stands[1];
+  assert.throws(()=>checkFlightDay(s,tampered),/Stand double booked/);
 });
