@@ -61,7 +61,52 @@ When local history has poor coverage, pass `--table PATH` instead of a cache. Su
 }
 ```
 
-Declare covered dates and, for an excerpt, the same covered local hours on each date. Omit `local_hours` for complete days. Use scheduled times for `scheduled` or verified local event times for `reported`. Optional fields are `other_airport` (ICAO), `flight_number`, `airline` (ICAO operating carrier) and `type`. Omit unknowns. Deduplicate codeshares and resolve time zones upstream. Only enter public service numbers. The table carries no runway inference or callsign. It is never silently merged with track counts. A schedule check only tests the schedule. Record the provider's actual terms and keep restricted material private.
+Declare covered dates and, for an excerpt, the same covered local hours on each date. Omit `local_hours` for complete days. Use scheduled times for `scheduled` or verified local event times for `reported`. Optional fields are `other_airport` (ICAO), `other_iata` (IATA), `flight_number`, `airline` (verified ICAO operating carrier), `airline_name` (the board label) and `type`. The board label is preserved separately and used for carrier mix when no ICAO carrier is known. Its mix key has a `name:` prefix. Neither code is inferred from a label or flight number. Omit unknowns. Deduplicate codeshares and resolve time zones upstream. Only enter public service numbers. The table carries no runway inference or callsign. It is never silently merged with track counts. A schedule check only tests the schedule. Record the provider's actual terms and keep restricted material private.
+
+## Collect a dated board in a private study
+
+An airport board can provide a useful scheduled sample when track coverage is
+incomplete. Check the operator's terms and permission for collection and reuse
+first. Keep the adapter and sanitised snapshots in the private study. Drop registrations and internal identifiers before writing to disk.
+The shared command accepts a reviewed table, so each study can use its own
+authorised source without a built-in scraper.
+
+For example, a municipal study could collect the next seven local dates from
+the airport's public board. Refresh that rolling window daily and retain each
+completed date. Refresh the current day's statuses every 20 minutes while
+collecting. Save retrieval times, source links, local time zone, coverage
+hours and cancellations alongside each snapshot. A rolling refresh must not
+erase the history used for earlier weeks.
+
+Use the board's public service number and local scheduled time for a scheduled
+table. Deduplicate codeshares and preserve date changes around midnight.
+Keep status changes and estimated or actual times in the study, with their
+meaning recorded. A cancellation or delay changes what operated. A scheduled
+sample alone cannot establish what flew. Use a reported table only where the
+source defines the event time and coverage. Keep the two modes separate.
+
+Choose the study period with `--from` and `--to`. Collect separate samples
+for seasonal timetables, holidays or special events and record why a date
+override was chosen. A source may offer a downloadable timetable, a licensed
+feed or a manually reviewed file. Replay saved files through the same adapter
+to reproduce a table. Mark uncovered dates and hours as missing. Never fill
+them from a different season or guess an unknown aircraft or destination.
+
+Compile and check a reviewed table with the same commands used for tracks.
+The following names and dates are examples. For one exact service day, set
+both bounds to that date and omit `--require-week`. A single week preserves
+the dates' schedules. A longer sample uses weekday medians. A holiday week
+is useful for replay but may misrepresent ordinary weekday demand.
+
+```sh
+./city municipal flights CITY --airport ZZZZ --from 2025-01-06 --to 2025-03-02 --table ../study/board/winter.json --out ../study/winter/flights.json
+./city municipal check-flights ../study/winter/flights.json --require-week
+```
+
+Compare hourly counts and carrier/type mix with the source snapshots and
+published airport totals where available. Record differences, coverage and
+source terms in the study. A passing check measures agreement with the
+provided table. It cannot verify that every scheduled flight operated.
 
 ## Privacy and credit
 

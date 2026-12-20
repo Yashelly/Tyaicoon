@@ -266,3 +266,61 @@ class FlightTests(unittest.TestCase):
         self.assertIsNone(flight["runway"])
         self.assertNotIn("AB-TEST", self.week.read_text())
         self.run_cli(["check-flights", str(self.week)])
+
+    def test_board_labels_are_separate_and_used_only_as_mix_fallback(self):
+        path = self.root / "table.json"
+        base = dict(date=str(self.day), minute=354, direction="departure")
+        table = dict(
+            version=1,
+            airport="ZZZZ",
+            timeZone="UTC",
+            mode="scheduled",
+            days=[str(self.day)],
+            source=dict(
+                date=str(self.day), url="https://example.org/board", license="CC0", attribution="Example"
+            ),
+            flights=[
+                dict(**base, airline_name="Example Air", other_iata="ZYX"),
+                dict(**base, airline="ZZZ", airline_name="Board Brand", other_airport="ZZZY"),
+            ],
+        )
+        path.write_text(json.dumps(table))
+        self.run_cli(self.base + ["--table", str(path)])
+        data = json.loads(self.week.read_bytes())
+        flights = data["flights"]
+        named = next(f for f in flights if f.get("airline_name") == "Example Air")
+        self.assertIsNone(named["airline"])
+        self.assertIsNone(named["destination"])
+        self.assertEqual(named["other_iata"], "ZYX")
+        self.assertEqual(named["status"]["airline_name"], "Observed")
+        reference = json.loads(self.ref.read_bytes())
+        self.assertEqual(dict(reference["weekdays"]["0"]["airline"]), {"name:Example Air": 1, "ZZZ": 1})
+        self.run_cli(["check-flights", str(self.week)])
+        named["airline_name"] = "Changed Air"
+        self.week.write_text(json.dumps(data))
+        self.assertIn("airline distance", self.run_cli(["check-flights", str(self.week), "--mix", "0"], True))
+
+    def test_invalid_board_labels_and_iata_rejected(self):
+        path = self.root / "table.json"
+        table = dict(
+            version=1,
+            airport="ZZZZ",
+            timeZone="UTC",
+            mode="scheduled",
+            days=[str(self.day)],
+            source=dict(
+                date=str(self.day), url="https://example.org/board", license="CC0", attribution="Example"
+            ),
+            flights=[],
+        )
+        for fields in (
+            dict(airline_name="Air\nName"),
+            dict(airline_name="Air\x00Name"),
+            dict(airline_name=" "),
+            dict(airline_name=42),
+            dict(other_iata="AB1"),
+        ):
+            with self.subTest(fields=fields):
+                table["flights"] = [dict(date=str(self.day), minute=354, direction="departure", **fields)]
+                path.write_text(json.dumps(table))
+                self.assertIn("Invalid table field", self.run_cli(self.base + ["--table", str(path)], True))

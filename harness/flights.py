@@ -15,7 +15,7 @@ from . import flight_archive
 from .context import ROOT, area, digest, write_json
 from .flight_history import observations
 from .flight_tracks import runway_ends
-from .flight_week import check_week, reference_profile, typical_week
+from .flight_week import _label, check_week, reference_profile, typical_week
 
 VERSION = 1
 PRIVACY_MINIMUM = 3
@@ -153,6 +153,9 @@ def _fields(mode):
 
 def compile_week(rows, days, metadata, sources, paths):
     """Build the reference first. No sampled row is used in the reference."""
+    for key in ("airline_name", "other_iata"):
+        if any(row.get(key) is not None for row in rows):
+            metadata["fields"][key] = dict(status="Observed", source="dated local table")
     reference = reference_profile(rows, days)
     flights = typical_week(rows, days)
     for flight in flights:
@@ -234,6 +237,16 @@ def _read_table(path, airport, days, zone):
             if value is not None and (not isinstance(value, str) or not re.fullmatch(pattern, value)):
                 raise ValueError(f"Invalid table field {key}")
             item[key] = value
+        label = row.get("airline_name")
+        if label is not None:
+            if not _label(label):
+                raise ValueError("Invalid table field airline_name")
+            item["airline_name"] = label
+        iata = row.get("other_iata")
+        if iata is not None:
+            if not isinstance(iata, str) or not re.fullmatch(r"[A-Z]{3}", iata):
+                raise ValueError("Invalid table field other_iata")
+            item["other_iata"] = iata
         rows.append(dict(**item, callsign=None, runway=None))
     return rows, sorted(available.intersection(days)), mode, [dict(**source, sha256=digest(path))], hours
 

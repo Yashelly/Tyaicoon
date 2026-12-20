@@ -9,6 +9,7 @@ Reference counts include every observed date, including dates with zero flights.
 import hashlib
 import json
 import math
+import re
 from collections import Counter, defaultdict
 from datetime import date
 from statistics import median
@@ -38,6 +39,17 @@ def _inputs(movements, days):
     return weekdays, rows
 
 
+def _label(value):
+    return isinstance(value, str) and 0 < len(value) <= 100 and value == value.strip() and value.isprintable()
+
+
+def _mix_value(row, field):
+    # Keep a board label distinct from an ICAO code in the carrier distribution.
+    if field == "airline" and not row["airline"] and row.get("airline_name"):
+        return "name:" + row["airline_name"]
+    return row[field]
+
+
 def _validate(row):
     if type(row["minute"]) is not int or not 0 <= row["minute"] < 1440:
         raise ValueError("Invalid local minute")
@@ -47,6 +59,11 @@ def _validate(row):
         raise ValueError("Invalid runway")
     if any(row[k] is not None and not isinstance(row[k], str) for k in ("airline", "type", "callsign")):
         raise ValueError("Invalid movement identity")
+    if row.get("airline_name") is not None and not _label(row["airline_name"]):
+        raise ValueError("Invalid airline label")
+    if row.get("other_iata") is not None:
+        if not isinstance(row["other_iata"], str) or not re.fullmatch(r"[A-Z]{3}", row["other_iata"]):
+            raise ValueError("Invalid other airport IATA code")
 
 
 def _slot(w, minute, direction):
@@ -79,7 +96,7 @@ def reference_profile(movements, days):
             f"slot:{_slot(w, row['minute'], row['direction'])}",
         ):
             for field in MIX_FIELDS:
-                mix[scope][field][row[field]] += 1
+                mix[scope][field][_mix_value(row, field)] += 1
 
     slots, hours, weekdays = {}, {}, {}
     for w in range(7):
@@ -123,7 +140,7 @@ def typical_week(movements, days):
     for w in range(7):
         if not day_counts[w]:
             continue
-        day_mix = {k: Counter(r[k] for r in by_day[w]) for k in MIX_FIELDS}
+        day_mix = {k: Counter(_mix_value(r, k) for r in by_day[w]) for k in MIX_FIELDS}
         selected = {k: Counter() for k in MIX_FIELDS}
         selected_count = 0
         for hour in range(24):
@@ -132,7 +149,7 @@ def typical_week(movements, days):
                 # Count distinct dates, including observed zero days.
                 per_date = Counter(r["date"] for r, _ in candidates)
                 target = _rounded(median(per_date[d] for d in dates if dates[d] == w))
-                slot_mix = {k: Counter(r[k] for r, _ in candidates) for k in MIX_FIELDS}
+                slot_mix = {k: Counter(_mix_value(r, k) for r, _ in candidates) for k in MIX_FIELDS}
                 size = len(candidates)
                 local = {k: Counter() for k in MIX_FIELDS}
                 for n in range(target):
@@ -141,7 +158,7 @@ def typical_week(movements, days):
                         row, tie = candidate
                         value = 0.0
                         for field in MIX_FIELDS:
-                            v = row[field]
+                            v = _mix_value(row, field)
                             # Prefer the largest proportional deficit in this slot and across the day.
                             local_goal = (n + 1) * slot_mix[field][v] / size
                             day_goal = (selected_count + 1) * day_mix[field][v] / len(by_day[w])
@@ -152,13 +169,23 @@ def typical_week(movements, days):
                     candidates.remove(candidate)
                     row, _ = candidate
                     for field in MIX_FIELDS:
-                        local[field][row[field]] += 1
-                        selected[field][row[field]] += 1
+                        local[field][_mix_value(row, field)] += 1
+                        selected[field][_mix_value(row, field)] += 1
                     selected_count += 1
                     result.append(
                         {
                             "weekday": w,
-                            **{k: row[k] for k in (*FIELDS, "flight_number", "other_airport") if k in row},
+                            **{
+                                k: row[k]
+                                for k in (
+                                    *FIELDS,
+                                    "flight_number",
+                                    "other_airport",
+                                    "airline_name",
+                                    "other_iata",
+                                )
+                                if k in row
+                            },
                         }
                     )
     return sorted(result, key=lambda r: (r["weekday"], r["minute"], r["direction"], _tie(r)))
@@ -196,7 +223,7 @@ def check_week(flights, reference, *, absolute=1, relative=0.2, mix=0.2):
             slots[slot] += 1
             hours[hour] += 1
             for field in MIX_FIELDS:
-                weekdays[w][field][row[field]] += 1
+                weekdays[w][field][_mix_value(row, field)] += 1
         except (KeyError, TypeError, ValueError) as error:
             errors.append(f"flight {i}: {error}")
     for label, actual in (("slots", slots), ("hours", hours)):
