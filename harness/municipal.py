@@ -298,6 +298,9 @@ def main(argv=None):
     fuel.add_argument("--cache", default=os.environ.get("CITY_CACHE", DEFAULT_CACHE))
     fuel.add_argument("--offline", action="store_true")
     fuel.add_argument("--out", type=Path, help="Override the derived inventory path in the city profile.")
+    from .flights import add_commands as flight_commands
+
+    flight_commands(commands)
     airports = commands.add_parser(
         "airports", help="Find the airports in or near the area and say what the map knows (docs/AIRPORTS.md)."
     )
@@ -679,6 +682,10 @@ def main(argv=None):
             from .fuel_inventory import build_inventory
 
             build_inventory(args)
+        elif args.command in ("flights", "check-flights"):
+            from .flights import command as flights_command
+
+            flights_command(args)
         elif args.command == "airports":
             from .airports_inventory import build_inventory
 

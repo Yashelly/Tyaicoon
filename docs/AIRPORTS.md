@@ -166,7 +166,7 @@ This is part 1. The remaining parts of the issue are not here:
 - Part 3: runway and taxiway lights, approach lights, the PAPI.
 - Part 4: aircraft and liveries.
 - Part 5: stands, turnarounds and ground equipment.
-- Part 6: the schedule and the flights, taxi routes and clearance checks.
+- Part 6 includes [offline typical weeks and hourly comparisons](FLIGHTS.md). Motion, taxi routes and clearance checks remain separate.
 - Part 7: the `airports` block in the scene manifest, the city card and the registry.
 - Part 8: live aircraft.
 
