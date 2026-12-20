@@ -3,6 +3,9 @@ import * as T from 'three';
 import {createAircraftLayer} from './aircraft.js';
 import {flightLamps} from './flight-lamps.js';
 import {mixedBodies} from './flight-batch.js';
+import {applyBoard} from './flight-board.js';
+import {boardView, boardLines} from './flight-board-view.js';
+import {createFlightRefresh} from './flight-refresh.js';
 import {bucketSeconds,compileService} from './flight-service.js';
 
 const pad=n=>String(n).padStart(2,'0');
@@ -20,7 +23,8 @@ export function flightDetails(m) {
   const title=m.flight_number||m.callsign||(arrival?'Arrival':'Departure');
   return [title,(labels||'Carrier unknown')+' · '+m.type,
     (arrival?'From ':'To ')+(m.other_airport||m.other_iata||'unknown')+' · '+
-      pad(Math.floor(m.minute/60))+':'+pad(m.minute%60)+' local',
+      (m.boardInfo?'Airport board':pad(Math.floor(m.minute/60))+':'+pad(m.minute%60)+' local'),
+    ...boardLines(m),
     'Modelled: '+estimates.join(', ')];
 }
 
@@ -33,7 +37,7 @@ function openCard(m) {
   close.onclick=()=>card.remove();
   card.append(close);
   for(const [i,line] of flightDetails(m).entries()) {
-    const row=document.createElement(i===0?'strong':i===3?'small':'div');
+    const row=document.createElement(i===0?'strong':i>=3?'small':'div');
     row.textContent=line;
     card.append(row);
   }
@@ -61,7 +65,8 @@ function intersects(planes,x,y,z,radius) {
   return true;
 }
 
-export function createFlightLayer({scene,block,airfields,network=null,date,profile={},atlas,elevation=null}) {
+export function createFlightLayer({scene,block,airfields,network=null,date,profile={},atlas,elevation=null,
+  clock,boardUrl,boardAirport,boardSource='Airport',showBoard=false,redraw}) {
   const capacity=40;
   let service=compileService(block,airfields,network,date,elevation);
   const bodies=mixedBodies(capacity,atlas), fleet=createAircraftLayer({capacity,bodies,lamps:flightLamps,reuseHandles:true});
@@ -75,7 +80,27 @@ export function createFlightLayer({scene,block,airfields,network=null,date,profi
   let count=0,card=null,lastNight=null;
   scene.add(fleet.group);
 
+  const enabled=boardUrl && clock && block.schedule.airport===boardAirport && !block.schedule.date;
+  const panel=enabled && showBoard ? boardView(service.field,clock,boardSource,block.schedule.timeZone) : null;
+  let board=null;
+  const refresh=enabled ? createFlightRefresh({url:boardUrl,clock,onChange(feed,day,now) {
+    const next=feed?applyBoard(block,feed,day,now):null;
+    if(next) for(const row of next.block.schedule.flights) row.boardInfo.source=boardSource;
+    // Keep the current layer if a bad feed cannot produce a complete plan.
+    const candidate=compileService(next?.block??block,airfields,network,day,elevation);
+    if(next && candidate.plan.dropped.length) throw Error('Incomplete board plan');
+    bodies.prepare(candidate.descriptors);
+    service=candidate;
+    card?.remove(); card=null;
+    board=next && {mode:next.mode,updatedAt:next.updatedAt,expiresAt:next.expiresAt,
+      cancelled:next.cancelled,shifted:next.shifted};
+    panel?.update(next);
+    redraw?.();
+    return board;
+  }}) : null;
   function frame(camera,time,night,localDate) {
+    refresh?.sync();
+    panel?.frame(camera);
     if(localDate && !block.options?.date && !block.schedule.date && service.plan.date!==localDate) {
       service=compileService(block,airfields,network,localDate,elevation);
       prepare();
@@ -161,7 +186,7 @@ export function createFlightLayer({scene,block,airfields,network=null,date,profi
   return {frame,pick,get service(){return service;},
     stats:()=>({visible:count,drawCalls:count?2:0,triangles:bodies.stats().triangles,
       paintBytes:bodies.stats().paintBytes,issues:service.plan.issues,dropped:service.plan.dropped,
-      movements:service.plan.movements.length,day:service.plan.date,
+      movements:service.plan.movements.length,day:service.plan.date,board,
       aircraft:shown.slice(0,count).map(r=>({number:r.m.flight_number,...r.pose}))}),
-    dispose(){card?.remove(); fleet.dispose();}};
+    dispose(){refresh?.dispose(); panel?.dispose(); card?.remove(); fleet.dispose();}};
 }

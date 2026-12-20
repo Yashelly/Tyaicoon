@@ -153,3 +153,15 @@ test('mapped taxi routes resolve conflicts without moving runway reservations', 
     }
   }
 });
+
+test('aircraft details distinguish predicted and confirmed delays from modelled runway times',()=>{
+  const m=compileService(block,airfields).plan.movements[0];
+  const info={scheduled:'2026-02-02T23:55',event:'2026-02-03T00:12',delayMinutes:17,
+    updatedAt:Date.parse('2026-02-02T23:50:00Z'),source:'Test airport',zone:'UTC',code:'EXP'};
+  for(const [kind,label] of [['estimated','Est.'],['actual','Actual']]) {
+    const lines=flightDetails({...m,boardInfo:{...info,kind}}).join(' ');
+    assert.ok(lines.includes('Scheduled 23:55 local · '+label+' 02-03 00:12 · 17 min late'));
+    assert.match(lines,/Test airport · Status updated 23:50/);
+    assert.ok(lines.includes('Modelled'));
+  }
+});
