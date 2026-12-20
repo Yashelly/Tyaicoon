@@ -158,7 +158,16 @@ def compile_week(rows, days, metadata, sources, paths, coverage=None):
             metadata["fields"][key] = dict(status="Observed", source="dated local table")
     reference = reference_profile(rows, days, coverage=coverage)
     flights = typical_week(rows, days, coverage=coverage)
+    public_operators = set(metadata.get("public_callsign_operators", ()))
     for flight in flights:
+        # Sampling can compare a screened identity in memory. Publication
+        # requires separate evidence that the operator runs public services.
+        if (
+            metadata["mode"] == "tracks"
+            and flight["callsign"]
+            and flight["callsign"][:3] not in public_operators
+        ):
+            flight["callsign"] = None
         other = flight.pop("other_airport", None)
         flight.setdefault("flight_number", None)
         flight["origin"], flight["destination"] = (
@@ -297,6 +306,9 @@ def _check(args):
     if errors:
         raise ValueError("Flight profile mismatch\n" + "\n".join(errors))
     print(f"Matched {len(reference['hours'])} reference hours ({week['mode']}).")
+    unassigned = sum(bool(r.get("unassigned_service")) for r in week["flights"])
+    if unassigned:
+        print(f"Hourly targets required {unassigned} movements without a distinct service identity.")
     # The median of hourly sums and the sum of directional medians can differ.
     # Report the former independently, even when every directional target passes.
     counts = Counter(f"{r['weekday']}/{r['minute'] // 60:02d}" for r in week["flights"])
@@ -330,7 +342,11 @@ def command(args):
     paths = []
     coverage = None
     hours = list(range(24))
+    if any(not re.fullmatch(r"[A-Z]{3}", code) for code in args.public_operator):
+        raise ValueError("Expected a three-letter public operator designator.")
     if args.table:
+        if args.public_operator:
+            raise ValueError("--public-operator applies to tracks only.")
         rows, covered, mode, sources, hours = _read_table(args.table, code, local_days, zone)
     else:
         if not args.cache:
@@ -388,6 +404,7 @@ def command(args):
         else "sampled",
     }
     if mode == "tracks":
+        metadata["public_callsign_operators"] = sorted(set(args.public_operator))
         metadata["missing_local_hours"] = {
             day: sorted(set(range(24)) - present) for day, present in coverage.items() if len(present) < 24
         }
@@ -440,6 +457,13 @@ def add_commands(commands):
     build.add_argument("--season", help="Label the sample period, for example winter 2026.")
     build.add_argument("--time-zone", help="IANA time zone, overrides city clock.")
     build.add_argument("--out", type=Path)
+    build.add_argument(
+        "--public-operator",
+        action="append",
+        default=[],
+        metavar="ICAO",
+        help="Permit screened repeated callsigns for a verified public operator. Repeat for each code.",
+    )
     build.add_argument(
         "--cache", type=Path, help="External directory for release manifests and trace archives."
     )

@@ -194,6 +194,25 @@ class FlightWeekTests(unittest.TestCase):
         rows = [dict(movement(day, minute), callsign="ZZZ12") for day, minute in zip(days, [478, 483] * 4)]
         self.assertEqual([r["minute"] for r in typical_week(rows, days)], [481])
 
+    def test_conflicting_hourly_medians_leave_excess_service_unassigned(self):
+        days = [(date(2026, 1, 5) + timedelta(weeks=i)).isoformat() for i in range(8)]
+        for field in ("callsign", "flight_number"):
+            rng = random.Random(4)
+            rows = []
+            for day in days:
+                for number, base in (("ZZZ101", 480), ("ZZZ202", 540)):
+                    row = movement(day, base + rng.randint(-2, 2))
+                    row[field] = number
+                    row["other_iata"] = "ZYX"
+                    rows.append(row)
+            sample = typical_week(rows, days)
+            self.assertEqual([r["minute"] // 60 for r in sample], [7, 8, 9])
+            self.assertEqual(sorted(r[field] for r in sample if r[field]), ["ZZZ101", "ZZZ202"])
+            (gap,) = [r for r in sample if r.get("unassigned_service")]
+            self.assertIsNone(gap[field])
+            self.assertIsNone(gap["other_iata"])
+            self.assertEqual(check_week(sample, reference_profile(rows, days), exact=True), [])
+
     def test_distinct_same_day_occurrences_get_separate_times(self):
         days = self.days[::7]
         rows = [

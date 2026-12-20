@@ -321,6 +321,24 @@ def typical_week(movements, days, coverage=None):
                     **({"status": {"minute": "Derived"}} if derived else {}),
                 }
             )
+    # Independent medians can demand three hourly movements from two
+    # once-daily services. Keep the flow but never assert a second flight
+    # of the same identity. Prefer the observation in its representative hour.
+    represented = set()
+    for flight in result:
+        key = (flight["weekday"], flight["direction"], _service(flight))
+        if key in times and flight["minute"] // 60 == times[key][0] // 60:
+            represented.add(key)
+    for flight in result:
+        key = (flight["weekday"], flight["direction"], _service(flight))
+        if key not in times:
+            continue
+        representative = times[key][0]
+        if flight["minute"] // 60 != representative // 60 and key in represented:
+            flight["unassigned_service"] = True
+            for field in ("callsign", "flight_number", "other_airport", "other_iata"):
+                if field in flight:
+                    flight[field] = None
     return sorted(result, key=lambda r: (r["weekday"], r["minute"], r["direction"], _tie(r)))
 
 

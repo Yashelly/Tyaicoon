@@ -180,6 +180,21 @@ class FlightTests(unittest.TestCase):
         data["trace"][-1][8] = {"r": "ZZ-Z42"}
         self.assertTrue(all(p["callsign"] is None for p in read_points(data, [10, 45], 0, 2e9)))
 
+    def test_repeated_track_calls_require_a_verified_operator_to_publish(self):
+        for i in range(3):
+            day = self.day + timedelta(days=i)
+            self.archive(day, [trace(day, call="ZZZ42"), dict(trace(day, call="PRV55"), icao="abc555")])
+        args = self.base[:-1] + [str(day)]
+        self.run_cli(args)
+        for out in (self.week, self.ref):
+            self.assertNotIn("PRV55", out.read_text())
+            self.assertNotIn("ZZZ42", out.read_text())
+        self.run_cli(args + ["--public-operator", "ZZZ"])
+        self.assertIn("ZZZ42", self.week.read_text())
+        self.assertNotIn("PRV55", self.week.read_text())
+        self.assertNotIn("ZZZ42", self.ref.read_text())
+        self.run_cli(["check-flights", str(self.week), "--exact"])
+
     def test_privacy_and_readsb_fields(self):
         for call in ("ABTEST", "ABC123", "N12345", "ZZZ42"):
             data = trace(self.day, call=call)
