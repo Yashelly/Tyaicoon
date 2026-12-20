@@ -1038,7 +1038,8 @@ def _apron_paint(out, taxilane_lines, taxiway_lines, features, config, yellow_wi
 
         taxi = [(line, width) for _, line, width in (*taxiway_lines, *taxilane_lines)]
         stands, _ = derive_stands([f for f in features if f.role == "stand"], taxi,
-                                  [f.geometry for f in features if f.role == "terminal"], config)
+                                  [f.geometry for f in features if f.role == "terminal"], config,
+                                  [f.geometry for f in features if f.role == "apron" and f.geometry.geom_type in {"Polygon", "MultiPolygon"}])
         leads, numbers, skipped = stand_paint(stands, yellow_width, pavement, config)
         if leads:
             note = ("Derived (yellow lead-in line and stop bar of each mapped stand, `aeroway=parking_position`: the mapped "

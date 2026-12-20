@@ -8,16 +8,23 @@ use the same geometry, so a vehicle never stands on the line the paint draws.
 
 Position, heading, size class and the lead-in each carry a status:
 
-- position: the mapped node, or the last node of the mapped way (the nose wheel stop). Observed.
-- heading, as the nose points when parked: along the last stretch of a mapped way (`HEADING_SPAN_M`) from the end nearer
-  a taxi line to the end farther from it (Observed: it is the mapped geometry); for a node, towards the nearest face of a
-  terminal when that is nearer than a taxi centre line (nose-in), else away from the nearest taxi centre line (Derived);
-  a node with neither within reach has no heading and is skipped.
+- one stand per ref: mappers draw the same stand as a node, a short lead-in way and a long outline way; features with the
+  same `ref` within `STAND_MERGE_M` of each other are one stand (the others are counted as merged, not dropped);
+- position: the mapped node (the nose wheel stop), else the stop end of the mapped way. Observed.
+- heading, as the nose points when parked, by the first rule that holds (`heading_rule` says which):
+  1. "mapped way": along the last stretch of the way that ends at the stop position, or of the only way (Observed);
+  2. "terminal face": towards the nearest face of a terminal, when it is within `TERMINAL_REACH_M` and nearer than a taxi
+     line (nose-in; Derived);
+  3. "away from taxi line": along the perpendicular from the nearest taxi centre line within `TAXI_REACH_M` (Derived);
+     where the stand lies on the line, across it, towards the nearest terminal or apron edge;
+  4. "neighbour": the heading of the nearest stand that has one, within `NEIGHBOUR_REACH_M` (Derived);
+  5. "far taxi line": rule 3 with no reach (Derived); 6. "default": north (Estimated).
+  A stand is never dropped for want of a heading.
 - lead-in: a mapped way (Observed), else the straight run back from the stop position to the nearest taxi centre line,
   `LEAD_IN_MAX_M` at most (Derived), else a run of `LEAD_IN_DEFAULT_M` (Estimated).
-- size class (ICAO code letter B, C, D or E, see `SIZE_CLASSES`): from `maxspan` or `wingspan` where the stand has the tag
-  (Observed); else from the spacing to the nearest neighbouring stand across the row, less `WINGTIP_CLEARANCE_M`
-  (Derived); else the configured `airfield.stand_class` (default C, Estimated).
+- size class (ICAO code letter A, B, C, D or E, see `SIZE_CLASSES`): from `maxspan` or `wingspan` where the stand has the
+  tag (Observed); else from the spacing to the nearest neighbouring stand across the row, less the wingtip clearance
+  (Derived; the length of the mapped way plays no part); else the configured `airfield.stand_class` (default C, Estimated).
 
 All numbers are constants below; `airfield.stand_number_height_m` and `airfield.stand_class` are the two config keys.
 """
@@ -37,15 +44,16 @@ MIN_WAY_M = 2.0                  # a stand way shorter than this has no directio
 HEADING_SPAN_M = 8.0             # the heading of a mapped way is read over this length from its stop end
 TERMINAL_REACH_M = 120.0         # a terminal face further than this does not orient a stand
 TAXI_REACH_M = 200.0             # nor does a taxi centre line
-LEAD_IN_MAX_M = 160.0            # the longest run from the stop position back to a taxi centre line
+LEAD_IN_MAX_M = 60.0             # the longest run from the stop position back to a taxi centre line
 LEAD_WAY_MAX_M = 100.0           # of a longer mapped way only the last stretch to the stop position is the lead-in line
 LEAD_IN_DEFAULT_M = 30.0         # the run drawn where no taxi centre line is in reach
 LEAD_IN_JOIN_M = 40.0            # a mapped lead-in that starts within this of a taxi line is joined to it
 LEAD_IN_MIN_HIT_M = 3.0          # a taxi line closer than this behind the stop position is not the lead-in's start
 # Aircraft by ICAO code letter, the size a stand takes: length, wingspan, fuselage width in metres (typical members:
-# B regional turboprop, C A320/737, D 767/A310, E 777/A330/787). The stand's own envelope and the ground vehicles'
-# places follow from these (`envelope`).
+# A light aircraft (no ground equipment), B regional turboprop, C A320/737, D 767/A310, E 777/A330/787). The stand's own
+# envelope and the ground vehicles' places follow from these (`envelope`).
 SIZE_CLASSES = {
+    "A": dict(length=12.0, span=12.0, fuselage=1.7),
     "B": dict(length=24.0, span=24.0, fuselage=2.9),
     "C": dict(length=37.5, span=35.0, fuselage=4.0),
     "D": dict(length=54.0, span=48.0, fuselage=5.2),
@@ -53,8 +61,14 @@ SIZE_CLASSES = {
 }
 CLASS_ORDER = tuple(SIZE_CLASSES)
 WINGTIP_CLEARANCE_M = 6.0        # clear space between the wingtips of two aircraft on neighbouring stands (Annex 14 3.13: 4.5 to 7.5)
+WINGTIP_CLEARANCE_SHARE = 0.3    # on a tight row (a light aircraft apron) the clearance is this share of the spacing, at least 2 m
+WINGTIP_CLEARANCE_MIN_M = 2.0
 SPACING_ALONG_M = 20.0           # a neighbour is "across the row" when it is no further along the heading than this
-SPACING_MIN_M, SPACING_MAX_M = 15.0, 120.0   # nearer is the same stand mapped twice (12L, 12R); further is another row
+SPACING_MIN_M, SPACING_MAX_M = 6.0, 120.0    # nearer is the same stand mapped twice (12L, 12R); further is another row
+STAND_MERGE_M = 25.0             # features of one ref this close are one stand mapped more than once
+NODE_WAY_M = 6.0                 # a way ends "at" a stand node when its end is this close
+HEAD_WAY_MARGIN_M = 5.0          # a way whose far end is this much farther from the taxi lines than its node end is the stand's head
+NEIGHBOUR_REACH_M = 300.0        # a stand with no taxi line or terminal takes the heading of a neighbour this near
 DEFAULT_CLASS = "C"
 # The aircraft on a stand, in the stand frame (f ahead of the nose wheel, l to the left of the heading), as fractions
 # of its length from the nose tip: nose wheel 12 % behind the tip, wing root leading edge 35 %, tip leading edge 50 %,
@@ -83,6 +97,7 @@ class Stand:
     xy: tuple
     direction: tuple
     heading_status: str
+    heading_rule: str
     lead: LineString
     lead_status: str
     lead_width: float            # the width of the taxi line the lead-in leaves: where the number starts
@@ -90,6 +105,7 @@ class Stand:
     size_status: str
     source: str                  # "way", "node" or "area": what was mapped
     tags: dict = field(default_factory=dict)
+    merged: int = 0              # other features of the same stand (a node, an outline way) left out
 
     @property
     def size(self):
@@ -123,7 +139,7 @@ def parse_ref(ref):
 
 def size_from_span(span):
     """The code letter whose typical span is nearest to `span` metres."""
-    return min(CLASS_ORDER, key=lambda c: (abs(SIZE_CLASSES[c]["span"] - span), c))
+    return min(CLASS_ORDER, key=lambda c: (abs(SIZE_CLASSES[c]["span"] - span), -CLASS_ORDER.index(c)))
 
 
 def _taxi_distance(point, lines):
@@ -147,85 +163,193 @@ def _terminal_face(point, terminals):
     return best
 
 
-def _way_stand(feature, taxi):
-    line = feature.geometry
-    if line.geom_type == "MultiLineString":
-        line = max(line.geoms, key=lambda g: g.length)
+def _way_stand(line, taxi):
+    """(lead line, stop position, direction) of a stand drawn as one way: the stop end is the end farther from the taxi
+    lines; a way longer than LEAD_WAY_MAX_M counts from its stop end only."""
     ends = [Point(line.coords[0]), Point(line.coords[-1])]
     near = [(_taxi_distance(p, taxi) or (math.inf,))[0] for p in ends]
     if near[0] > near[1] + 1.0 and math.isfinite(near[0]):
         line = LineString(list(line.coords)[::-1])        # drawn from the stop end towards the taxi line: turned round
-    elif not math.isfinite(near[0]) and not math.isfinite(near[1]):
-        pass
+    return _trim(line)
+
+
+def _trim(line):
     if line.length > LEAD_WAY_MAX_M:                   # a long way (a lane drawn as a stand) is a stand only at its stop end
         line = substring(line, line.length - LEAD_WAY_MAX_M, line.length)
     stop = Point(line.coords[-1])
     span = min(HEADING_SPAN_M, line.length / 2)
     tail = line.interpolate(line.length - span)
-    direction = _unit(stop.x - tail.x, stop.y - tail.y)
-    return line, (stop.x, stop.y), direction
+    return line, (stop.x, stop.y), _unit(stop.x - tail.x, stop.y - tail.y)
 
 
-def derive_stands(features, taxi, terminals, config=None):
+def _lines_of(geometry):
+    parts = geometry.geoms if geometry.geom_type == "MultiLineString" else [geometry]
+    return [p for p in parts if p.geom_type == "LineString" and p.length >= MIN_WAY_M]
+
+
+def _groups(features):
+    """[[Feature]] of one stand each, in order of their first id: features of one ref within STAND_MERGE_M of each other
+    (single link) are one stand. A feature with no ref stands alone."""
+    by_ref, singles = {}, []
+    for f in features:
+        ref = str(f.tags.get("ref") or "").strip()
+        (by_ref.setdefault(ref, []) if ref else singles).append(f)
+    groups = [[f] for f in singles]
+    for members in by_ref.values():
+        parent = list(range(len(members)))
+
+        def find(i):
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+
+        for i in range(len(members)):
+            for j in range(i):
+                if members[i].geometry.distance(members[j].geometry) <= STAND_MERGE_M:
+                    parent[find(i)] = find(j)
+        merged = {}
+        for i, f in enumerate(members):
+            merged.setdefault(find(i), []).append(f)
+        groups += list(merged.values())
+    return sorted(groups, key=lambda g: g[0].id)
+
+
+def _away(xy, taxi, terminals, aprons):
+    """The unit heading perpendicular to the nearest taxi centre line, away from it, or None without taxi lines. A stand
+    on the line itself takes the side towards the nearest terminal face, else the nearest apron edge."""
+    point = Point(xy)
+    hit = _taxi_distance(point, taxi)
+    if not hit:
+        return None
+    if hit[0] > 0.5:
+        return _unit(xy[0] - hit[1].x, xy[1] - hit[1].y)
+    line = taxi[hit[2]][0]
+    s = line.project(point)
+    a, b = line.interpolate(max(0.0, s - 1.0)), line.interpolate(min(line.length, s + 1.0))
+    t = _unit(b.x - a.x, b.y - a.y) or (0.0, 1.0)
+    normal = (-t[1], t[0])
+    target = None
+    face = _terminal_face(point, terminals)
+    if face:
+        target = face[1]
+    elif aprons:
+        target = min((nearest_points(ap.boundary, point)[0] for ap in aprons), key=lambda q: q.distance(point))
+    if target is not None and (target.x - xy[0]) * normal[0] + (target.y - xy[1]) * normal[1] < 0:
+        normal = (-normal[0], -normal[1])
+    return normal
+
+
+def _node_way(node, ways, taxi):
+    """(lead line ending at the node, direction) from the shortest of `ways` that has an end at the node, or None.
+    A way that runs from the node away from every taxi line is read as the stand's head: the nose points along it."""
+    best = None
+    for line in ways:
+        for ends, turned in ((line.coords[-1], False), (line.coords[0], True)):
+            if math.hypot(ends[0] - node[0], ends[1] - node[1]) <= NODE_WAY_M:
+                oriented = LineString(list(line.coords)[::-1]) if turned else line   # last coordinate at the node
+                if best is None or oriented.length < best.length:
+                    best = oriented
+                break
+    if best is None:
+        return None
+    far, here = Point(best.coords[0]), Point(best.coords[-1])
+    d_far, d_here = ((_taxi_distance(p, taxi) or (math.inf,))[0] for p in (far, here))
+    if math.isfinite(d_far) and d_far > d_here + HEAD_WAY_MARGIN_M:
+        # the way leaves the stop position away from the taxi lines: it is the head of the stand
+        out = best.interpolate(min(HEADING_SPAN_M, best.length / 2))
+        return None, _unit(out.x - here.x, out.y - here.y)
+    line, _, direction = _trim(best)
+    return line, direction
+
+
+def derive_stands(features, taxi, terminals, config=None, aprons=()):
     """([Stand], dropped Counter) for the `stand` features [Feature] of an area. `taxi` is [(centre line, width)] of
-    the taxiways and taxilanes, `terminals` [polygon]. Stands are processed in id order, so the order of the input never
-    matters; a stand with no heading is dropped and counted. See the module docstring for the rules."""
+    the taxiways and taxilanes, `terminals` [polygon], `aprons` [polygon]. Features of one ref are one stand; every stand
+    gets a heading (see the module docstring), so `dropped` only counts features that are no point, line or area. The
+    order of the input never matters."""
     config = config or {}
     dropped = Counter()
     default_class = str(config.get("stand_class", DEFAULT_CLASS)).upper()
     if default_class not in SIZE_CLASSES:
         raise ValueError(f"airfield.stand_class must be one of {', '.join(CLASS_ORDER)}, not {config['stand_class']!r}")
-    stands = []
+    usable = []
     for feature in sorted(features, key=lambda f: f.id):
-        geometry = feature.geometry
-        tags = feature.tags
-        source = "node"
-        lead, lead_status = None, "Derived"
-        if geometry.geom_type in {"LineString", "MultiLineString"}:
-            length = geometry.length if geometry.geom_type == "LineString" else max(g.length for g in geometry.geoms)
-            if length >= MIN_WAY_M:
-                lead, xy, direction = _way_stand(feature, taxi)
-                if direction is None:
-                    dropped["no heading"] += 1
-                    continue
-                heading_status, source, lead_status = "Observed", "way", "Observed"
-            else:
-                geometry = geometry.representative_point() if geometry.geom_type == "LineString" else geometry.centroid
+        if feature.geometry.geom_type in {"Point", "LineString", "MultiLineString", "Polygon", "MultiPolygon"}:
+            usable.append(feature)
+        else:
+            dropped["not a point, line or area"] += 1
+    stands, pending = [], []
+    for group in _groups(usable):
+        tags = {}
+        for f in group:
+            for k, v in f.tags.items():
+                tags.setdefault(k, v)
+        nodes = [f for f in group if f.geometry.geom_type == "Point"]
+        ways = [line for f in group if f.geometry.geom_type in {"LineString", "MultiLineString"} for line in _lines_of(f.geometry)]
+        areas = [f for f in group if f.geometry.geom_type in {"Polygon", "MultiPolygon"}]
+        lead, direction, source, rule, status = None, None, "node", None, "Derived"
+        if nodes:
+            xy = (nodes[0].geometry.x, nodes[0].geometry.y)
+            found = _node_way(xy, ways, taxi)
+            if found:
+                lead, direction = found
+                if direction:
+                    source, rule, status = "way", "mapped way", "Observed"
+        elif ways:
+            lead, xy, direction = _way_stand(min(ways, key=lambda w: (w.length, w.coords[0])), taxi)
+            source, rule, status = "way", "mapped way", "Observed"
+        else:
+            xy = areas[0].geometry.representative_point()
+            xy, source = (xy.x, xy.y), "area"
+        record = dict(id=group[0].id, ref=str(tags.get("ref") or ""), xy=xy, direction=direction, rule=rule, status=status,
+                      lead=lead, source=source, tags=tags, merged=len(group) - 1)
+        pending.append(record)
+    # Headings: terminal face, perpendicular to the taxi line, then neighbours' headings, then the last resorts.
+    for record in pending:
+        if record["direction"] is None:
+            _derive_heading(record, taxi, terminals, aprons)
+    resolved = [r for r in pending if r["direction"] is not None]
+    for record in pending:
+        if record["direction"] is None:
+            near = min(resolved, key=lambda r: (math.hypot(r["xy"][0] - record["xy"][0], r["xy"][1] - record["xy"][1]), r["id"]), default=None)
+            if near and math.hypot(near["xy"][0] - record["xy"][0], near["xy"][1] - record["xy"][1]) <= NEIGHBOUR_REACH_M:
+                record.update(direction=near["direction"], rule="neighbour", status="Derived")
+    for record in pending:
+        if record["direction"] is None:
+            record.update(direction=_away(record["xy"], taxi, terminals, aprons), rule="far taxi line", status="Derived")
+        if record["direction"] is None:
+            record.update(direction=(0.0, 1.0), rule="default", status="Estimated")
+    for record in pending:
+        xy, direction, lead = record["xy"], record["direction"], record["lead"]
         if lead is None:
-            if geometry.geom_type in {"Polygon", "MultiPolygon"}:
-                geometry, source = geometry.representative_point(), "area"
-            elif geometry.geom_type != "Point":
-                dropped["not a point, line or area"] += 1
-                continue
-            xy = (geometry.x, geometry.y)
-            point = Point(xy)
-            terminal = _terminal_face(point, terminals)
-            line_hit = _taxi_distance(point, taxi)
-            toward = None
-            if terminal and terminal[0] <= TERMINAL_REACH_M and terminal[0] > 0.5 and (
-                    not line_hit or terminal[0] <= line_hit[0] + 1e-9 or line_hit[0] > TAXI_REACH_M):
-                toward = _unit(terminal[1].x - xy[0], terminal[1].y - xy[1])
-            elif line_hit and 0.5 < line_hit[0] <= TAXI_REACH_M:
-                toward = _unit(xy[0] - line_hit[1].x, xy[1] - line_hit[1].y)
-            if toward is None:
-                dropped["no heading"] += 1
-                continue
-            direction, heading_status = toward, "Derived"
             lead, lead_status = _lead_in(xy, direction, taxi)
         else:
+            lead_status = "Observed"
             joined = _join(lead, taxi)
             if joined is not lead:
                 lead = joined
         width = 0.0
-        start = Point(lead.coords[0])
-        hit = _taxi_distance(start, taxi)
+        hit = _taxi_distance(Point(lead.coords[0]), taxi)
         if hit and hit[0] <= 1.0:
             width = taxi[hit[2]][1]
-        stands.append(Stand(id=feature.id, ref=str(tags.get("ref") or ""), xy=xy, direction=direction,
-                            heading_status=heading_status, lead=lead, lead_status=lead_status, lead_width=width,
-                            cls=default_class, size_status="Estimated", source=source, tags=tags))
+        stands.append(Stand(id=record["id"], ref=record["ref"], xy=xy, direction=direction, heading_status=record["status"],
+                            heading_rule=record["rule"], lead=lead, lead_status=lead_status, lead_width=width, cls=default_class,
+                            size_status="Estimated", source=record["source"], tags=record["tags"], merged=record["merged"]))
     _classify(stands, default_class)
     return stands, dropped
+
+
+def _derive_heading(record, taxi, terminals, aprons):
+    xy = record["xy"]
+    point = Point(xy)
+    terminal = _terminal_face(point, terminals)
+    line_hit = _taxi_distance(point, taxi)
+    if terminal and 0.5 < terminal[0] <= TERMINAL_REACH_M and (
+            not line_hit or terminal[0] <= line_hit[0] + 1e-9 or line_hit[0] > TAXI_REACH_M):
+        record.update(direction=_unit(terminal[1].x - xy[0], terminal[1].y - xy[1]), rule="terminal face", status="Derived")
+    elif line_hit and line_hit[0] <= TAXI_REACH_M:
+        record.update(direction=_away(xy, taxi, terminals, aprons), rule="away from taxi line", status="Derived")
 
 
 def _lead_in(xy, direction, taxi):
@@ -275,7 +399,8 @@ def _classify(stands, default_class):
             if along <= SPACING_ALONG_M and SPACING_MIN_M <= across <= SPACING_MAX_M and (best is None or across < best):
                 best = across
         if best is not None:
-            stand.cls, stand.size_status = size_from_span(best - WINGTIP_CLEARANCE_M), "Derived"
+            clearance = min(WINGTIP_CLEARANCE_M, max(WINGTIP_CLEARANCE_MIN_M, WINGTIP_CLEARANCE_SHARE * best))
+            stand.cls, stand.size_status = size_from_span(best - clearance), "Derived"
         else:
             stand.cls = default_class
 

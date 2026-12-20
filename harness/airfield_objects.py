@@ -53,7 +53,7 @@ from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import nearest_points
 
 from .airfield_features import from_extract
-from .airfield_stands import derive_stands, envelope, lead_zone
+from .airfield_stands import NOSE_WHEEL_FRACTION, WING_MARGIN_M, derive_stands, envelope, lead_zone, stand_paint
 from .osm_values import length_m
 
 VERSION = 1
@@ -113,6 +113,13 @@ CART_GAP_M = 0.7
 # Places in the stand frame, f ahead of the nose wheel and l to the left of the heading, as fractions of the aircraft's
 # length (F) and fuselage width / wingspan; the vehicle's front points `yaw` degrees clockwise of the stand's heading.
 DOOR_FRACTION, HOLD_FRACTION, TRAIN_FRACTION = -0.03, -0.52, -0.55      # of the length behind the nose wheel
+BELT_FORWARD_FRACTION, BOWSER_FRACTION = -0.17, -0.40                   # the forward hold; the bowser's place beside the right wing
+HEAD_GAP_M, HEAD_ROW_GAP_M, HEAD_COLUMN_GAP_M, HEAD_SIDE_M = 4.0, 1.0, 1.0, 3.2   # the equipment area ahead of the nose
+HEAD_ROWS, HEAD_COLUMNS = 3, 4
+TRAIN_SIDE_M = 5.0                                  # a train parked ahead of the nose waits this far beside the fuselage line
+FLANK_GAP_M = 0.8                                   # beside the wingtip clearance line, between this stand and its neighbour
+BOWSER_EVERY_N, BOWSER_MAX = 12, 8
+NUMBER_KEEP_M = 0.8                                 # vehicles keep this clear of a painted stand number
 DOOR_GAP_M, HOLD_GAP_M = 0.45, 0.5                  # between the fuselage and a vehicle beside it
 TRAIN_OFFSET_M = 12.0                               # the baggage train waits this far right of the heading
 NOSE_GAP_M, BUS_AHEAD_M, BUS_LEFT_M = 1.8, 9.0, 8.0
@@ -414,70 +421,117 @@ def _fence(layer, features, pavement, summary):
     summary["fence"] = dict(ways=len(pieces), pieces=rows, pieceM=round(piece_m, 1), lengthM=round(total))
 
 
-def _slots(stand, contact):
-    """[(kind, suffix, f, l, yaw, length, width)] of the vehicles of an equipped stand, in its frame."""
+def _service_candidates(stand, kind, contact):
+    """[(zone, f, l, yaw, length, width, carts)] in priority order for `kind` at `stand`: the service position of the
+    real turnround first (beside the fuselage, never inside the envelope), then the equipment area ahead of the nose, then
+    the strip beside the wingtip, where the vehicle waits outside the aircraft's place. See the module docstring."""
     size = stand.size
     length, span, fw = size["length"], size["span"], size["fuselage"]
-    nose = 0.12 * length
+    nose = NOSE_WHEEL_FRACTION * length
     out = []
-    if not contact:
-        sl, sw = VEHICLES["stairs"]
-        out.append(("stairs", "", DOOR_FRACTION * length, fw / 2 + DOOR_GAP_M + sl / 2, 90.0, sl, sw))
-    bl, bw = VEHICLES["beltloader"]
-    out.append(("beltloader", "", HOLD_FRACTION * length, -(fw / 2 + HOLD_GAP_M + bl / 2), -90.0, bl, bw))
-    carts = 2 + _hash("carts", stand.id) % 2
-    tug, cart = VEHICLES["tug"], VEHICLES["cart"]
-    total = tug[0] + carts * (cart[0] + CART_GAP_M)
-    out.append(("baggage", "", TRAIN_FRACTION * length - total / 2 + tug[0] / 2, -TRAIN_OFFSET_M, 0.0, total, cart[1], carts))
-    gl, gw = VEHICLES["gpu"]
-    out.append(("gpu", "", nose + NOSE_GAP_M + gl / 2, -2.6, 180.0, gl, gw))
+    carts = None
+    if kind == "baggage":
+        carts = 2 + _hash("carts", stand.id) % 2
+        tug, cart = VEHICLES["tug"], VEHICLES["cart"]
+        vl, vw = tug[0] + carts * (cart[0] + CART_GAP_M), cart[1]
+    else:
+        vl, vw = VEHICLES[kind]
+    inner = fw / 2 + HOLD_GAP_M
+    head_f = [nose + HEAD_GAP_M + vl / 2 + row * (vl + HEAD_ROW_GAP_M) for row in range(HEAD_ROWS)]
+    lateral = lambda start, side: [side * (start + k * (vw + HEAD_COLUMN_GAP_M)) for k in range(HEAD_COLUMNS)]  # noqa: E731
+    flank = lambda side, pref_f, yaw: [("flank", f, side * (span / 2 + WING_MARGIN_M + FLANK_GAP_M + vw / 2), yaw, vl, vw, carts)  # noqa: E731
+                                       for f in sorted((nose - vl / 2 - 1.0 - 2.0 * k for k in range(int((length - vl) // 2.0))),
+                                                       key=lambda f: (abs(f - pref_f), -f))]
+    if kind == "stairs":
+        out += [("service", DOOR_FRACTION * length + df, inner + DOOR_GAP_M - HOLD_GAP_M + vl / 2, 90.0, vl, vw, None)
+                for df in (0.0, 2.5, -2.5, 5.0)]
+        out += [("head", f, l, 180.0, vl, vw, None) for f in head_f for l in lateral(fw / 2 + HEAD_SIDE_M, 1) + lateral(fw / 2 + HEAD_SIDE_M, -1)]
+        out += flank(1, -0.1 * length, 0.0)
+    elif kind == "beltloader":
+        out += [("service", f * length + df, -(inner + vl / 2), -90.0, vl, vw, None)
+                for f in (BELT_FORWARD_FRACTION, HOLD_FRACTION) for df in (0.0, -2.5, 2.5, -5.0)]
+        out += [("head", f, l, 180.0, vl, vw, None) for f in head_f for l in lateral(fw / 2 + HEAD_SIDE_M, -1) + lateral(fw / 2 + HEAD_SIDE_M, 1)]
+        out += flank(-1, HOLD_FRACTION * length, 0.0)
+    elif kind == "baggage":
+        out += [("head", nose + HEAD_GAP_M + vl / 2 + row * (vl + HEAD_ROW_GAP_M), l, 0.0, vl, vw, carts)
+                for row in range(HEAD_ROWS) for l in lateral(fw / 2 + TRAIN_SIDE_M, -1) + lateral(fw / 2 + TRAIN_SIDE_M, 1)]
+        out += flank(-1, TRAIN_FRACTION * length, 0.0)
+        out += flank(1, TRAIN_FRACTION * length, 0.0)
+    elif kind == "gpu":
+        out += [("head", nose + NOSE_GAP_M + vl / 2 + row * (vl + 0.8), l, 180.0, vl, vw, None)
+                for row in range(2) for l in (-2.6, -4.4, 2.6, 4.4, -6.2, 6.2)]
+        out += flank(-1, nose - 3.0, 180.0)
+    elif kind == "bowser":
+        out += flank(-1, BOWSER_FRACTION * length, 0.0)
+        out += [("head", f, l, 180.0, vl, vw, None) for f in head_f for l in lateral(fw / 2 + HEAD_SIDE_M, -1)]
+        out += flank(1, BOWSER_FRACTION * length, 0.0)
+    elif kind == "bus":
+        out += [("head", nose + BUS_AHEAD_M + row * (vw + 1.0), side * BUS_LEFT_M, 90.0, vl, vw, None)
+                for row in range(3) for side in (1, -1)]
+        out += [("head", f, l, 180.0, vl, vw, None) for f in head_f for l in lateral(fw / 2 + HEAD_SIDE_M, 1) + lateral(fw / 2 + HEAD_SIDE_M, -1)]
+        out += flank(1, -0.2 * length, 0.0)
     return out
 
 
-def _stand_objects(layer, stands, contact_ids, aprons, apron_ok, taxi_zone, lead_zones, envelopes, blocked, config, summary):
-    """Park the equipment of the equipped stands; returns the vehicle footprints placed."""
+STAND_KINDS = ("stairs", "beltloader", "baggage", "gpu")
+REASON_BUCKETS = (("on a lead-in line", "lead-in line or stand paint"), ("on a stand number", "lead-in line or stand paint"),
+                  ("on a taxiway or runway", "taxiway or runway"), ("in an aircraft's place", "aircraft envelope"),
+                  ("inside a building", "building"))
+
+
+def _bucket(reason):
+    return next((b for r, b in REASON_BUCKETS if r == reason), "other")
+
+
+def _stand_objects(layer, stands, contact_ids, aprons, apron_ok, taxi_zone, lead_zones, envelopes, paint_zone, blocked, config, summary):
+    """Park the equipment of the equipped stands; returns the placed footprints. Class A stands (light aircraft) get none."""
     share = float(config["equipment_share"])
     placed = Index("overlaps another vehicle")
-    keep_out = [("on a taxiway or runway", taxi_zone), ("on a lead-in line", lead_zones), ("in an aircraft's place", envelopes)]
-    equipped = remote = 0
+    keep_out = [("on a taxiway or runway", taxi_zone), ("on a lead-in line", lead_zones), ("on a stand number", paint_zone),
+                ("in an aircraft's place", envelopes)]
+    equipped = remote = light = 0
     chosen = []
+    counts = {}
     for stand in stands:
+        if stand.cls == "A":
+            light += 1
+            continue
         if (_hash("equip", stand.id) % 1000) / 1000.0 >= share:
             continue
         equipped += 1
         contact = stand.id in contact_ids
         remote += 0 if contact else 1
         chosen.append((stand, contact))
-        for kind, suffix, f, l, yaw, length, width, *extra in _slots(stand, contact):
-            _park(layer, stand, kind, f, l, yaw, length, width, extra[0] if extra else None, keep_out, placed, apron_ok, blocked, f"{kind}-{stand.id}{suffix}")
-    summary["stands"].update(equipped=equipped, equippedShare=share, remote=remote)
-    # Per apron: fuel bowsers and apron buses, parked at equipped stands.
+        counts[stand.id] = 0
+        for kind in STAND_KINDS:
+            if kind == "stairs" and contact:
+                continue
+            if _park_first(layer, stand, kind, keep_out, placed, apron_ok, blocked, f"{kind}-{stand.id}", summary):
+                counts[stand.id] += 1
+    summary["stands"].update(equipped=equipped, equippedShare=share, remote=remote, light=light)
+    # Per apron: fuel bowsers (one for every BOWSER_EVERY_N equipped stands) and apron buses (one for every BUS_EVERY_N
+    # remote ones), parked at equipped stands.
     by_apron = {}
     for stand, contact in chosen:
         apron = next((i for i, a in enumerate(aprons) if a.buffer(5.0).contains(Point(stand.xy))), None)
         by_apron.setdefault(apron, []).append((stand, contact))
-    for apron, members in sorted(by_apron.items(), key=lambda kv: (kv[0] is None, kv[0] or 0)):
-        area = aprons[apron].area if apron is not None else 0.0
-        want = 2 if area >= BOWSER_TWO_M2 else 1
+    for apron, members in sorted(by_apron.items(), key=lambda kv: (kv[1][0][0].id, kv[0] is None)):
+        want = min(BOWSER_MAX, max(1, int(math.ceil(len(members) / BOWSER_EVERY_N))))
         ordered = sorted(members, key=lambda m: _hash("bowser", m[0].id))
         gone = 0
         for stand, contact in ordered:
             if gone >= want:
                 break
-            size = stand.size
-            length, width = VEHICLES["bowser"]
-            f = -0.45 * size["length"]
-            l = -(size["span"] / 2 + BOWSER_GAP_M + width / 2 + 0.8)
-            if _park(layer, stand, "bowser", f, l, 0.0, length, width, None, keep_out, placed, apron_ok, blocked, f"bowser-{stand.id}"):
+            if _park_first(layer, stand, "bowser", keep_out, placed, apron_ok, blocked, f"bowser-{stand.id}", summary):
                 gone += 1
+                counts[stand.id] += 1
         remote_members = sorted([m for m in members if not m[1]], key=lambda m: m[0].id)
         for index, (stand, _) in enumerate(remote_members):
-            if index % BUS_EVERY_N:
-                continue
-            size = stand.size
-            length, width = VEHICLES["bus"]
-            f = 0.12 * size["length"] + BUS_AHEAD_M
-            _park(layer, stand, "bus", f, BUS_LEFT_M, 90.0, length, width, None, keep_out, placed, apron_ok, blocked, f"bus-{stand.id}")
+            if index % BUS_EVERY_N == 0 and _park_first(layer, stand, "bus", keep_out, placed, apron_ok, blocked, f"bus-{stand.id}", summary):
+                counts[stand.id] += 1
+    histogram = Counter(min(n, 5) for n in counts.values())
+    summary["stands"]["vehiclesPerStand"] = {str(k): histogram[k] for k in sorted(histogram)}
+    summary["stands"]["withThreeOrMore"] = sum(1 for n in counts.values() if n >= 3)
     return placed
 
 
@@ -496,24 +550,33 @@ def _clear(shape, keep_out, placed, apron_ok, blocked):
     return None
 
 
-def _park(layer, stand, kind, f, l, yaw, length, width, carts, keep_out, placed, apron_ok, blocked, key):
-    x, y = stand.to_world(f, l)
-    bearing = stand.bearing + yaw
-    shape = _rect(x, y, bearing, length, width)
+def _park_first(layer, stand, kind, keep_out, placed, apron_ok, blocked, key, summary):
+    """Park `kind` at the first free candidate of `_service_candidates` (the footprint clear of every keep-out). A vehicle
+    with no free candidate is dropped and counted under the reason that blocked most of them."""
     if not layer.inside(stand.xy[0], stand.xy[1]):
         layer.dropped["outside the area"] += 1
         return None
-    reason = _clear(shape, keep_out, placed, apron_ok, blocked)
-    if reason:
-        layer.dropped[f"{kind} {reason}"] += 1
-        return None
-    placed.add(shape)
-    # A baggage train's row is its tug's place and front: the carts follow behind it (game/src/airfield-objects.js).
-    px, py = x, y
-    if kind == "baggage":
-        b = math.radians(bearing)
-        px, py = x + math.sin(b) * (length / 2 - VEHICLES["tug"][0] / 2), y + math.cos(b) * (length / 2 - VEHICLES["tug"][0] / 2)
-    return layer.add(key, kind, px, py, bearing, (carts, None, None) if carts else (None, None, None), SYNTHETIC, SYNTHETIC, shape)
+    reasons = Counter()
+    for zone, f, l, yaw, length, width, carts in _service_candidates(stand, kind, False):
+        x, y = stand.to_world(f, l)
+        bearing = stand.bearing + yaw
+        shape = _rect(x, y, bearing, length, width)
+        reason = _clear(shape, keep_out, placed, apron_ok, blocked)
+        if reason:
+            reasons[reason] += 1
+            continue
+        placed.add(shape)
+        # A baggage train's row is its tug's place and front: the carts follow behind it (game/src/airfield-objects.js).
+        px, py = x, y
+        if kind == "baggage":
+            b = math.radians(bearing)
+            px, py = x + math.sin(b) * (length / 2 - VEHICLES["tug"][0] / 2), y + math.cos(b) * (length / 2 - VEHICLES["tug"][0] / 2)
+        summary["slots"].setdefault(kind, Counter())[zone] += 1
+        return layer.add(key, kind, px, py, bearing, (carts, None, None) if carts else (None, None, None), SYNTHETIC, SYNTHETIC, shape)
+    top = reasons.most_common(1)[0][0] if reasons else "no candidate"
+    layer.dropped[f"{kind} no free slot, mostly {top}"] += 1
+    summary["dropBuckets"].setdefault(kind, Counter())[_bucket(top)] += 1
+    return None
 
 
 def _spot_near(anchor, bearing_of, length, width, keep_out, placed, apron_ok, blocked):
@@ -532,19 +595,20 @@ def _spot_near(anchor, bearing_of, length, width, keep_out, placed, apron_ok, bl
     return None
 
 
-def airfield_objects(features, config=None, bounds=None, blocked=None):
+def airfield_objects(features, config=None, bounds=None, blocked=None, debug=None):
     """(objects, summary) of the airfield in `features` ([Feature] of airfield_features.py, in metres). `bounds` is the
     area [x0, y0, x1, y1]: an object whose anchor (a stand, a mapped thing) is outside it is dropped. `blocked` is
     {label: [polygon]} (buildings, water) as airfield_lights.blocked_areas gives it. Each object is a dict: id, x, y,
     kind, heading (true degrees), p (three size parameters or None), status and param_status (indexes into STATUSES), and
-    for a vehicle its `footprint`. The order and the ids are deterministic whatever the order of `features`."""
+    for a vehicle its `footprint`. The order and the ids are deterministic whatever the order of `features`. `debug`, a dict,
+    receives the working geometry (stands, taxi lines, aprons, terminals) for plots and reports."""
     config = validate_config(config or {})
     features = sorted(features, key=lambda f: (f.role, f.id))
     layer = Layer(bounds)
     summary = dict(version=VERSION, config=dict(equipment_share=config.get("equipment_share", EQUIPPED_SHARE),
                                                 mast_height_m=config.get("mast_height_m", MAST_HEIGHT_M),
                                                 mast_spacing_m=config.get("mast_spacing_m", MAST_SPACING_M)),
-                   towers=[], masts=dict(mapped=0, synthetic=0), stands=dict(count=0), fence=dict(ways=0, pieces=0))
+                   towers=[], masts=dict(mapped=0, synthetic=0), stands=dict(count=0), fence=dict(ways=0, pieces=0), slots={}, dropBuckets={})
     blocked_index = Blocked(blocked) if blocked else None
     taxiway_w, taxilane_w = float(config.get("taxiway_width_m", 18)), float(config.get("taxilane_width_m", 15))
     runways = [(i, line, w, t) for i, line, w, t in _lines(features, "runway", config, float(config.get("runway_width_m", 45)))]
@@ -560,11 +624,12 @@ def airfield_objects(features, config=None, bounds=None, blocked=None):
     pavement = union_all([*(a for _, a in aprons), *runway_pavement, *taxi_pavement] or [Polygon()])
     summary["airfield"] = dict(runways=len(runways), taxiways=len(taxis), aprons=len(aprons), terminals=len(terminals))
 
-    stands, lost = derive_stands([f for f in features if f.role == "stand"], taxis, terminals, config)
+    stands, lost = derive_stands([f for f in features if f.role == "stand"], taxis, terminals, config, [a for _, a in aprons])
     summary["stands"] = dict(
         count=len(stands), mapped=sum(1 for f in features if f.role == "stand"),
         byHeadingStatus=dict(Counter(s.heading_status for s in stands)), bySizeClass=dict(sorted(Counter(s.cls for s in stands).items())),
         bySizeStatus=dict(Counter(s.size_status for s in stands)), byLeadStatus=dict(Counter(s.lead_status for s in stands)),
+        byHeadingRule=dict(sorted(Counter(s.heading_rule for s in stands).items())), merged=sum(s.merged for s in stands),
         dropped=dict(lost))
     in_bounds = [s for s in stands if layer.inside(*s.xy)]
     lead_zones = Index("on a lead-in line")
@@ -591,9 +656,11 @@ def airfield_objects(features, config=None, bounds=None, blocked=None):
     _fence(layer, features, pavement, summary)
     contact = {s.id for s in stands for _, _, cab in bridges if Point(s.xy).distance(cab) <= JET_REACH_M}
     summary["stands"]["contact"] = len([s for s in in_bounds if s.id in contact])
-    placed = _stand_objects(layer, in_bounds, contact, [a for _, a in aprons], apron_ok, taxi_zone, lead_zones, envelopes, blocked_index, config, summary)
-    keep_out = [("on a taxiway or runway", taxi_zone), ("on a lead-in line", lead_zones), ("in an aircraft's place", envelopes),
-                ("in a stand", nose_zone)]
+    paint_zone = Index("on a stand number")
+    paint_zone.add(*(n.buffer(NUMBER_KEEP_M) for n in stand_paint(stands, 0.4, None, config)[1]))
+    placed = _stand_objects(layer, in_bounds, contact, [a for _, a in aprons], apron_ok, taxi_zone, lead_zones, envelopes, paint_zone, blocked_index, config, summary)
+    keep_out = [("on a taxiway or runway", taxi_zone), ("on a lead-in line", lead_zones), ("on a stand number", paint_zone),
+                ("in an aircraft's place", envelopes), ("in a stand", nose_zone)]
     # Per airfield.
     tower = next((f for f in features if f.role == "tower"), None)
     anchor = None
@@ -645,8 +712,12 @@ def airfield_objects(features, config=None, bounds=None, blocked=None):
                 layer.add(f"deicer-{feature.id}", "deicer", p.x, p.y, bearing, footprint=shape)
             else:
                 layer.dropped["deicer blocked"] += 1
+    if debug is not None:
+        debug.update(stands=stands, taxis=taxis, runways=runways, aprons=aprons, terminals=terminals)
     objects = sorted(layer.items, key=lambda o: o["id"])
     byKind = {k: sum(1 for o in objects if o["kind"] == k) for k in KINDS if any(o["kind"] == k for o in objects)}
+    summary["slots"] = {k: dict(sorted(v.items())) for k, v in sorted(summary["slots"].items())}
+    summary["dropBuckets"] = {k: dict(sorted(v.items())) for k, v in sorted(summary["dropBuckets"].items())}
     summary.update(count=len(objects), byKind=byKind,
                    byStatus={STATUSES[i]: sum(1 for o in objects if o["status"] == i) for i in range(4) if any(o["status"] == i for o in objects)},
                    dropped=dict(sorted(layer.dropped.items())))

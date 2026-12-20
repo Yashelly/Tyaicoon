@@ -108,6 +108,56 @@ class StandHeadingTest(unittest.TestCase):
         self.assertEqual(by["1"].size_status, "Derived")                     # spacing 40 m less the wingtip clearance
         self.assertEqual(by["1"].cls, "C")
 
+    def test_features_of_one_ref_are_one_stand_with_the_heading_of_the_way_at_the_node(self):
+        features = [line("w1", "taxilane", [(-100, 0), (100, 0)], aeroway="taxilane"),
+                    node("n1", "stand", 0, 40, aeroway="parking_position", ref="6"),
+                    line("w2", "stand", [(0, 0), (0, 40)], aeroway="parking_position", ref="6"),               # the lead-in, ending at the node
+                    line("w3", "stand", [(-20, 10), (-20, 60), (20, 60), (20, 10)], aeroway="parking_position", ref="6", surface="concrete")]
+        stands, lost = self.stands(features)
+        self.assertEqual(len(stands), 1)
+        self.assertEqual((stands[0].merged, stands[0].heading_rule, stands[0].heading_status), (2, "mapped way", "Observed"))
+        self.assertEqual(stands[0].xy, (0.0, 40.0))
+        self.assertAlmostEqual(stands[0].bearing % 360, 0.0, places=3)
+
+    def test_a_way_that_leaves_the_node_away_from_the_lanes_is_the_stands_head(self):
+        features = [line("w1", "taxilane", [(-100, 0), (100, 0)], aeroway="taxilane"),
+                    node("n1", "stand", 0, 40, aeroway="parking_position", ref="6"),
+                    line("w2", "stand", [(0, 40), (0, 70)], aeroway="parking_position", ref="6")]
+        stands, _ = self.stands(features)
+        self.assertAlmostEqual(stands[0].bearing % 360, 0.0, places=3)
+
+    def test_no_stand_is_dropped_for_want_of_a_heading(self):
+        far = [node("n1", "stand", 5000, 5000, aeroway="parking_position", ref="1")]                    # nothing within reach
+        stands, lost = self.stands(far)
+        self.assertEqual((len(stands), stands[0].heading_rule, stands[0].heading_status), (1, "default", "Estimated"))
+        self.assertEqual(sum(lost.values()), 0)
+        lane = line("w1", "taxilane", [(-100, 0), (100, 0)], aeroway="taxilane")
+        on_lane = [lane, node("n1", "stand", 10, 0, aeroway="parking_position", ref="2")]                # on the centre line
+        stands, _ = self.stands(on_lane, [])
+        self.assertEqual(stands[0].heading_rule, "away from taxi line")
+        neighbour = [line("w2", "stand", [(0, 0), (0, 40)], aeroway="parking_position", ref="3"),
+                     node("n9", "stand", 3000, 3000, aeroway="parking_position", ref="4")]
+        stands, _ = derive_stands([f for f in neighbour], [], [])
+        self.assertEqual(len(stands), 2)
+        self.assertEqual({s.ref: s.heading_rule for s in stands}["4"], "default")                        # too far: no neighbour reach
+        near = [line("w2", "stand", [(0, 0), (0, 40)], aeroway="parking_position", ref="3"),
+                node("n9", "stand", 150, 150, aeroway="parking_position", ref="4")]
+        stands, _ = derive_stands(near, [], [])
+        by = {s.ref: s for s in stands}
+        self.assertEqual((by["4"].heading_rule, by["4"].heading_status), ("neighbour", "Derived"))
+        self.assertAlmostEqual(by["4"].bearing % 360, by["3"].bearing % 360, places=3)
+
+    def test_a_tight_row_is_a_light_aircraft_class_and_gets_no_ground_equipment(self):
+        features = [line("w1", "taxilane", [(-100, 0), (100, 0)], aeroway="taxilane"),
+                    area("w9", "apron", -100, -20, 100, 60, aeroway="apron")]
+        for i, x in enumerate((-20, -10, 0, 10, 20)):
+            features.append(line(f"w{i + 2}", "stand", [(x, 0), (x, 20)], aeroway="parking_position", ref=str(i + 1)))
+        stands, _ = self.stands(features)
+        self.assertEqual({s.cls for s in stands}, {"A"})
+        objects, summary = build(features, {"equipment_share": 1.0})
+        self.assertEqual([o["kind"] for o in objects if o["footprint"] is not None and o["kind"] in ("stairs", "baggage", "beltloader", "gpu")], [])
+        self.assertEqual(summary["stands"]["light"], 5)
+
     def test_a_bad_default_class_is_refused(self):
         with self.assertRaisesRegex(ValueError, "stand_class"):
             derive_stands([], [], [], {"stand_class": "Z"})
@@ -276,8 +326,32 @@ class ObjectsTest(unittest.TestCase):
             for b in range(a + 1, len(vehicles)):
                 self.assertFalse(vehicles[a]["footprint"].intersects(vehicles[b]["footprint"]), (vehicles[a]["id"], vehicles[b]["id"]))
 
+    def test_every_equipped_stand_keeps_three_vehicles_and_nothing_stands_on_a_number(self):
+        features = airfield()
+        objects, summary = build(features, {"equipment_share": 1.0})
+        self.assertEqual(summary["stands"]["withThreeOrMore"], summary["stands"]["equipped"])
+        taxi = [(f.geometry, 15) for f in features if f.role in ("taxiway", "taxilane")]
+        stands, _ = derive_stands([f for f in features if f.role == "stand"], taxi, [f.geometry for f in features if f.role == "terminal"])
+        numbers = stand_paint(stands, .4, None)[1]
+        self.assertEqual(len(numbers), 6)
+        for o in objects:
+            if o["footprint"] is not None:
+                for n in numbers:
+                    self.assertFalse(o["footprint"].intersects(n), o["id"])
+
+    def test_a_vehicle_whose_service_position_is_taken_falls_back_to_the_equipment_area_ahead(self):
+        free, summary_free = build(airfield(stands=4, bridges=()), {"equipment_share": 1.0})
+        self.assertGreater(summary_free["slots"]["stairs"].get("service", 0), 0)
+        # A building beside the fuselage of every stand: the door position is gone, the head of the stand is free.
+        stops = [(-20.5, -305), (20.5, -305), (-102.5, -215), (-61.5, -215)]
+        blocked = {"inside a building": [box(x + a, y - 8, x + b, y + 8) for x, y in stops for a, b in ((-9, -2.5), (2.5, 9))]}
+        _, summary = build(airfield(stands=4, bridges=()), {"equipment_share": 1.0}, blocked=blocked)
+        zones = summary["slots"].get("stairs", {})
+        self.assertNotIn("service", zones)
+        self.assertGreater(zones.get("head", 0) + zones.get("flank", 0), 0)
+
     def test_nothing_stands_on_a_building_or_in_water_and_the_drops_are_counted(self):
-        blocked = {"inside a building": [box(-110, -250, -50, -222)], "in water": [box(50, -250, 110, -222)]}
+        blocked = {"inside a building": [box(-135, -262, -35, -190)], "in water": [box(35, -262, 135, -190)]}
         objects, summary = build(airfield(), {"equipment_share": 1.0}, blocked=blocked)
         for o in objects:
             if o["footprint"] is not None:
