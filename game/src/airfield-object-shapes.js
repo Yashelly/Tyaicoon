@@ -181,8 +181,8 @@ const mastHead = () => shape(s => {                    // origin at the top of t
     const bank = new Shape().box([-0.55, 0.35, -0.12], [0.55, 1.15, 0.12], 'dark', 0, {front: {colour: 'white', glow: 1}});
     for (let k = 0; k < bank.pos.length; k += 3) {      // turn the bank outward (about y by `angle`) and move it to the ring
       const px = bank.pos[k], pz = bank.pos[k + 2];
-      bank.pos[k] = x + px * Math.cos(angle) + pz * Math.sin(angle);
-      bank.pos[k + 2] = z - px * Math.sin(angle) + pz * Math.cos(angle);
+      bank.pos[k] = x + px * Math.cos(angle) - pz * Math.sin(angle);               // the bank's front (-z) turns to point away from the pole
+      bank.pos[k + 2] = z + px * Math.sin(angle) + pz * Math.cos(angle);
     }
     s.pos.push(...bank.pos); s.col.push(...bank.col); s.glow.push(...bank.glow);
   }
@@ -230,8 +230,11 @@ const stairs = () => shape(s => {                       // platform at the front
   s.box([-1.1, 0.5, -3.4], [1.1, 1.2, 1.7], 'white');                                     // chassis
   s.box([-1.1, 1.2, -3.4], [1.1, 2.3, -1.85], 'white', 0, {front: 'glass'});                // cab
   s.box([-0.95, 2.3, -3.4], [0.95, 2.7, -1.5], 'yellow', 0, {top: 'steel'});               // platform
-  s.box([-0.95, 2.7, -3.4], [-0.9, 3.5, -1.5], 'yellow');                                  // rail posts at the platform sides
-  s.box([0.9, 2.7, -3.4], [0.95, 3.5, -1.5], 'yellow');
+  for (const x of [-0.93, 0.93]) {                                                         // open platform rails: two posts and a top rail a side
+    s.box([x - 0.03, 2.7, -3.3], [x + 0.03, 3.5, -3.24], 'yellow');
+    s.box([x - 0.03, 2.7, -1.6], [x + 0.03, 3.5, -1.54], 'yellow');
+    s.box([x - 0.03, 3.44, -3.3], [x + 0.03, 3.5, -1.54], 'yellow');
+  }
   for (let i = 0; i < 6; i++) {                          // sawtooth steps: tread i from z = -1.5 + 0.8 i
     const z0 = -1.5 + 0.82 * i;
     s.box([-0.7, 0.45, z0], [0.7, 2.7 - 0.36 * (i + 1), z0 + 0.82], i % 2 ? 'steel' : 'white', 0, {top: 'steel'});
@@ -266,7 +269,7 @@ const bus = () => shape(s => {
   s.box([1.25, 1.6, -5.2], [1.3, 2.7, 5.2], 'glass');
   s.box([-1.1, 1.6, -6.03], [1.1, 2.8, -5.98], 'glass');                                   // windscreen
   s.box([-1.1, 3.0, -2.0], [1.1, 3.35, 2.2], 'grey');                                      // roof unit
-  s.wheels([-4.1, 0.0, 4.1], 0.5, 0.3, 1.1, 'rubber');
+  s.wheels([-4.1, 0.0, 4.1], 0.5, 0.3, 1.2, 'rubber');
 });
 const followMe = () => shape(s => {
   s.box([-0.93, 0.3, -2.3], [0.93, 0.95, 2.3], 'yellow');
@@ -283,7 +286,7 @@ const deicer = () => shape(s => {
   s.extrude([[2.5, 2.4], [-1.5, 3.1], [-4.7, 4.3], [-4.7, 4.6], [-1.4, 3.4], [2.5, 2.7]], -0.18, 0.18, 'steel');   // boom
   s.box([-0.85, 4.1, -5.5], [0.85, 5.3, -4.3], 'orange', 0, {front: 'glass'});             // basket
   s.box([-0.12, 2.4, 2.2], [0.12, 2.9, 2.7], 'grey');                                      // pivot
-  s.wheels([-3.4, 1.4, 3.6], 0.52, 0.3, 1.0, 'rubber');
+  s.wheels([-3.4, 1.4, 3.6], 0.52, 0.3, 1.1, 'rubber');
 });
 const fireTruck = () => shape(s => {
   s.box([-1.1, 0.55, -5.25], [1.1, 1.0, 5.25], 'dark');
@@ -294,7 +297,7 @@ const fireTruck = () => shape(s => {
   s.box([-0.08, 3.12, -4.1], [0.08, 3.28, -2.2], 'grey');                                  // turret barrel
   s.box([-0.7, 3.0, 1.4], [0.7, 3.4, 4.6], 'steel');                                       // ladder on the roof
   s.box([-0.9, 3.1, -3.3], [0.9, 3.25, -3.0], 'blue', 1);                                  // light bar
-  s.wheels([-3.6, 1.7, 3.9], 0.55, 0.32, 1.1, 'rubber');
+  s.wheels([-3.6, 1.7, 3.9], 0.55, 0.32, 1.22, 'rubber');
 });
 
 // What the far level of detail of a vehicle looks like: a box of the footprint and height, in the vehicle's colour.

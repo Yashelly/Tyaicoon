@@ -34,7 +34,7 @@ export const TIER = {
 export const TIER_COUNT = 7;
 export const VEHICLE = {tug: [2.8, 1.5], cart: [3.0, 1.9]};            // length, width (harness/airfield_objects.py VEHICLES)
 export const CART_GAP_M = 0.7;
-export const POOL = {style: 'suspended', mountHeight: 18, kelvin: 4300};   // the light pool of a mast lamp bank, as a street lamp head
+export const POOL = {style: 'suspended', mountHeight: 18, kelvin: 3600};   // the light pool of a mast lamp bank, as a street lamp head
 
 export const columnIndex = columns => {
   const index = Object.fromEntries(columns.map((name, i) => [name, i]));
@@ -282,6 +282,9 @@ export function createAirfieldObjects({scene, manifest, project, render = () => 
   const farGeometry = (() => {
     const geometry = new THREE.BoxGeometry(1, 1, 1);
     geometry.translate(0, 0.5, 0);
+    const corners = geometry.getAttribute('position').count;               // the material reads vertex colours and glow like the parts do
+    geometry.setAttribute('color', new THREE.Float32BufferAttribute(new Array(3 * corners).fill(1), 3));
+    geometry.setAttribute('aGlow', new THREE.Float32BufferAttribute(new Array(corners).fill(0), 1));
     geometry.userData.triangles = FAR_BOX_TRIANGLES;
     return geometry;
   })();
