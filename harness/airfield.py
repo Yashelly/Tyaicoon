@@ -21,13 +21,21 @@ An area with `airfield` in its configuration adds, before any other mapped surfa
     runway a way tagged `runway=displaced_threshold` overlaps (or continues beyond a runway end), else
     `airfield.displaced_thresholds_m`: {"WAY ID": [at the way's first node, at its last node]};
   - on taxiways a yellow centre line (`airfield-taxiway-markings`) and, at every `aeroway=holding_position` node
-    beside a runway, pattern A hold bars across the taxiway (`airfield-holding-positions`).
+    beside a runway, pattern A hold bars across the taxiway (`airfield-holding-positions`);
+  - where taxiway centre lines meet at more than 30 degrees (or at more than 10 to or from a runway) and the map draws
+    no curve, a tangent turn arc (`airfield-taxiway-turn-arcs`). At a runway the arcs lead on and off in both
+    directions and become tangent to the runway centre line; the straight taxiway line stops at the runway edge and no
+    yellow ever covers white paint;
+- fillets, with or without `markings`: at every junction of taxiways with each other and with a runway the inner
+  corners are rounded and small enclosed pockets of grass are filled (`airfield-fillets`, Estimated, the lowest
+  priority of the airfield, never over a runway, apron or paint). `fillet_radius_m` sets the radius (0 or
+  `"fillets": false` turns them off), `turn_radius_m` the turn arcs and `pocket_max_m2` the largest pocket filled.
 
 The game draws land cover as a raster baked into the leaf ground, so the surfaces follow the terrain and add no
 draw calls. Values come from the area's configuration and use a local metric frame.
 
     "airfield": {"taxiway_width_m": 18, "apron_cover": "concrete", "markings": true,
-                 "displaced_thresholds_m": {"10": [300, 0]}}
+                 "displaced_thresholds_m": {"10": [300, 0]}, "fillet_radius_m": 15, "turn_radius_m": 30}
 """
 
 import math
@@ -44,7 +52,7 @@ from .osm_values import length_m
 RUNWAY_COVER = {"asphalt": "asphalt", "concrete": "concrete", "paved": "asphalt"}
 # Precedence in land-cover resolution, lower wins: paint over every surface, the runway over aprons drawn across it,
 # aprons over the taxilanes mapped through them (taxiways outside aprons keep their own surface).
-PRIORITY = {"marking": -3, "marking_yellow": -2, "runway": -1, "apron": 0, "taxiway": 1}
+PRIORITY = {"marking": -3, "marking_yellow": -2, "runway": -1, "apron": 0, "taxiway": 1, "fillet": 2}
 
 # Aiming point marking by landing distance available (Annex 14 5.2.5, Table 5-1; the standard gives a range for the
 # length and the width, the upper-middle value of the range is taken). Rows from the longest down, each:
@@ -77,6 +85,20 @@ MAX_HEADING_ERROR_DEG = 45.0  # a ref further than this from the way's bearing (
 DISPLACED_MIN_M = 3.0
 ARROW_LENGTH_M, ARROW_HEAD_LENGTH_M, ARROW_PITCH_M, ARROW_SHAFT_M, ARROW_HEAD_M = 45.0, 15.0, 60.0, .9, 5.4
 TRANSVERSE_BAR_M = 1.8
+# Junctions. Fillets round the inner corners where taxiways meet each other or a runway (Annex 14 3.9 asks for wheel
+# clearance on curves, not for a radius; the radius is Estimated): FILLET_FACTOR x the wider taxiway, 17 m for a 23 m
+# taxiway, within the 15 to 35 m fillets of code C and D airports. A wedge between branches narrower than 20 degrees or
+# wider than 170 degrees (a straight-through edge) gets none. An enclosed pocket of grass between branches up to
+# POCKET_MAX_M2 near a junction is filled as well; a larger one is a real island and stays grass.
+FILLET_FACTOR, FILLET_MIN_WEDGE_DEG, FILLET_MAX_WEDGE_DEG, POCKET_MAX_M2 = .75, 20.0, 170.0, 1000.0
+FILLET_MIN_M = 2.0
+# Turn arcs of the yellow centre line, tangent to both lines, where the map draws no curve: the radius that keeps the
+# arc concentric with the default fillet (fillet radius + half the width = 1.25 x the width), shortened to fit half the
+# straight length of either branch, never under TURN_MIN_M. Between taxiways the turn must exceed 30 degrees; to or from
+# a runway 10 degrees, so that a high-speed exit gets its lead-off line.
+TURN_FACTOR, TURN_MIN_M, TURN_MIN_DEFLECTION_DEG, EXIT_MIN_DEFLECTION_DEG = 1.25, 8.0, 30.0, 10.0
+CURVE_TEST_DEG = 10.0       # a branch bending more than this within 40 m of the junction is a mapped curve
+JUNCTION_MERGE_M = 2.0
 # Holding position, pattern A (Annex 14 5.2.10): two solid lines on the holding side, two dashed on the runway side.
 # The standard's 0.15 m lines are widened to 0.3 m, for the 0.625 m texel of the ground raster (as the taxiway line).
 HOLD_LINE_M, HOLD_DASH_M, HOLD_RUNWAY_RANGE_M = .3, 1.5, 400.0
@@ -367,6 +389,192 @@ def holding_positions(context):
             if any(t.get("k") == "aeroway" and t.get("v") == "holding_position" for t in node.findall("tag"))}
 
 
+def _heading(d):
+    return math.degrees(math.atan2(d[1], d[0])) % 360.0
+
+
+def _branch_dir(line, s, sign):
+    a, b = line.interpolate(s), line.interpolate(min(line.length, max(0.0, s + sign * 3.0)))
+    return _unit(b.x - a.x, b.y - a.y)
+
+
+def _bends(line, s, sign, room):
+    """Whether the line turns by more than CURVE_TEST_DEG within 40 m of s in the direction `sign`: a mapped curve."""
+    far = min(room, 40.0)
+    if far < 8.0:
+        return False
+    at = lambda d: line.interpolate(min(line.length, max(0.0, s + sign * d)))
+    a, b, c, d = at(0.0), at(3.0), at(far - 3.0), at(far)
+    return _angle_between(_heading((b.x - a.x, b.y - a.y)), _heading((d.x - c.x, d.y - c.y))) > CURVE_TEST_DEG
+
+
+def _meeting(short, end, other):
+    """Where a way that stops short of another (within its half width) would meet its centre line: the extension of
+    the last segment, else the nearest point."""
+    e = Point(short["line"].coords[0 if end == 0 else -1])
+    d = _branch_dir(short["line"], 0.0 if end == 0 else short["line"].length, 1 if end == 0 else -1)
+    s = other["line"].project(e)
+    q = other["line"].interpolate(s)
+    od = _tangent(other["line"], s)
+    cross = d[0] * od[1] - d[1] * od[0]
+    if abs(cross) > 1e-6:
+        u = ((q.x - e.x) * od[1] - (q.y - e.y) * od[0]) / cross
+        if 0.0 <= u <= other["width"] / 2 + 6.0:
+            return (e.x + d[0] * u, e.y + d[1] * u)
+    return (q.x, q.y)
+
+
+def _junctions(lines):
+    """[(point, [branch])] where the centre lines (dicts with line, width, kind, cover, key) cross, share a node or one
+    ends on or just short of another's pavement. A branch is one way out of the junction: {line, key, kind, width,
+    cover, anchor, d, room, curved}, `room` the straight length from the junction along the line."""
+    found = []
+    for i in range(len(lines)):
+        for j in range(i + 1, len(lines)):
+            a, b = lines[i], lines[j]
+            if a["line"].distance(b["line"]) > (a["width"] + b["width"]) / 2 + 4.0:
+                continue
+            inter = a["line"].intersection(b["line"])
+            if inter.geom_type in ("Point", "MultiPoint"):
+                for p in getattr(inter, "geoms", [inter]):
+                    found.append(((p.x, p.y), {i: None, j: None}))
+            elif inter.is_empty:
+                for short_i, other_i in ((i, j), (j, i)):
+                    short, other = lines[short_i], lines[other_i]
+                    for end in (0, 1):
+                        e = Point(short["line"].coords[0 if end == 0 else -1])
+                        if other["line"].distance(e) <= other["width"] / 2 + 3.0:
+                            found.append((_meeting(short, end, other), {short_i: end, other_i: None}))
+    clusters = []
+    for point, who in sorted(found, key=lambda f: (round(f[0][0], 3), round(f[0][1], 3), sorted(f[1].items(), key=str))):
+        for cluster in clusters:
+            if math.hypot(cluster[0][0] - point[0], cluster[0][1] - point[1]) <= JUNCTION_MERGE_M:
+                for index, mode in who.items():
+                    if cluster[1].get(index) is None:
+                        cluster[1][index] = mode
+                break
+        else:
+            clusters.append([point, dict(who)])
+    out = []
+    for point, who in clusters:
+        here, branches = Point(point), []
+        for index, mode in sorted(who.items()):
+            ln = lines[index]
+            line = ln["line"]
+            base = dict(line=line, key=ln["key"], kind=ln["kind"], width=ln["width"], cover=ln["cover"])
+            if mode is None:
+                s = line.project(here)
+                options = [(1, line.length - s)] if s < 1.0 else [(-1, s)] if s > line.length - 1.0 else [(1, line.length - s), (-1, s)]
+                for sign, room in options:
+                    branches.append(dict(base, anchor=point, d=_branch_dir(line, s, sign), room=room, curved=_bends(line, s, sign, room)))
+            else:
+                e = Point(line.coords[0 if mode == 0 else -1])
+                sign, s = (1, 0.0) if mode == 0 else (-1, line.length)
+                room = line.length + e.distance(here)
+                branches.append(dict(base, anchor=(e.x, e.y), d=_branch_dir(line, s, sign), room=room, curved=_bends(line, s, sign, room)))
+        if len(branches) >= 2:
+            out.append((point, branches))
+    return out
+
+
+def _minor_arc(centre, start, end, step_deg=6.0):
+    a0 = math.atan2(start[1] - centre[1], start[0] - centre[0])
+    a1 = math.atan2(end[1] - centre[1], end[0] - centre[0])
+    delta = (a1 - a0 + math.pi) % (2 * math.pi) - math.pi
+    n = max(2, int(math.ceil(abs(math.degrees(delta)) / step_deg)))
+    radius = math.hypot(start[0] - centre[0], start[1] - centre[1])
+    return [(centre[0] + radius * math.cos(a0 + delta * k / n), centre[1] + radius * math.sin(a0 + delta * k / n)) for k in range(n + 1)]
+
+
+def _taxiway_width(*branches):
+    """The widest taxiway among the branches: a runway's width never sets the size of a curve."""
+    return max(b["width"] for b in branches if b["kind"] == "taxiway")
+
+
+def _wedge_fillets(junctions, config):
+    """[(polygon, cover)] one per wedge of grass between two branches, bounded by the two pavement edges and an arc of
+    the fillet radius tangent to both (analytic, so nothing outside the corner is ever filled)."""
+    fixed = config.get("fillet_radius_m")
+    out = []
+    for point, branches in junctions:
+        ordered = sorted(branches, key=lambda b: _heading(b["d"]))
+        for k, bi in enumerate(ordered):
+            bj = ordered[(k + 1) % len(ordered)]
+            if bi is bj or not (bi["kind"] == "taxiway" or bj["kind"] == "taxiway"):
+                continue
+            theta = (_heading(bj["d"]) - _heading(bi["d"])) % 360.0
+            if not FILLET_MIN_WEDGE_DEG <= theta <= FILLET_MAX_WEDGE_DEG:
+                continue
+            di, dj = bi["d"], bj["d"]
+            pi = (bi["anchor"][0] - di[1] * bi["width"] / 2, bi["anchor"][1] + di[0] * bi["width"] / 2)    # left edge of i
+            pj = (bj["anchor"][0] + dj[1] * bj["width"] / 2, bj["anchor"][1] - dj[0] * bj["width"] / 2)    # right edge of j
+            det = dj[0] * di[1] - di[0] * dj[1]
+            if abs(det) < 1e-9:
+                continue
+            qx, qy = pj[0] - pi[0], pj[1] - pi[1]
+            s_i, s_j = (dj[0] * qy - dj[1] * qx) / det, (di[0] * qy - di[1] * qx) / det
+            if s_i < -.5 or s_j < -.5:
+                continue                                     # a branch that stops short of the other's edge
+            v = (pi[0] + di[0] * s_i, pi[1] + di[1] * s_i)
+            half = math.radians(theta / 2)
+            radius = float(fixed) if fixed is not None else FILLET_FACTOR * _taxiway_width(bi, bj)
+            radius = min(radius, .5 * (bi["room"] - max(s_i, 0.0)) * math.tan(half), .5 * (bj["room"] - max(s_j, 0.0)) * math.tan(half))
+            if radius < FILLET_MIN_M:
+                continue
+            t = radius / math.tan(half)
+            ti, tj = (v[0] + di[0] * t, v[1] + di[1] * t), (v[0] + dj[0] * t, v[1] + dj[1] * t)
+            bis = _unit(di[0] + dj[0], di[1] + dj[1])
+            centre = (v[0] + bis[0] * radius / math.sin(half), v[1] + bis[1] * radius / math.sin(half))
+            polygon = Polygon([v, ti] + _minor_arc(centre, ti, tj)[1:-1] + [tj])
+            if polygon.is_valid and polygon.area > 0:
+                cover = (bi if bi["kind"] == "taxiway" else bj)["cover"]
+                out.append((polygon, cover))
+    return out
+
+
+def _turn_arcs(junctions, config):
+    """([(arc line, branch pair)], by taxiway key: the runway stubs to cut) for the centre-line turns the map leaves
+    straight: one tangent arc per pair of branches that turns by more than the threshold, none for a branch that is
+    already a mapped curve."""
+    fixed = config.get("turn_radius_m")
+    arcs = []
+    for point, branches in junctions:
+        for i, bi in enumerate(branches):
+            for bj in branches[i + 1:]:
+                if bi["curved"] or bj["curved"] or bi["key"] == bj["key"]:
+                    continue
+                runway = "runway" in (bi["kind"], bj["kind"])
+                if bi["kind"] == bj["kind"] == "runway":
+                    continue
+                phi = (_heading(bj["d"]) - _heading(bi["d"])) % 360.0
+                phi = min(phi, 360.0 - phi)
+                if 180.0 - phi < (EXIT_MIN_DEFLECTION_DEG if runway else TURN_MIN_DEFLECTION_DEG) or phi < 10.0:
+                    continue
+                half = math.radians(phi / 2)
+                radius = float(fixed) if fixed is not None else TURN_FACTOR * _taxiway_width(bi, bj)
+                radius = min(radius, .5 * min(bi["room"], bj["room"]) * math.tan(half))
+                if radius < TURN_MIN_M:
+                    continue
+                t = radius / math.tan(half)
+                ti = (point[0] + bi["d"][0] * t, point[1] + bi["d"][1] * t)
+                tj = (point[0] + bj["d"][0] * t, point[1] + bj["d"][1] * t)
+                bis = _unit(bi["d"][0] + bj["d"][0], bi["d"][1] + bj["d"][1])
+                centre = (point[0] + bis[0] * radius / math.sin(half), point[1] + bis[1] * radius / math.sin(half))
+                arcs.append((LineString(_minor_arc(centre, ti, tj)), (bi, bj), point))
+    return arcs
+
+
+def _pockets(pavement, anchors, reach, limit):
+    """Holes of the pavement union no larger than `limit`, within `reach` of a junction point."""
+    holes = []
+    for polygon in getattr(pavement, "geoms", [pavement]):
+        for ring in polygon.interiors:
+            hole = Polygon(ring)
+            if hole.area <= limit and any(hole.distance(Point(a)) <= reach for a in anchors):
+                holes.append(hole)
+    return holes
+
+
 def airfield_surfaces(context, document, to_metric, holding=None):
     """[(feature id, properties, metric polygon, priority)] for the area's airfield; empty without `airfield`.
     `holding` is {node id: tags} for the area's `aeroway=holding_position` nodes (see holding_positions)."""
@@ -374,7 +582,7 @@ def airfield_surfaces(context, document, to_metric, holding=None):
     if not config:
         return []
     nodes, ways, relations = document
-    out, runway_shapes, taxiway_lines = [], [], []
+    out, runway_shapes, taxiway_lines, taxiway_cover = [], [], [], {}
     for key, way in sorted(ways.items()):
         tags = _tags(way)
         kind = tags.get("aeroway")
@@ -408,6 +616,8 @@ def airfield_surfaces(context, document, to_metric, holding=None):
                     geometryStatus=f"Derived (centre line buffered by {width:g} m, width {wstatus})", sourceTag=f"aeroway={kind}",
                     sourceUrl=url), poly, PRIORITY[kind]))
         (runway_shapes if kind == "runway" else taxiway_lines).append((key, line, width, tags) if kind == "runway" else (key, line, width))
+        if kind == "taxiway":
+            taxiway_cover[key] = cover
     for key, relation in sorted(relations.items()):
         tags = _tags(relation)
         if tags.get("aeroway") != "apron" or tags.get("type") != "multipolygon":
@@ -432,6 +642,36 @@ def airfield_surfaces(context, document, to_metric, holding=None):
         out.append((f"airfield-relation-{key}", dict(cover=cover, materialStatus="Observed" if tags.get("surface") else "Estimated",
                     geometryStatus="Observed", sourceTag="aeroway=apron", sourceUrl=f"https://www.openstreetmap.org/relation/{key}"),
                     poly, PRIORITY["apron"]))
+    # Junctions of taxiways with each other and with runways (a displaced-threshold way is part of its runway).
+    lines = [dict(line=ln, key=k, width=w, kind="taxiway", cover=taxiway_cover[k]) for k, ln, w in taxiway_lines]
+    lines += [dict(line=ln, key=k, width=w, kind="runway", cover="asphalt") for k, ln, w, t in runway_shapes
+              if t.get("runway") != "displaced_threshold"]
+    junctions = _junctions(lines) if taxiway_lines else []
+    pavement = union_all([row[2] for row in out] or [Polygon()])
+    if config.get("fillets", True) and junctions and config.get("fillet_radius_m", 1) != 0:
+        pieces = _wedge_fillets(junctions, config)
+        grown = union_all([pavement] + [p for p, _ in pieces]) if pieces else pavement
+        pocket_cover = {}
+        for hole in _pockets(grown, [pt for pt, _ in junctions], 2 * max(w for _, _, w in taxiway_lines),
+                             float(config.get("pocket_max_m2", POCKET_MAX_M2))):
+            near = [b for pt, bs in junctions if hole.distance(Point(pt)) <= 2 * max(w for _, _, w in taxiway_lines) for b in bs if b["kind"] == "taxiway"]
+            if near:
+                pieces.append((hole, near[0]["cover"]))
+        by_cover = {}
+        for polygon, cover in pieces:
+            by_cover.setdefault(cover, []).append(polygon)
+        rule = (f"curve of {config['fillet_radius_m']:g} m radius at taxiway junctions, from airfield.fillet_radius_m"
+                if "fillet_radius_m" in config else
+                f"curve of {FILLET_FACTOR:g} x the taxiway width at taxiway junctions, tangent to both edges; enclosed pockets of "
+                f"at most {config.get('pocket_max_m2', POCKET_MAX_M2):g} m2 filled")
+        for cover, polygons in sorted(by_cover.items()):
+            new_pavement = union_all(polygons).difference(pavement)
+            parts = [g for g in getattr(new_pavement, "geoms", [new_pavement]) if g.geom_type == "Polygon" and g.area >= .5]
+            if parts:
+                out.append(("airfield-fillets" if cover == "asphalt" else f"airfield-fillets-{cover}",
+                            dict(cover=cover, materialStatus="Estimated", geometryStatus=f"Estimated ({rule})", fillet=rule,
+                                 sourceTag="aeroway=taxiway", sourceUrl="https://www.openstreetmap.org/"),
+                            union_all(parts), PRIORITY["fillet"]))
     if config.get("markings"):
         status = "Derived (ICAO Annex 14 standard pattern on the mapped centre line)"
 
@@ -504,10 +744,34 @@ def airfield_surfaces(context, document, to_metric, holding=None):
                         displaced += _offset_stripe(dl, width / 2 - 1.0, .9, 0, dl.length) + _offset_stripe(dl, -(width / 2 - 1.0), .9, 0, dl.length)
             sources = ", ".join(e["source"] for e in ends[key] if e)
             paint("displaced-threshold", f"ICAO Annex 14 5.2.4 displaced threshold bar and arrows from {sources}", displaced, key=key)
-        yellow = [line.buffer(.3, cap_style="flat") for _, line, _ in taxiway_lines]
+        white = union_all([row[2] for row in out if row[1].get("cover") == "marking"] or [Polygon()])
+        runway_polys = [ln.buffer(w / 2, cap_style="flat") for _, ln, w, t in runway_shapes if t.get("runway") != "displaced_threshold"]
+        arcs = _turn_arcs(junctions, config)
+        cuts = {}                                         # where an arc leads onto a runway the straight line stops at its edge
+        for arc, (bi, bj), point in arcs:
+            for b, other in ((bi, bj), (bj, bi)):
+                if b["kind"] == "taxiway" and other["kind"] == "runway":
+                    cuts.setdefault(b["key"], []).append(union_all(runway_polys).intersection(Point(point).buffer(other["width"])))
+        yellow = []
+        for key, line, _ in taxiway_lines:
+            stripe = line.buffer(.3, cap_style="flat")
+            yellow.append(stripe.difference(union_all(cuts[key])) if key in cuts else stripe)
         if yellow:
             out.append(("airfield-taxiway-markings", dict(cover="marking_yellow", materialStatus=status, geometryStatus=status,
-                        sourceTag="aeroway=taxiway", sourceUrl="https://www.openstreetmap.org/"), union_all(yellow), PRIORITY["marking_yellow"]))
+                        sourceTag="aeroway=taxiway", sourceUrl="https://www.openstreetmap.org/"),
+                        union_all(yellow).difference(white), PRIORITY["marking_yellow"]))
+        if arcs:
+            on_pavement = union_all([row[2] for row in out if row[1].get("cover") in ("asphalt", "concrete")]).buffer(.05)
+            drawn = union_all([arc.buffer(.3, cap_style="flat") for arc, _, _ in arcs]).intersection(on_pavement).difference(white)
+            note = ("Derived (tangent turn arcs of the yellow centre line at junctions where the map draws none: radius "
+                    + (f"{config['turn_radius_m']:g} m from airfield.turn_radius_m" if "turn_radius_m" in config else
+                       f"{TURN_FACTOR:g} x the taxiway width, shortened to half the straight length")
+                    + "; to or from a runway the lead-on and lead-off arcs become tangent to the runway centre line and the "
+                      "straight line stops at the runway edge)")
+            if not drawn.is_empty:
+                out.append(("airfield-taxiway-turn-arcs", dict(cover="marking_yellow", materialStatus=note, geometryStatus=note,
+                            markingRule="ICAO Annex 14 5.2.8 taxiway centre line curves", sourceTag="aeroway=taxiway",
+                            sourceUrl="https://www.openstreetmap.org/"), drawn, PRIORITY["marking_yellow"]))
         mains = [(k, ln, w, t) for k, ln, w, t in runway_shapes if t.get("runway") != "displaced_threshold"]
         bars, used = _holding_paint(holding or {}, nodes, to_metric, taxiway_lines,
                                     [ln.buffer(w / 2, cap_style="flat") for _, ln, w, _ in mains], [ln for _, ln, _, _ in mains])

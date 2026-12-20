@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+import math
 import unittest
 import xml.etree.ElementTree as ET
 from types import SimpleNamespace
 
 from shapely import union_all
 from shapely.affinity import rotate, translate
-from shapely.geometry import box
+from shapely.geometry import Point, Polygon, box
 
 from harness.airfield import (AIMING_POINT_TABLE, GLYPHS, _designation, _glyph, airfield_surfaces, designators)
 from harness.land_cover import disjoint_cover
@@ -51,7 +52,7 @@ class AirfieldTest(unittest.TestCase):
         paint = sum(poly.area for fid, poly in out.items() if fid.startswith("airfield-way-10-"))
         self.assertGreater(paint, 4000)
         self.assertIn("airfield-way-10-aiming-point", out)
-        lead_in = out["airfield-taxiway-markings"].intersection(runway).area                # taxiway line onto the runway
+        lead_in = sum(out[f].intersection(runway).area for f in ("airfield-taxiway-markings", "airfield-taxiway-turn-arcs"))   # taxiway lines onto the runway
         self.assertAlmostEqual(out["airfield-way-10"].area + paint + lead_in, runway.area, delta=1)  # asphalt + all paint
         self.assertEqual(out["airfield-relation-40"].intersection(runway).area, 0)        # the apron stops at the runway
         self.assertNotIn("airfield-way-11", out)                                            # taxilane inside the apron
@@ -81,8 +82,8 @@ def sym_diff(a, b):
     return a.symmetric_difference(b).area
 
 
-class RunwayPaintTest(unittest.TestCase):
-    """Designators, aiming point, touchdown zone, displaced threshold and hold bars, on fictional runways."""
+class SceneHelpers(unittest.TestCase):
+    """Builds fictional airfields from metric coordinates."""
 
     WIDTH = 45
 
@@ -108,6 +109,11 @@ class RunwayPaintTest(unittest.TestCase):
 
     def designators_of(self, points, ref, **kwargs):
         return self.scene([self.runway(points, ref)], **kwargs)["airfield-way-10-designators"][1]
+
+
+
+class RunwayPaintTest(SceneHelpers):
+    """Designators, aiming point, touchdown zone, displaced threshold and hold bars, on fictional runways."""
 
     def test_south_to_north_runway_reads_01_at_the_south_end_and_19_at_the_north_end(self):
         paint = self.designators_of([(0, 0), (0, 2000)], "01/19")
@@ -283,7 +289,7 @@ class RunwayPaintTest(unittest.TestCase):
         rows = sorted((prio - 3, poly.area, fid, props, poly) for fid, props, poly, prio in self.rows)
         visible = {row[2]: vis for row, vis in disjoint_cover(rows, [])}
         total = sum(v.intersection(runway).area for k, v in visible.items() if k.startswith("airfield-way-10")) + \
-            visible["airfield-taxiway-markings"].intersection(runway).area
+            sum(visible[f].intersection(runway).area for f in ("airfield-taxiway-markings", "airfield-taxiway-turn-arcs") if f in visible)
         self.assertAlmostEqual(total, runway.area, delta=1)
 
     def displaced(self, **kwargs):
@@ -376,3 +382,150 @@ class RunwayPaintTest(unittest.TestCase):
             path.write_text(xml)
             context = SimpleNamespace(config={"osm_file": "map.osm"}, reference=lambda name: path)
             self.assertEqual(holding_positions(context), {"1": {"aeroway": "holding_position", "ref": "A1"}})
+
+
+class JunctionTest(SceneHelpers):
+    """Fillets and turn arcs at taxiway junctions, on fictional geometry (taxiway width 18 m, fillet 13.5 m, turn 22.5 m)."""
+
+    FILLET_AREA = 13.5 ** 2 * (1 - math.pi / 4)
+    ARC_AREA = 22.5 * math.pi / 2 * .6
+
+    def taxiway(self, wid, points, **tags):
+        return (wid, points, dict(aeroway="taxiway", **tags))
+
+    def pavement(self):
+        return union_all([poly for fid, (props, poly) in self.out.items() if props["cover"] in ("asphalt", "concrete")
+                          and not fid.startswith("airfield-fillets")] or [box(0, 0, 0, 0)])
+
+    def build(self, runways, **kwargs):
+        self.out = self.scene(runways, **kwargs)
+        return self.out
+
+    def fillet_area(self):
+        return self.out["airfield-fillets"][1].area if "airfield-fillets" in self.out else 0.0
+
+    def arcs(self):
+        return self.out["airfield-taxiway-turn-arcs"][1] if "airfield-taxiway-turn-arcs" in self.out else box(0, 0, 0, 0)
+
+    def test_t_junction_rounds_both_inner_corners_and_adds_two_turn_arcs(self):
+        out = self.build([self.taxiway(1, [(-300, 0), (300, 0)]), self.taxiway(2, [(0, 0), (0, 300)])])
+        fillets = out["airfield-fillets"]
+        self.assertAlmostEqual(fillets[1].area, 2 * self.FILLET_AREA, delta=1.0)
+        self.assertEqual(len(fillets[1].geoms), 2)
+        self.assertEqual(fillets[1].intersection(self.pavement()).area, 0)        # only grass is added
+        self.assertEqual(fillets[0]["materialStatus"], "Estimated")
+        self.assertIn("0.75", fillets[0]["fillet"])
+        # Each inner corner sits at (+-9, 9); the arc touches both edges 13.5 m from it.
+        self.assertTrue(fillets[1].intersects(Point(9.5, 9.5)) and fillets[1].intersects(Point(-9.5, 9.5)))
+        self.assertFalse(fillets[1].intersects(Point(30, 9.5)))
+        arcs = self.arcs()
+        self.assertAlmostEqual(arcs.area, 2 * self.ARC_AREA, delta=2)                # two quarter turns, 0.6 m wide
+        self.assertAlmostEqual(arcs.bounds[0], -22.5, delta=.05)              # tangent to the line 22.5 m from the junction
+        self.assertAlmostEqual(arcs.bounds[3], 22.5, delta=.05)
+        self.assertEqual(out["airfield-taxiway-turn-arcs"][0]["cover"], "marking_yellow")
+        self.assertTrue(out["airfield-taxiway-turn-arcs"][0]["materialStatus"].startswith("Derived"))
+        straight = out["airfield-taxiway-markings"][1]
+        self.assertTrue(straight.contains(Point(0, 100)) and straight.contains(Point(100, 0)))   # the straight lines stay
+
+    def test_l_junction_and_crossing(self):
+        self.build([self.taxiway(1, [(0, 0), (300, 0)]), self.taxiway(2, [(0, 0), (0, 300)])])
+        self.assertAlmostEqual(self.fillet_area(), self.FILLET_AREA, delta=.5)       # one inner corner; the outer stays square
+        self.assertAlmostEqual(self.arcs().area, self.ARC_AREA, delta=1)
+        self.build([self.taxiway(1, [(-300, 0), (300, 0)]), self.taxiway(2, [(0, -300), (0, 300)])])
+        self.assertAlmostEqual(self.fillet_area(), 4 * self.FILLET_AREA, delta=1.5)
+        self.assertAlmostEqual(self.arcs().area, 4 * self.ARC_AREA, delta=6)
+
+    def test_oblique_exit_from_a_runway_gets_fillets_and_lead_off_arcs_tangent_to_the_runway(self):
+        runway = self.runway([(0, 0), (0, 2000)], None, wid=10)
+        exit_ = self.taxiway(11, [(0, 1000), (212, 1212)])
+        out = self.build([runway, exit_])
+        fillets, rw = out["airfield-fillets"][1], out["airfield-way-10"][1]
+        self.assertEqual(fillets.intersection(rw).area, 0)                            # the runway polygon is untouched
+        self.assertGreater(fillets.area, self.FILLET_AREA)
+        arcs = self.arcs()
+        self.assertGreater(arcs.area, 2 * 9)                                          # lead-off one way, lead-on the other
+        # The 45 degree turn (to the south) is tangent to the centre line 22.5 x tan(22.5 deg) = 9.3 m before the junction.
+        south = min(arcs.geoms, key=lambda g: g.bounds[1])
+        self.assertAlmostEqual(south.bounds[1], 1000 - 22.5 / math.tan(math.radians(67.5)), delta=.4)
+        self.assertLess(abs(south.bounds[0]), 1.0)
+        # The straight taxiway line stops at the runway edge; the arcs carry the paint onto the runway.
+        self.assertLess(out["airfield-taxiway-markings"][1].intersection(rw).area, 1.0)
+        self.assertGreater(arcs.intersection(rw).area, 10)
+
+    def test_lead_off_arcs_keep_off_the_white_markings(self):
+        runway = self.runway([(0, 0), (0, 2000)], "01/19", wid=10)
+        out = self.build([runway, self.taxiway(11, [(300, 100), (0, 100)])])            # ends on the centre line, in the numerals
+        white = union_all([poly for fid, (props, poly) in out.items() if props["cover"] == "marking"])
+        self.assertEqual(self.arcs().intersection(white).area, 0)
+        self.assertEqual(out["airfield-taxiway-markings"][1].intersection(white).area, 0)
+
+    def test_parallel_taxiways_are_not_bridged(self):
+        out = self.build([self.taxiway(1, [(-300, 0), (300, 0)]), self.taxiway(2, [(-300, 40), (300, 40)])])
+        self.assertNotIn("airfield-fillets", out)
+        self.assertNotIn("airfield-taxiway-turn-arcs", out)
+        out = self.build([self.taxiway(1, [(-300, 0), (300, 0)]), self.taxiway(2, [(-300, 40), (300, 40)]),
+                          self.taxiway(3, [(0, 0), (0, 40)])])                         # a connector between them
+        self.assertEqual(out["airfield-fillets"][1].intersection(box(30, -20, 300, 60)).area, 0)   # nothing away from it
+        self.assertLess(self.fillet_area(), 4 * 2 * self.FILLET_AREA)
+
+    def test_mapped_arcs_add_no_duplicate_arcs_and_the_pocket_between_them_is_filled(self):
+        def quarter(wid, sign):
+            points = [(sign * 60 * (1 - math.cos(math.radians(a))), 60 - 60 * math.sin(math.radians(a))) for a in range(0, 91, 10)]
+            return self.taxiway(wid, [(round(x, 3), round(y, 3)) for x, y in points])
+        # The connector comes south to (0, 60); two mapped arcs bend east and west into the taxiway along y = 0.
+        out = self.build([self.taxiway(1, [(-300, 0), (300, 0)]), self.taxiway(2, [(0, 300), (0, 60)]), quarter(3, 1), quarter(4, -1)])
+        self.assertNotIn("airfield-taxiway-turn-arcs", out)                           # the map already curves there
+        holes = [Polygon(r) for g in getattr(self.pavement(), "geoms", [self.pavement()]) for r in g.interiors]
+        self.assertTrue(holes and max(h.area for h in holes) < 1000)
+        fillets = out["airfield-fillets"][1]
+        for hole in holes:
+            self.assertTrue(fillets.buffer(.01).contains(hole.buffer(-.05)))
+        self.assertEqual(fillets.intersection(self.pavement()).area, 0)
+
+    def test_a_large_pocket_stays_grass(self):
+        # A square ring of taxiways 200 m on a side meeting at its corners: the 180 x 180 m island is not a pocket.
+        ring = [self.taxiway(1, [(0, 0), (200, 0)]), self.taxiway(2, [(200, 0), (200, 200)]),
+                self.taxiway(3, [(200, 200), (0, 200)]), self.taxiway(4, [(0, 200), (0, 0)])]
+        out = self.build(ring)
+        self.assertFalse(out["airfield-fillets"][1].intersects(Point(100, 100)))     # only the four inner corners
+        out = self.build(ring, config=dict(pocket_max_m2=1e6))
+        self.assertTrue(out["airfield-fillets"][1].contains(Point(100, 100)))
+
+    def test_switches_and_radii(self):
+        lines = [self.taxiway(1, [(-300, 0), (300, 0)]), self.taxiway(2, [(0, 0), (0, 300)])]
+        self.build(lines, config=dict(markings=False))
+        self.assertAlmostEqual(self.fillet_area(), 2 * self.FILLET_AREA, delta=1.0)    # fillets do not need markings
+        self.assertNotIn("airfield-taxiway-turn-arcs", self.out)
+        self.build(lines, config=dict(fillets=False))
+        self.assertNotIn("airfield-fillets", self.out)
+        self.assertIn("airfield-taxiway-turn-arcs", self.out)                             # arcs are paint, not a fillet
+        self.build(lines, config=dict(fillet_radius_m=20, turn_radius_m=30))
+        self.assertAlmostEqual(self.fillet_area(), 2 * 20 ** 2 * (1 - math.pi / 4), delta=1.5)
+        self.assertAlmostEqual(self.arcs().bounds[3], 30, delta=.05)
+        self.build(lines, config=dict(fillet_radius_m=0))
+        self.assertNotIn("airfield-fillets", self.out)
+
+    def test_short_branches_shrink_the_curves(self):
+        self.build([self.taxiway(1, [(-300, 0), (300, 0)]), self.taxiway(2, [(0, 0), (0, 20)])])   # 20 m stub
+        self.assertLess(self.arcs().bounds[3], 12)                                            # at most half the stub
+        self.assertLess(self.fillet_area(), 2 * self.FILLET_AREA)
+
+    def test_fillets_and_arcs_never_double_count_and_are_deterministic(self):
+        runway = self.runway([(0, 0), (0, 2000)], "01/19", wid=10)
+        layout = [runway, self.taxiway(11, [(0, 1000), (212, 1212)]), self.taxiway(12, [(300, 100), (300, 800)]),
+                  self.taxiway(13, [(300, 400), (0, 400)]), self.taxiway(14, [(0, 400), (-300, 400)])]
+        out = self.build(layout)
+        rows = sorted((prio - 3, poly.area, fid, props, poly) for fid, props, poly, prio in self.rows)
+        visible = {row[2]: vis for row, vis in disjoint_cover(rows, [])}
+        self.assertAlmostEqual(sum(v.area for v in visible.values()), union_all([r[4] for r in rows]).area, delta=1)
+        self.assertEqual(visible["airfield-fillets"].intersection(out["airfield-way-10"][1]).area, 0)
+        first = {k: v[1].wkb for k, v in out.items()}
+        second = {k: v[1].wkb for k, v in self.build(list(reversed(layout))).items()}
+        self.assertEqual(first, second)
+        priorities = {fid: prio for fid, _, _, prio in self.rows}
+        self.assertGreater(priorities["airfield-fillets"], priorities["airfield-way-10"])
+        self.assertGreater(priorities["airfield-fillets"], priorities["airfield-way-11"])
+
+    def test_nothing_changes_without_taxiway_junctions(self):
+        out = self.build([self.runway([(0, 0), (0, 2000)], "01/19", wid=10)])
+        self.assertFalse([f for f in out if "fillet" in f or "turn-arcs" in f])
