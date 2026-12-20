@@ -36,6 +36,7 @@ MANAGED = (
     "label",
     "wall_color",
     "basis",
+    "use",
     "facts",
 )
 
@@ -76,7 +77,9 @@ def _pinned(feature, models, notable=()):
     return None
 
 
-def apply(scene, path, window=None, facts=None, derive_context=False, notable=(), trace=None, reference=None):
+def apply(
+    scene, path, window=None, facts=None, derive_context=False, notable=(), trace=None, reference=None, use_property=None
+):
     """Rewrite `fabric` of every ordinary building of one district scene; returns the log kept in evidence.json.
 
     `window` is the district id, the `areas` key of the profile. The context comes from the profile's zones for the
@@ -92,6 +95,10 @@ def apply(scene, path, window=None, facts=None, derive_context=False, notable=()
     `facts` is the city's building facts file (a path, or a Facts the caller loaded once for every district). Its
     records are matched to this district's footprints (points outside the district's bbox are not counted), merged and
     read by the rules as in the build, and `fabric.facts` and `year_built` are written again.
+
+    The `use` a rule reads is the one the build read (see building_fabric.use_with_basis): a host's `use_hint`, else
+    the `fabric.use` the build recorded, else the property named by `use_property` (a dotted path, for scenes built
+    before the build recorded it), else the use of the map. The activity stage's own use is never read.
 
     `trace` (a fabric_changes.Changes) collects every change of family or context for the change table, and
     `reference` (a fabric_reference.Check) sees every building after the pass. Neither changes what the pass writes.
@@ -134,7 +141,7 @@ def apply(scene, path, window=None, facts=None, derive_context=False, notable=()
             if props.get(fact) is None:
                 missing[fact] += 1
         new = profile.decide(
-            window, context, props, forms.get(feature["id"]), feature["id"], supplied.get(feature["id"])
+            window, context, props, forms.get(feature["id"]), feature["id"], supplied.get(feature["id"]), use_property
         )
         if new.get("facts"):
             record_year(props, new["facts"], facts.sources)

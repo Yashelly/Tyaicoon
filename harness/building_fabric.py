@@ -192,13 +192,53 @@ def _holds(conditions, facts):
     return True
 
 
-def use_of(props):
-    """The use a rule can read: the register or activity use, else a host's use_hint, else the mapped use."""
-    for source in (props.get("activity"), props.get("use_hint")):
-        if isinstance(source, dict) and source.get("use") not in (None, "unknown"):
-            return source["use"]
-    value = props.get("use")
-    return value if isinstance(value, str) and value != "unknown" else None
+def _dig(props, path):
+    """The value at a dotted property path (`register.use`), or None."""
+    value = props
+    for part in path.split("."):
+        value = value.get(part) if isinstance(value, dict) else None
+    return value
+
+
+def _known(value):
+    return value if isinstance(value, str) and value and value != "unknown" else None
+
+
+def mapped_use_of(props):
+    """The use the map gives a building, as a pure function of properties that a finished scene keeps: the `use` the
+    build stored (it reads `building:use` before the type), else the use of the mapped building type. `unknown` is no
+    use. It is the same in a build and in a later pass, whatever stage ran in between."""
+    if "use" in props:
+        return _known(props["use"])
+    from .osm_activity import mapped_use
+
+    return _known(mapped_use(props.get("building_type")))
+
+
+def use_with_basis(props, use_property=None):
+    """(use, basis) the rules read, or (None, None). The order is the same in the build and in the refine pass, and
+    never reads the activity stage's own use (which is derived from the same map, later):
+
+    1. `supplied`: a host's `use_hint` (`{"use": ...}`, set in a stage before `architecture`), else the use the build
+       recorded in `fabric.use`, else the property the refine settings name (`use_property`, a dotted path such as
+       `register.use`; for scenes built before `fabric.use` existed);
+    2. `mapped`: the use of the map (see mapped_use_of)."""
+    hint = props.get("use_hint")
+    recorded = (props.get("fabric") or {}).get("use")
+    for value in (
+        hint.get("use") if isinstance(hint, dict) else None,
+        recorded.get("value") if isinstance(recorded, dict) else None,
+        _dig(props, use_property) if use_property else None,
+    ):
+        if _known(value):
+            return value, "supplied"
+    mapped = mapped_use_of(props)
+    return (mapped, "mapped") if mapped else (None, None)
+
+
+def use_of(props, use_property=None):
+    """The use a rule can read (see use_with_basis)."""
+    return use_with_basis(props, use_property)[0]
 
 
 class _Zone:
@@ -448,7 +488,7 @@ class Profile:
             self._chains[area] = tuple(chain)
         return self._chains[area]
 
-    def facts(self, context, props, form=None, supplied=None):
+    def facts(self, context, props, form=None, supplied=None, use_property=None):
         """The facts a rule reads. `supplied` are the facts from a facts file that stand for this building (see
         building_facts.resolve); they replace the mapped wall, floors and year and add finish and renovated.
         `finish_differs` and `floors_conflict` are derived: see the building guide."""
@@ -463,7 +503,7 @@ class Profile:
         finish = value("finish", None)
         facts = dict(
             kind=props.get("building_type"),
-            use=use_of(props),
+            use=use_of(props, use_property),
             context=context,
             wall=wall,
             height_m=props.get("height_m"),
@@ -504,12 +544,12 @@ class Profile:
             f"Add a rule whose when names the context, or list a rule under reviewed.allow"
         )
 
-    def decide(self, area, context, props, form=None, identifier=None, supplied=None):
+    def decide(self, area, context, props, form=None, identifier=None, supplied=None, use_property=None):
         """The fabric record of a building. `supplied` are the facts a facts file gave it, merged by
         building_facts.Facts.match (a mapped fact still wins over a weaker supplied one). The evidence of the deciding
         rule is the weakest of its own and that of the supplied facts its conditions read."""
         winners = resolve(props, supplied) if supplied else {}
-        facts = self.facts(context, props, form, winners)
+        facts = self.facts(context, props, form, winners, use_property)
         if context in self.reviewed_contexts:
             rule = self._reviewed_rule(area, context, facts, identifier)
         else:
@@ -531,6 +571,10 @@ class Profile:
         fabric = dict(family=family, context=context, roof=roof, rule=rule.id, evidence=evidence)
         if winners and getattr(supplied, "traced", False) and (basis := _basis(rule, winners)):
             fabric["basis"] = basis
+        use, use_basis = use_with_basis(props, use_property)
+        if use_basis == "supplied":
+            # Only what the finished scene cannot give back: the mapped use is recomputed from the map.
+            fabric["use"] = dict(value=use, basis=use_basis)
         if rule.review:
             fabric["review"] = True
         if form:

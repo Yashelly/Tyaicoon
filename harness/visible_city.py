@@ -60,7 +60,8 @@ def process(scene, key, profile, passes, facts=None, fabric=None):
 
 def fabric_options(settings, config, base, city):
     """The fabric pass keeps the contexts a joined atlas already carries and the notable buildings, unless the settings
-    say `"fabric_context": "derive"` or `"fabric_notable": "derive"`. The notable buildings come from the city facts
+    say `"fabric_context": "derive"` or `"fabric_notable": "derive"`. `fabric_use_property` names the building property
+    (a dotted path) that holds a supplied use in scenes built before the build recorded `fabric.use`. The notable buildings come from the city facts
     bundle: `notable_facts` (relative to the settings file), else `BASE/<city>-facts` when it exists."""
     modes = {}
     for name in ("fabric_context", "fabric_notable"):
@@ -68,6 +69,10 @@ def fabric_options(settings, config, base, city):
         if modes[name] not in ("keep", "derive"):
             raise ValueError(f"{name} must be 'keep' or 'derive'")
     options = dict(derive_context=modes["fabric_context"] == "derive", notable=set())
+    if (use_property := settings.get("fabric_use_property")) is not None:
+        if not isinstance(use_property, str) or not use_property or "" in use_property.split("."):
+            raise ValueError("fabric_use_property must be the dotted name of a building property, such as 'register.use'")
+        options["use_property"] = use_property
     if modes["fabric_notable"] == "keep":
         folder = facts_folder(settings, config, base, city)
         if settings.get("notable_facts") and not folder.is_dir():
