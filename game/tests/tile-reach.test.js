@@ -172,3 +172,11 @@ test('without a ceiling and without a limit every reach-only leaf is wanted, as 
   assert.deepEqual(capped.wanted(), ['0,0', '1,0', '2,0']);
   capped.manager.dispose();
 });
+
+test('reachManaged: false switches the policy off even under a ceiling', async () => {
+  const {manager, look, wanted} = fixture({options: {budgetBytes: 950, ceilingBytes: 2000, maxReachLeaves: 1, reachManaged: false}});
+  look(250);
+  assert.deepEqual(wanted(), ['0,0', '1,0', '2,0', '3,0', '4,0']);
+  assert.equal(manager.stats().reachWanted, undefined);
+  manager.dispose();
+});

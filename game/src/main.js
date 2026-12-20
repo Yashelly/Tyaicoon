@@ -2876,8 +2876,10 @@ async function openTiles(data, baseUrl, scene, primeView = () => null, onStreami
     idleUnloadMs: profile.idleUnloadSeconds * 1000, graceMs: profile.tileGraceSeconds * 1000,
     unloadFactor: profile.unloadRadiusFactor, maxParentLevel: profile.maxParentLevel, maxParentBuilds: profile.maxParentBuilds,
     maxHeavyBuilds: params.has('heavyBuilds') ? Number(params.get('heavyBuilds')) : profile.maxHeavyBuilds,
-    // ?reachLeaves=N overrides the profile's limit on leaves wanted only for the reach of a long street (comparisons).
-    maxReachLeaves: params.has('reachLeaves') ? Number(params.get('reachLeaves')) : profile.maxReachLeaves,
+    // ?reachLeaves=N overrides the profile's limit on leaves wanted only for the reach of a long street (comparisons);
+    // ?reachLeaves=off keeps every one and switches the budget and ceiling rules for them off.
+    maxReachLeaves: params.has('reachLeaves') && params.get('reachLeaves') !== 'off' ? Number(params.get('reachLeaves')) : params.get('reachLeaves') === 'off' ? Infinity : profile.maxReachLeaves,
+    reachManaged: params.get('reachLeaves') === 'off' ? false : undefined,
     heavyBuildBytes: params.has('heavyMb') ? Number(params.get('heavyMb')) * 1048576 : undefined, onEvent: flightRecorder?.record,
     startAllowanceBytes: (params.has('startAllowanceMb') ? Number(params.get('startAllowanceMb')) : profile.tileStartAllowanceMb) * 1048576,
     minShowMs: (params.has('minShow') ? Number(params.get('minShow')) : profile.tileMinShowSeconds) * 1000,
