@@ -1250,10 +1250,11 @@ async function loadViewer(data, baseUrl) {
       else renderer.render(yard ?? scene,camera);
     } finally { openingShot?.after(camera); }
   }
-  // Idle frame rate (device profile idleFrames): with the camera still, vehicles, water, fountains and far traffic
-  // redraw every nearMs or farMs instead of every road tick, so a view left open on a moving city costs less of the
-  // processor and graphics card. Any change of the camera's pose (orbit, flight, following a bus, a ride) restores
-  // the full rate at once. Off in captures, benchmarks and continuous runs, and with ?idle=0.
+  // Idle frame rate (device profile idleFrames): with the camera still, the scenery that animates on its own (water,
+  // fountains, HLOD and lamp-field fades, the far traffic boxes) redraws every nearMs or farMs instead of every road
+  // tick. Vehicles and transit keep the full beat: a still camera is usually someone watching the traffic (#45). Any
+  // change of the camera's pose (orbit, flight, following a bus, a ride) restores the full rate at once. Off in
+  // captures, benchmarks and continuous runs, and with ?idle=0.
   const idleFrames = !continuous && !perfFlags.shots && params.get('idle') !== '0' ? profile.idleFrames : null;
   const stillPosition = new THREE.Vector3(), stillQuaternion = new THREE.Quaternion();
   let stillSince = -Infinity;
@@ -1267,16 +1268,18 @@ async function loadViewer(data, baseUrl) {
     const near = camera.position.distanceTo(controls.target) <= idleFrames.nearMetres;
     return Math.max(ROAD_TICK_MS, near ? idleFrames.nearMs : idleFrames.farMs);
   }
-  // One beat for everything that animates on its own (water, fountains, vehicles, far traffic, fades): each used its
-  // own 40 ms timer, out of phase with the others, so a still view drew 40 to 50 frames a second instead of 25.
-  let lastBeat = -Infinity;
+  // One beat for everything that animates on its own: each used its own 40 ms timer, out of phase with the others, so a
+  // still view drew 40 to 50 frames a second instead of 25. Vehicles move on every beat (ROAD_TICK_MS); the scenery
+  // beat is a beat at the idle interval, so both always fall on the same frames.
+  let lastBeat = -Infinity, lastScenery = -Infinity;
   renderer.setAnimationLoop(time => {
     clock?.tick(time);
-    const interval = frameInterval(time);
-    const beat = time - lastBeat >= interval - 4;  // a few ms of slack: frames arrive at the display's own rate
+    const beat = time - lastBeat >= ROAD_TICK_MS - 4;  // a few ms of slack: frames arrive at the display's own rate
     if (beat) lastBeat = time;
-    if (beat && aquatic.water?.tick(time, camera, 0)) render();
-    if (beat && aquatic.fountains?.tick(time, camera, 0)) render();
+    const scenery = beat && time - lastScenery >= frameInterval(time) - 4;
+    if (scenery) lastScenery = time;
+    if (scenery && aquatic.water?.tick(time, camera, 0)) render();
+    if (scenery && aquatic.fountains?.tick(time, camera, 0)) render();
     const yard=fleetPreview?.tick(time);
     let moved=false;
     // Commit both fleets together; a newly available bus pose also invalidates
@@ -1308,17 +1311,17 @@ async function loadViewer(data, baseUrl) {
     }
     // A shadow cascade left for a later frame (cascades.js) is drawn on the next beat, not on a frame of its own.
     // Captures (no idleFrames) keep one cascade per frame, which settleShadows waits for.
-    if (cascades.pending() && (beat || !idleFrames)) dirty = true;
+    if (cascades.pending() && (beat || !idleFrames)) dirty = true;  // vehicle shadows: the vehicles' beat
     const postcard=window.__postcard?.player;
     if (!shadersReady) return;
     if (postcard) dirty=true;
-    if (beat && streaming.animating?.()) dirty = true;  // HLOD cross-fade or a lamp field blending in, on the beat
+    if (scenery && streaming.animating?.()) dirty = true;  // HLOD cross-fade or a lamp field blending in
     if (massing?.animating()) dirty = true;  // a building arriving (?arrive, massing-arrive.js)
     if (introRun?.active()) dirty = true;  // the opening sequence (intro.js)
     for (const box of streaming.fadingBoxes?.() ?? []) { cascades.invalidateBox(box); dirty = true; }  // fading shadows (3.1)
     if (farTraffic) farTraffic.group.visible=traffic.enabled();
     if (farTraffic?.group.visible && farTraffic.frame(camera, clock?.seconds() ?? 43200, sunVector, renderer.domElement.height, time,
-      clock?.speed ?? 0) && beat) { lastFarFrame = time; dirty = true; }
+      clock?.speed ?? 0) && scenery) { lastFarFrame = time; dirty = true; }
     // Let a stationary view shed hidden tiles after their grace period, even with the clock stopped.
     if (secrets?.animate(time)) dirty=true;
     if (visitEffect && visitEffect(controls.target, yard || introRun?.active() || !showBuildings.checked, time) === false) visitEffect = null;
