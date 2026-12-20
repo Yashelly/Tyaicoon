@@ -441,6 +441,32 @@ class ObjectsTest(unittest.TestCase):
         objects, summary = build([f for f in airfield() if f.role != "apron"] + big)
         self.assertLessEqual(len(of(objects, "mast")), ao.MAST_MAX_PER_APRON)
         self.assertGreater(summary["dropped"].get("mast over the apron cap", 0), 0)
+        xs = sorted(o["x"] for o in of(objects, "mast"))
+        self.assertLess(xs[0], -1500)                                              # thinned evenly: every side keeps its masts
+        self.assertGreater(xs[-1], 1500)
+
+    def test_synthetic_masts_keep_clear_of_runways_and_the_strip_to_a_parallel_taxiway(self):
+        features = [line("w1", "runway", [(-900, 0), (900, 0)], aeroway="runway", width="45"),
+                    line("w2", "taxiway", [(-900, -170), (900, -170)], aeroway="taxiway"),
+                    area("w5", "apron", -600, -400, 600, 30, aeroway="apron")]                 # the apron reaches the runway
+        objects, summary = build(features)
+        runway = features[0].geometry.buffer(22.5)
+        for m in of(objects, "mast"):
+            self.assertGreaterEqual(runway.distance(Point(m["x"], m["y"])), ao.MAST_RUNWAY_CLEAR_M - 1e-6)
+            self.assertFalse(-165 < m["y"] < -22.5 and abs(m["x"]) < 900, "between the runway and its taxiway")
+        self.assertGreater(summary["dropped"].get("mast spot near a runway", 0) + summary["dropped"].get("mast spot between a runway and its parallel taxiway", 0), 0)
+
+    def test_a_windsock_never_stands_on_pavement_or_a_building(self):
+        objects, _ = build(airfield())
+        pavement = airfield()[0].geometry.buffer(22.5).union(airfield()[1].geometry.buffer(9))
+        for o in of(objects, "windsock"):
+            self.assertFalse(pavement.intersects(Point(o["x"], o["y"]).buffer(1.0)), o["id"])
+        # a building where the first choice falls: the windsock moves outward or to the other side, it is not put on it
+        blocked = {"inside a building": [box(-700, -120, -200, -40), box(-700, 40, -200, 120)]}
+        objects, summary = build(airfield(), blocked=blocked)
+        for o in of(objects, "windsock"):
+            for g in blocked["inside a building"]:
+                self.assertFalse(g.intersects(Point(o["x"], o["y"])), o["id"])
 
     def test_a_mapped_mast_is_kept_as_observed_and_synthetic_ones_keep_away_from_it(self):
         mapped = node("n9", "mast", 0, -200, man_made="mast", **{"tower:type": "lighting"}, height="30")
@@ -455,8 +481,7 @@ class ObjectsTest(unittest.TestCase):
         socks = of(self.objects, "windsock")
         self.assertEqual(len(socks), 2)
         near = [s for s in socks if ao.STATUSES[s["status"]] == "Synthetic"][0]
-        self.assertGreater(abs(near["y"]), 22.5)
-        self.assertLess(abs(near["y"]), 22.5 + ao.WINDSOCK_OFFSET_M + 1)
+        self.assertAlmostEqual(abs(near["y"]), ao.WINDSOCK_SIDE_M, delta=1)              # beside the touchdown zone, 80 m from the centre line
         objects, _ = build(extra=[node("n7", "windsock", -600, 40, aeroway="windsock")])
         self.assertEqual([ao.STATUSES[o["status"]] for o in of(objects, "windsock")], ["Observed"])        # the mapped one covers the end
 
@@ -468,10 +493,24 @@ class ObjectsTest(unittest.TestCase):
         objects, summary = build(airfield(extra=far), bounds=(-40000, -3000, 40000, 3000))
         self.assertEqual(len(of(objects, "fence")), 0)                       # not near any pavement
         self.assertGreater(summary["dropped"]["fence away from the airfield"], 0)
-        ring = [line("w71", "fence", [(-6000, 300), (6000, 300)], barrier="fence"),
-                line("w72", "fence", [(-900, -400), (900, -400)], barrier="fence")]
-        objects, summary = build(airfield(extra=ring), bounds=(-40000, -3000, 40000, 3000))
-        self.assertLessEqual(len(of(objects, "fence")), ao.FENCE_MAX_ROWS + len(ring))
+
+    def test_fence_pieces_depend_on_their_way_alone_and_follow_the_aerodrome_outline(self):
+        outline = area("w80", "aerodrome", -1000, -500, 1000, 100, aeroway="aerodrome")
+        own = [line("w71", "fence", [(-900, 80), (900, 80)], barrier="fence")]                      # on the outline's edge
+        strays = [line("w72", "fence", [(-900, 400), (900, 400)], barrier="fence"),                 # 300 m away, near no outline
+                  line("w73", "fence", [(-5000, 90), (5000, 90)], barrier="fence")]                 # runs on far outside it
+        objects, summary = build(airfield(extra=[outline, *own, *strays]), {}, bounds=(-40000, -3000, 40000, 3000))
+        ids = {o["id"] for o in of(objects, "fence")}
+        self.assertTrue(any(i.startswith("fence-w71-") for i in ids))
+        self.assertFalse(any(i.startswith("fence-w72-") for i in ids), "a fence away from the outline is not the aerodrome's")
+        far_pieces = [o for o in of(objects, "fence") if o["id"].startswith("fence-w73-")]
+        self.assertTrue(all(abs(o["x"]) <= 1000 + ao.FENCE_OUTLINE_TOL_M + ao.FENCE_PIECE_M for o in far_pieces))
+        self.assertEqual(summary["fence"]["basis"], "aerodrome outline")
+        # the same way gives the same pieces whatever else is mapped
+        alone, _ = build(airfield(extra=[outline, *own]), {}, bounds=(-40000, -3000, 40000, 3000))
+        again = {o["id"]: (round(o["x"], 3), round(o["y"], 3)) for o in of(alone, "fence") if o["id"].startswith("fence-w71-")}
+        with_others = {o["id"]: (round(o["x"], 3), round(o["y"], 3)) for o in of(objects, "fence") if o["id"].startswith("fence-w71-")}
+        self.assertEqual(again, with_others)
 
     def test_nothing_is_made_without_features_and_a_config_error_names_the_key(self):
         self.assertEqual(ao.airfield_objects([], {}, BIG, None)[0], [])
@@ -481,6 +520,82 @@ class ObjectsTest(unittest.TestCase):
             ao.objects_enabled({"objects": "no"})
         self.assertFalse(ao.objects_enabled({"objects": False}))
         self.assertTrue(ao.objects_enabled({}))
+
+
+class ReviewFindingsTest(unittest.TestCase):
+    """Regression tests of the review of the objects branch (one per finding)."""
+
+    def wgs84(self, x, y):
+        return (x / 111320.0 / math.cos(math.radians(39.0)) - 2.0, y / 110574.0 + 39.0)
+
+    def test_two_jet_bridges_sharing_a_rotunda_node_stay_two_and_a_tower_mapped_twice_is_one(self):
+        shared = [line("w50", "jet_bridge", [(0, -335), (-4, -307)], aeroway="jet_bridge"),
+                  line("w51", "jet_bridge", [(0, -335), (6, -307)], aeroway="jet_bridge")]
+        tower = [node("n40", "tower", 150, -372, aeroway="control_tower"), area("w41", "tower", 149, -373.5, 151, -371.5, building="control_tower")]
+        objects, _ = build(airfield(bridges=()), {}, extra=shared + tower)
+        rows = ao.dedupe_rows(ao.encode(objects, self.wgs84))
+        kinds = [ao.KINDS[r[3]] for r in rows]
+        self.assertEqual(kinds.count("jetbridge"), 2)
+        towers = [r for r in rows if ao.KINDS[r[3]] == "tower"]
+        self.assertEqual([r[0] for r in towers], ["tower-w41"])                         # the way over the node
+
+    def test_a_jet_bridge_mapped_as_an_area_is_drawn_and_a_node_is_counted_as_dropped(self):
+        objects, summary = build(airfield(bridges=()), {}, extra=[
+            area("w52", "jet_bridge", -3, -335, 3, -307, aeroway="jet_bridge"), node("n53", "jet_bridge", 40, -320, aeroway="jet_bridge")])
+        bridges = of(objects, "jetbridge")
+        self.assertEqual(len(bridges), 1)
+        self.assertAlmostEqual(bridges[0]["p"][0], 28.0, delta=0.5)                     # the long axis of the rectangle
+        self.assertEqual(summary["dropped"]["jet bridge mapped as a node: no direction"], 1)
+
+    def test_vehicles_do_not_depend_on_the_window_that_shows_them(self):
+        whole, _ = build(airfield(), {"equipment_share": 1.0})
+        window = (-80, -3000, 3000, 3000)
+        part, _ = build(airfield(), {"equipment_share": 1.0}, bounds=window)
+        keep = lambda items: {o["id"]: (round(o["x"], 2), round(o["y"], 2)) for o in items if window[0] <= o["x"] <= window[2]}
+        self.assertEqual(keep(part), keep(whole))                                       # bowsers and buses included
+        self.assertTrue(any(o["kind"] in ("bowser", "bus") for o in part))
+
+    def test_a_partial_apron_relation_is_built_from_the_members_present_and_clipped_to_the_window(self):
+        import xml.etree.ElementTree as ET
+
+        from harness.airfield_features import _partial_area
+
+        way = ET.Element("way", id="1")
+        for ref in ("1", "2", "3"):
+            ET.SubElement(way, "nd", ref=ref)
+        rel = ET.Element("relation", id="9")
+        ET.SubElement(rel, "member", type="way", ref="1", role="outer")
+        ET.SubElement(rel, "member", type="way", ref="2", role="outer")             # not in the extract
+        nodes = {"1": (0.0, 0.0), "2": (0.002, 0.0), "3": (0.002, 0.002)}
+        area_ = _partial_area(rel, {"1": way}, nodes, lambda x, y: (x * 1e5, y * 1e5), (0.0, 0.0, 0.0015, 0.0015))
+        self.assertIsNotNone(area_)
+        self.assertLessEqual(area_.bounds[2], 150.0 + 1e-6)                             # clipped to the window
+        self.assertGreater(area_.area, 1000)
+
+    def test_a_street_lamp_on_a_mapped_mast_is_left_to_the_airfield(self):
+        lamps = [{"type": "Feature", "geometry": {"type": "Point", "coordinates": [-2.0, 39.0]}},
+                 {"type": "Feature", "geometry": {"type": "Point", "coordinates": [-2.0, 39.01]}}]
+        kept = ao.without_mast_lamps(lamps, [(-2.0, 39.00002)])
+        self.assertEqual(len(kept), 1)
+        self.assertIs(ao.without_mast_lamps(lamps, [(-1.0, 40.0)]), lamps)               # nothing near: the very same list
+        self.assertIs(ao.without_mast_lamps(lamps, []), lamps)
+
+    def test_a_derived_lead_in_never_runs_under_another_stands_aircraft(self):
+        taxi = [line("w1", "taxilane", [(-200, 0), (200, 0)], aeroway="taxilane")]
+        column = [node("n1", "stand", 0, 30, aeroway="parking_position", ref="1", maxspan="24"),
+                  node("n2", "stand", 0, 58, aeroway="parking_position", ref="2", maxspan="24")]     # beyond the first, in its line
+        stands, _ = derive_stands(column, [(f.geometry, 15) for f in taxi], [])
+        by = {s.ref: s for s in stands}
+        self.assertTrue(by["2"].lead_shortened)
+        for s in stands:
+            for other in stands:
+                if other is not s:
+                    self.assertFalse(envelope(other).intersects(s.lead), (s.ref, other.ref))
+
+    def test_a_fence_piece_on_a_falling_slope_is_not_buried(self):
+        # the game side is tested in game/tests/airfield-objects.test.js; here the rows carry the heading of the way
+        objects, _ = build(airfield(extra=[line("w60", "fence", [(-100, 60), (100, 60)], barrier="fence")]))
+        self.assertTrue(any(o["id"].startswith("fence-w60-") for o in of(objects, "fence")))
 
 
 class RowsTest(unittest.TestCase):

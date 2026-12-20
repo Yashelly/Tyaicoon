@@ -90,7 +90,8 @@ TOWER_SHAFT_RATIO, TOWER_SHAFT_MIN_M, TOWER_SHAFT_MAX_M = 0.20, 4.5, 9.0     # s
 TOWER_CAB_RATIO, TOWER_CAB_MIN_M, TOWER_CAB_MAX_M = 0.30, 7.5, 14.0          # cab width / height
 # Windsock.
 WINDSOCK_POLE_M, WINDSOCK_SOCK_M = 8.0, 3.6
-WINDSOCK_TDZ_M, WINDSOCK_OFFSET_M, WINDSOCK_COVER_M = 300.0, 30.0, 200.0
+WINDSOCK_TDZ_M, WINDSOCK_COVER_M = 300.0, 200.0
+WINDSOCK_SIDE_M, WINDSOCK_MIN_EDGE_M, WINDSOCK_STEP_M, WINDSOCK_CLEAR_M, WINDSOCK_TRIES = 80.0, 30.0, 25.0, 4.0, 8
 WINDSOCK_MIN_RUNWAY_M = 300.0                       # a scrap of a runway way gets none
 WINDSOCK_YAW_DEG = 20.0                             # the sock points along the runway, turned by up to this by the seed
 # Jet bridge.
@@ -100,9 +101,11 @@ JET_REACH_M = 40.0                                  # a stand within this of a b
 MAST_REACH_M, MAST_HEIGHT_M, MAST_HEADS = 60.0, 25.0, 4
 MAST_SPACING_M, MAST_INSET_M, MAST_TAXI_CLEAR_M, MAST_COVER_M = 60.0, 7.0, 35.0, 40.0
 MAST_MAX_PER_APRON, MAST_MIN_APRON_M2 = 24, 8000.0
+MAST_RUNWAY_CLEAR_M = 75.0                          # a synthetic mast stands at least this far from a runway's edge
+MAST_STRIP_REACH_M, MAST_STRIP_MIN_TAXI_M, PARALLEL_DEG = 300.0, 100.0, 20.0
 MAST_AIM_REACH_M = 150.0                            # a mast is aimed at a stand this near, else into the apron
 # Fence.
-FENCE_REACH_M, FENCE_HEIGHT_M, FENCE_PIECE_M, FENCE_MAX_ROWS = 200.0, 2.4, 24.0, 1500
+FENCE_REACH_M, FENCE_HEIGHT_M, FENCE_PIECE_M, FENCE_OUTLINE_TOL_M = 200.0, 2.4, 24.0, 30.0
 FENCE_MIN_M = 6.0
 # Ground equipment.
 EQUIPPED_SHARE = 0.6
@@ -135,8 +138,9 @@ AIRFIELD_REACH_M = 800.0                            # a fire station further fro
 APRON_TOLERANCE_M = 0.3
 TAXI_MARGIN_M = 0.5
 MARGIN_M = 0.0                                      # objects belong to the window they stand in
-DUPLICATE_M = {"mast": 2.0}
+DUPLICATE_M = {"mast": 2.0, "tower": 25.0, "jetbridge": 0.0}   # jet bridges are never merged by distance: two can share a rotunda node
 DEDUPE_M = 1.0
+MAST_LAMP_MATCH_M = 4.0                             # a street lamp this near a mapped airfield mast is the same fixture
 FAR_KINDS = ("tower", "mast")                       # what stays loaded at a distance
 FAR_MAX_ROWS = 64
 FAR_CLUSTER_M = 2500.0
@@ -290,7 +294,11 @@ def _towers(layer, features, runway_m, blocked, runways, summary):
         summary["towers"].append(record)
 
 
-def _windsocks(layer, features, runways):
+def _windsocks(layer, features, runways, pavement=None, blocked=None):
+    """Mapped windsocks, then one Synthetic per runway: beside the touchdown zone, WINDSOCK_SIDE_M from the centre line (a
+    further WINDSOCK_STEP_M at a time when that is on pavement or a blocked area, on either side), unless a mapped one
+    is within WINDSOCK_COVER_M of the spot. Nothing is placed on the runway's pavement, a taxiway, an apron or a
+    building."""
     mapped = []
     for feature in features:
         if feature.role == "windsock":
@@ -307,13 +315,24 @@ def _windsocks(layer, features, runways):
         s = min(WINDSOCK_TDZ_M, line.length / 2)
         base = line.interpolate(s)
         d = _tangent(line, s)
-        side = 1 if _hash("windsock-side", key) % 2 == 0 else -1
-        off = width / 2 + WINDSOCK_OFFSET_M
-        x, y = base.x - d[1] * side * off, base.y + d[0] * side * off
-        if any(math.hypot(p.x - x, p.y - y) <= WINDSOCK_COVER_M for p in mapped):
+        first = 1 if _hash("windsock-side", key) % 2 == 0 else -1
+        spot = None
+        for k in range(WINDSOCK_TRIES):
+            side = first if k % 2 == 0 else -first
+            off = max(WINDSOCK_SIDE_M, width / 2 + WINDSOCK_MIN_EDGE_M) + (k // 2) * WINDSOCK_STEP_M
+            x, y = base.x - d[1] * side * off, base.y + d[0] * side * off
+            shape = Point(x, y).buffer(WINDSOCK_CLEAR_M)
+            if (pavement is not None and pavement.intersects(shape)) or (blocked and blocked.hit(shape)):
+                continue
+            spot = (x, y)
+            break
+        if spot is None:
+            layer.dropped["windsock beside a runway: no free spot"] += 1
+            continue
+        if any(math.hypot(p.x - spot[0], p.y - spot[1]) <= WINDSOCK_COVER_M for p in mapped):
             continue
         turn = ((_hash("windsock", key) % 1000) / 1000.0 * 2 - 1) * WINDSOCK_YAW_DEG
-        layer.add(f"windsock-r{key.lstrip('w')}", "windsock", x, y, _bearing(d) + turn, (WINDSOCK_POLE_M, WINDSOCK_SOCK_M, None),
+        layer.add(f"windsock-r{key.lstrip('w')}", "windsock", spot[0], spot[1], _bearing(d) + turn, (WINDSOCK_POLE_M, WINDSOCK_SOCK_M, None),
                   SYNTHETIC, ESTIMATED)
 
 
@@ -322,13 +341,38 @@ def _tangent(line, s):
     return _unit(b.x - a.x, b.y - a.y)
 
 
+def _bridge_line(geometry):
+    """The centre line of a mapped jet bridge: a way as it is, an area (or a closed way) by the long axis of its minimum
+    rotated rectangle. None for a point or anything else."""
+    if geometry.geom_type == "LineString" and geometry.is_closed and len(geometry.coords) >= 4:
+        geometry = Polygon(geometry.coords)
+    if geometry.geom_type == "MultiPolygon":
+        geometry = max(geometry.geoms, key=lambda g: g.area)
+    if geometry.geom_type == "Polygon":
+        rect = geometry.minimum_rotated_rectangle
+        if rect.geom_type != "Polygon":
+            return None
+        c = list(rect.exterior.coords)
+        e1, e2 = (c[1][0] - c[0][0], c[1][1] - c[0][1]), (c[2][0] - c[1][0], c[2][1] - c[1][1])
+        (a, b) = ((c[1], c[2]), (c[3], c[0])) if math.hypot(*e1) >= math.hypot(*e2) else ((c[0], c[1]), (c[2], c[3]))
+        return LineString([((a[0][0] + a[1][0]) / 2, (a[0][1] + a[1][1]) / 2), ((b[0][0] + b[1][0]) / 2, (b[0][1] + b[1][1]) / 2)])
+    return geometry if geometry.geom_type == "LineString" else None
+
+
 def _jet_bridges(layer, features, terminals):
-    """Mapped jet bridges as rows; returns [(id, rotunda point, cab point)] for the contact stand test."""
+    """Mapped jet bridges as rows; returns [(id, rotunda point, cab point)] for the contact stand test. A bridge mapped as
+    an area is drawn along its long axis; one mapped as a node has no direction and is counted as dropped."""
     found = []
     for feature in features:
-        if feature.role != "jet_bridge" or feature.geometry.geom_type != "LineString":
+        if feature.role != "jet_bridge":
             continue
-        line = feature.geometry
+        if feature.geometry.geom_type == "Point":
+            layer.dropped["jet bridge mapped as a node: no direction"] += 1
+            continue
+        line = _bridge_line(feature.geometry)
+        if line is None:
+            layer.dropped["jet bridge geometry is not a way or an area"] += 1
+            continue
         if not JET_MIN_M <= line.length <= JET_MAX_M:
             layer.dropped["jet bridge length out of range"] += 1
             continue
@@ -384,6 +428,7 @@ def _masts(layer, features, aprons, taxi, runway_lines, zones, blocked, summary,
     summary["masts"]["mapped"] = len(mapped)
     spacing = float(summary["config"]["mast_spacing_m"])
     height = float(summary["config"]["mast_height_m"])
+    runway_edges = union_all([line.buffer(w / 2) for _, line, w, _ in runway_lines] or [Polygon()])
     placed = 0
     for apron_id, apron in aprons:
         if apron.area < MAST_MIN_APRON_M2:
@@ -397,7 +442,7 @@ def _masts(layer, features, aprons, taxi, runway_lines, zones, blocked, summary,
         start = min(range(len(coords)), key=lambda i: coords[i])                 # the lowest vertex, so the walk is the same every time
         ring = LineString(coords[start:] + coords[:start] + [coords[start]])
         count = max(1, int(ring.length // spacing))
-        n = 0
+        candidates = []
         for k in range(count):
             q = ring.interpolate(ring.length * k / count)
             spot = Point(q.x, q.y)
@@ -406,6 +451,12 @@ def _masts(layer, features, aprons, taxi, runway_lines, zones, blocked, summary,
                 continue
             if any(math.hypot(p.x - q.x, p.y - q.y) <= MAST_COVER_M for p in mapped):
                 continue
+            if not runway_edges.is_empty and runway_edges.distance(spot) < MAST_RUNWAY_CLEAR_M:
+                layer.dropped["mast spot near a runway"] += 1
+                continue
+            if _between_runway_and_taxiway(spot, runway_lines, taxi):
+                layer.dropped["mast spot between a runway and its parallel taxiway"] += 1
+                continue
             if zones.hits(spot.buffer(1.0)):
                 layer.dropped["mast spot in a stand"] += 1
                 continue
@@ -413,42 +464,81 @@ def _masts(layer, features, aprons, taxi, runway_lines, zones, blocked, summary,
             if reason:
                 layer.dropped[f"mast spot {reason}"] += 1
                 continue
-            if n >= MAST_MAX_PER_APRON:
-                layer.dropped["mast over the apron cap"] += 1
-                continue
-            if layer.add(f"mast-a{apron_id}-{k}", "mast", q.x, q.y, _aim(spot, stands, aprons), (height, MAST_HEADS, None), SYNTHETIC, ESTIMATED):
-                n += 1
+            candidates.append((k, q))
+        if len(candidates) > MAST_MAX_PER_APRON:               # thin evenly round the apron, never cut the walk short
+            keep = {int(i * len(candidates) / MAST_MAX_PER_APRON) for i in range(MAST_MAX_PER_APRON)}
+            layer.dropped["mast over the apron cap"] += len(candidates) - len(keep)
+            candidates = [c for i, c in enumerate(candidates) if i in keep]
+        for k, q in candidates:
+            if layer.add(f"mast-a{apron_id}-{k}", "mast", q.x, q.y, _aim(Point(q.x, q.y), stands, aprons), (height, MAST_HEADS, None), SYNTHETIC, ESTIMATED):
                 placed += 1
     summary["masts"]["synthetic"] = placed
 
 
+def _between_runway_and_taxiway(spot, runway_lines, taxi):
+    """Whether `spot` lies in the strip between a runway and a taxiway that runs parallel to it (within
+    PARALLEL_DEG): its feet on the two centre lines are further from each other than the spot is from either."""
+    for _, runway, _, _ in runway_lines:
+        if runway.distance(spot) > MAST_STRIP_REACH_M:
+            continue
+        pr = runway.interpolate(runway.project(spot))
+        for line, _ in taxi:
+            if line.distance(spot) > MAST_STRIP_REACH_M or line.length < MAST_STRIP_MIN_TAXI_M:
+                continue
+            pt = line.interpolate(line.project(spot))
+            gap = math.hypot(pr.x - pt.x, pr.y - pt.y)
+            if gap < 1e-6 or abs(math.hypot(pr.x - spot.x, pr.y - spot.y) + math.hypot(pt.x - spot.x, pt.y - spot.y) - gap) > 3.0:
+                continue
+            a, b = _tangent(runway, runway.project(spot)), _tangent(line, line.project(spot))
+            if abs(a[0] * b[0] + a[1] * b[1]) >= math.cos(math.radians(PARALLEL_DEG)):
+                return True
+    return False
+
+
 def _fence(layer, features, pavement, summary):
-    reach = pavement.buffer(FENCE_REACH_M) if pavement is not None and not pavement.is_empty else None
-    pieces = []
+    """Mapped `barrier=fence` that belongs to the aerodrome: where an `aeroway=aerodrome` outline is mapped, the pieces
+    within FENCE_OUTLINE_TOL_M of it; otherwise the pieces within FENCE_REACH_M of the pavement. A way is cut into pieces
+    of about FENCE_PIECE_M from its own start, so the ids and positions of its pieces depend on the way alone, never on
+    the window or on what else is mapped; a piece stays when its middle is in the zone."""
+    outlines = [f.geometry for f in features if f.role == "aerodrome" and f.geometry.geom_type in {"Polygon", "MultiPolygon"}]
+    if outlines:
+        zone, basis = union_all([g.boundary for g in outlines]).buffer(FENCE_OUTLINE_TOL_M), "aerodrome outline"
+    elif pavement is not None and not pavement.is_empty:
+        zone, basis = pavement.buffer(FENCE_REACH_M), "reach of the pavement"
+    else:
+        zone, basis = None, "no pavement"
+    ways = pieces = 0
+    total = 0.0
     for feature in features:
         if feature.role != "fence":
             continue
         parts = feature.geometry.geoms if feature.geometry.geom_type == "MultiLineString" else [feature.geometry]
+        height = _within(length_m(feature.tags.get("height")), *FENCE_RANGE_M)
         for n, line in enumerate(parts):
             if line.geom_type != "LineString" or line.length < FENCE_MIN_M:
                 continue
-            if reach is None or not line.intersects(reach):
+            if zone is None or not line.intersects(zone):
                 layer.dropped["fence away from the airfield"] += 1
                 continue
-            pieces.append((f"{feature.id}" + (f"-{n}" if len(parts) > 1 else ""), line, _within(length_m(feature.tags.get("height")), *FENCE_RANGE_M)))
-    total = sum(line.length for _, line, _ in pieces)
-    piece_m = max(FENCE_PIECE_M, total / FENCE_MAX_ROWS)
-    rows = 0
-    for key, line, height in pieces:
-        count = max(1, int(math.ceil(line.length / piece_m)))
-        each = line.length / count
-        for i in range(count):
-            a = line.interpolate(i * each)
-            d = _tangent(line, (i + .5) * each)
-            if layer.add(f"fence-{key}-{i}", "fence", a.x, a.y, _bearing(d), (round(each, 2), round(height or FENCE_HEIGHT_M, 1), None),
-                         OBSERVED, OBSERVED if height else ESTIMATED):
-                rows += 1
-    summary["fence"] = dict(ways=len(pieces), pieces=rows, pieceM=round(piece_m, 1), lengthM=round(total))
+            key = f"{feature.id}" + (f"-{n}" if len(parts) > 1 else "")
+            count = max(1, int(math.ceil(line.length / FENCE_PIECE_M)))
+            each = line.length / count
+            used = 0
+            for i in range(count):
+                if not zone.contains(line.interpolate((i + .5) * each)):
+                    continue
+                a = line.interpolate(i * each)
+                d = _tangent(line, (i + .5) * each)
+                if layer.add(f"fence-{key}-{i}", "fence", a.x, a.y, _bearing(d), (round(each, 2), round(height or FENCE_HEIGHT_M, 1), None),
+                             OBSERVED, OBSERVED if height else ESTIMATED):
+                    pieces += 1
+                    used += 1
+                    total += each
+            if used:
+                ways += 1
+            else:
+                layer.dropped["fence way outside the aerodrome zone"] += 1
+    summary["fence"] = dict(ways=ways, pieces=pieces, pieceM=FENCE_PIECE_M, lengthM=round(total), basis=basis)
 
 
 def _service_candidates(stand, kind, contact):
@@ -539,25 +629,23 @@ def _stand_objects(layer, stands, contact_ids, aprons, apron_ok, taxi_zone, lead
             if _park_first(layer, stand, kind, keep_out, placed, apron_ok, blocked, f"{kind}-{stand.id}", summary):
                 counts[stand.id] += 1
     summary["stands"].update(equipped=equipped, equippedShare=share, remote=remote, light=light)
-    # Per apron: fuel bowsers (one for every BOWSER_EVERY_N equipped stands) and apron buses (one for every BUS_EVERY_N
-    # remote ones), parked at equipped stands.
+    # Per apron: fuel bowsers and apron buses at equipped stands chosen by a hash of the stand id alone (one stand in
+    # BOWSER_EVERY_N, one remote stand in BUS_EVERY_N), so a window picks the same ones as any other; an apron whose
+    # stands all miss still gets the bowser of its lowest hash. All stands of the apron as mapped take part, whether
+    # their window shows them or not: vehicles outside the window are placed, then not kept.
     by_apron = {}
     for stand, contact in chosen:
         apron = next((i for i, a in enumerate(aprons) if a.buffer(5.0).contains(Point(stand.xy))), None)
         by_apron.setdefault(apron, []).append((stand, contact))
-    for apron, members in sorted(by_apron.items(), key=lambda kv: (kv[1][0][0].id, kv[0] is None)):
-        want = min(BOWSER_MAX, max(1, int(math.ceil(len(members) / BOWSER_EVERY_N))))
-        ordered = sorted(members, key=lambda m: _hash("bowser", m[0].id))
-        gone = 0
-        for stand, contact in ordered:
-            if gone >= want:
-                break
+    for apron, members in sorted(by_apron.items(), key=lambda kv: (kv[0] is None, kv[0] or 0)):
+        ranked = sorted(members, key=lambda m: (_hash("bowser", m[0].id), m[0].id))
+        wanted = [m for m in ranked if _hash("bowser", m[0].id) % BOWSER_EVERY_N == 0][:BOWSER_MAX] or ranked[:1]
+        for stand, _ in wanted:
             if _park_first(layer, stand, "bowser", keep_out, placed, apron_ok, blocked, f"bowser-{stand.id}", summary):
-                gone += 1
                 counts[stand.id] += 1
-        remote_members = sorted([m for m in members if not m[1]], key=lambda m: m[0].id)
-        for index, (stand, _) in enumerate(remote_members):
-            if index % BUS_EVERY_N == 0 and _park_first(layer, stand, "bus", keep_out, placed, apron_ok, blocked, f"bus-{stand.id}", summary):
+        for stand, contact in sorted(members, key=lambda m: m[0].id):
+            if not contact and _hash("bus", stand.id) % BUS_EVERY_N == 0 and \
+                    _park_first(layer, stand, "bus", keep_out, placed, apron_ok, blocked, f"bus-{stand.id}", summary):
                 counts[stand.id] += 1
     histogram = Counter(min(n, 5) for n in counts.values())
     summary["stands"]["vehiclesPerStand"] = {str(k): histogram[k] for k in sorted(histogram)}
@@ -583,9 +671,6 @@ def _clear(shape, keep_out, placed, apron_ok, blocked):
 def _park_first(layer, stand, kind, keep_out, placed, apron_ok, blocked, key, summary):
     """Park `kind` at the first free candidate of `_service_candidates` (the footprint clear of every keep-out). A vehicle
     with no free candidate is dropped and counted under the reason that blocked most of them."""
-    if not layer.inside(stand.xy[0], stand.xy[1]):
-        layer.dropped["outside the area"] += 1
-        return None
     reasons = Counter()
     for zone, f, l, yaw, length, width, carts in _service_candidates(stand, kind, False):
         x, y = stand.to_world(f, l)
@@ -601,8 +686,10 @@ def _park_first(layer, stand, kind, keep_out, placed, apron_ok, blocked, key, su
         if kind == "baggage":
             b = math.radians(bearing)
             px, py = x + math.sin(b) * (length / 2 - VEHICLES["tug"][0] / 2), y + math.cos(b) * (length / 2 - VEHICLES["tug"][0] / 2)
-        summary["slots"].setdefault(kind, Counter())[zone] += 1
-        return layer.add(key, kind, px, py, bearing, (carts, None, None) if carts else (None, None, None), SYNTHETIC, SYNTHETIC, shape)
+        item = layer.add(key, kind, px, py, bearing, (carts, None, None) if carts else (None, None, None), SYNTHETIC, SYNTHETIC, shape)
+        if item:
+            summary["slots"].setdefault(kind, Counter())[zone] += 1
+        return item
     top = reasons.most_common(1)[0][0] if reasons else "no candidate"
     layer.dropped[f"{kind} no free slot, mostly {top}"] += 1
     summary["dropBuckets"].setdefault(kind, Counter())[_bucket(top)] += 1
@@ -660,6 +747,7 @@ def airfield_objects(features, config=None, bounds=None, blocked=None, debug=Non
         byHeadingStatus=dict(Counter(s.heading_status for s in stands)), bySizeClass=dict(sorted(Counter(s.cls for s in stands).items())),
         bySizeStatus=dict(Counter(s.size_status for s in stands)), byLeadStatus=dict(Counter(s.lead_status for s in stands)),
         byHeadingRule=dict(sorted(Counter(s.heading_rule for s in stands).items())), merged=sum(s.merged for s in stands),
+        leadsShortened=sum(1 for s in stands if s.lead_shortened),
         dropped=dict(lost))
     in_bounds = [s for s in stands if layer.inside(*s.xy)]
     lead_zones = Index("on a lead-in line")
@@ -680,7 +768,7 @@ def airfield_objects(features, config=None, bounds=None, blocked=None, debug=Non
     apron_ok = apron_union.buffer(APRON_TOLERANCE_M) if apron_union is not None else None
 
     _towers(layer, features, runway_m, blocked_index, [(i, ln) for i, ln, _, _ in runways], summary)
-    _windsocks(layer, features, [(i, ln, w, t) for i, ln, w, t in runways])
+    _windsocks(layer, features, [(i, ln, w, t) for i, ln, w, t in runways], pavement, blocked_index)
     bridges = _jet_bridges(layer, features, terminals)
     _masts(layer, features, aprons, taxis, runways, nose_zone, blocked_index, summary, stands)
     _fence(layer, features, pavement, summary)
@@ -688,7 +776,7 @@ def airfield_objects(features, config=None, bounds=None, blocked=None, debug=Non
     summary["stands"]["contact"] = len([s for s in in_bounds if s.id in contact])
     paint_zone = Index("on a stand number")
     paint_zone.add(*(n.buffer(NUMBER_KEEP_M) for n in stand_paint(stands, 0.4, None, config)[1]))
-    placed = _stand_objects(layer, in_bounds, contact, [a for _, a in aprons], apron_ok, taxi_zone, lead_zones, envelopes, paint_zone, blocked_index, config, summary)
+    placed = _stand_objects(layer, stands, contact, [a for _, a in aprons], apron_ok, taxi_zone, lead_zones, envelopes, paint_zone, blocked_index, config, summary)
     keep_out = [("on a taxiway or runway", taxi_zone), ("on a lead-in line", lead_zones), ("on a stand number", paint_zone),
                 ("in an aircraft's place", envelopes), ("in a stand", nose_zone)]
     # Per airfield.
@@ -829,15 +917,19 @@ def dedupe_rows(rows):
     xy = _frame(rows)
     names = {i: k for i, k in enumerate(KINDS)}
     grid, kept, seen = {}, [], set()
-    for row in sorted(rows, key=lambda r: (r[_COLUMN["status"]], str(r[0]))):
+    def preference(row):               # better position status first, a tower mapped as a way or area over a node, then the id
+        node = names[row[_COLUMN["kind"]]] == "tower" and str(row[0]).startswith("tower-n")
+        return (row[_COLUMN["status"]], node, str(row[0]))
+
+    for row in sorted(rows, key=preference):
         if row[0] in seen:
             continue
         seen.add(row[0])
         kind = row[_COLUMN["kind"]]
         reach = DUPLICATE_M.get(names[kind], DEDUPE_M)
-        if names[kind] != "fence":
+        if names[kind] not in ("fence", "jetbridge"):
             x, y = xy(row[1], row[2])
-            cell = 4.0
+            cell = 4.0 if reach <= 4.0 else reach
             cx, cy = math.floor(x / cell), math.floor(y / cell)
             if any(_apart_m(row, other) <= reach for i in (-1, 0, 1) for j in (-1, 0, 1) for other in grid.get((kind, cx + i, cy + j), ())):
                 continue
@@ -895,3 +987,21 @@ def blocked_areas(buildings, geography, to_metric):
     from .airfield_lights import blocked_areas as lights_blocked
 
     return lights_blocked(buildings, geography, to_metric)
+
+
+def without_mast_lamps(lamps, masts, radius_m=MAST_LAMP_MATCH_M):
+    """The street lamps `lamps` (GeoJSON point features, lon/lat) without those within `radius_m` of a mapped airfield mast
+    `masts` [(lon, lat)]: the airfield mast draws that fixture (taller, with its pool), the street lighting would draw it
+    again as a pole lamp. The same list comes back when nothing matches."""
+    if not masts or not lamps:
+        return lamps
+    kx = 111320.0 * math.cos(math.radians(sum(m[1] for m in masts) / len(masts)))
+    kept = []
+    for lamp in lamps:
+        geometry = lamp.get("geometry") or {}
+        if geometry.get("type") == "Point" and any(
+                math.hypot((geometry["coordinates"][0] - lon) * kx, (geometry["coordinates"][1] - lat) * 110574.0) <= radius_m
+                for lon, lat in masts):
+            continue
+        kept.append(lamp)
+    return lamps if len(kept) == len(lamps) else kept

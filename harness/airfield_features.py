@@ -17,8 +17,9 @@ y north). Nothing is read that is not an airfield role (`role_of`); the order is
 from dataclasses import dataclass
 
 import numpy as np
-from shapely import transform
-from shapely.geometry import LineString, Point, Polygon, shape
+from shapely import transform, union_all
+from shapely.geometry import LineString, Point, Polygon, box, shape
+from shapely.ops import linemerge
 
 from .geography_osm import _area_from_relation, _coordinates, _tags, area_extract_path, read_extract
 
@@ -28,10 +29,10 @@ LIGHT_MAST_TYPES = {"lighting"}
 FIRE_STATION_TAGS = (("emergency", "fire_station"), ("amenity", "fire_station"), ("aeroway", "fire_station"))
 DEICING_TAGS = (("aeroway", "deicing_pad"), ("aeroway", "deicing"), ("apron", "deicing"))
 # Roles of a mapped object, by the first rule that holds (`role_of`).
-ROLES = ("stand", "jet_bridge", "windsock", "tower", "mast", "fence", "fire_station", "deicing", "terminal", "apron",
+ROLES = ("aerodrome", "stand", "jet_bridge", "windsock", "tower", "mast", "fence", "fire_station", "deicing", "terminal", "apron",
          "taxilane", "gate", "runway", "taxiway")
 # `aeroway` values drawn as areas when the way is closed; everything else closed is still a line (a fence ring).
-AREA_AEROWAYS = {"apron", "terminal", "hangar", "deicing_pad", "deicing", "fire_station", "tower", "control_tower"}
+AREA_AEROWAYS = {"aerodrome", "apron", "terminal", "hangar", "deicing_pad", "deicing", "fire_station", "tower", "control_tower"}
 
 
 @dataclass(frozen=True)
@@ -48,6 +49,8 @@ def role_of(tags):
     `building=control_tower` or a `man_made=tower` of `tower:type=airport_control`; a light mast `man_made=mast` or
     `tower` of `tower:type=lighting`, or a street lamp with `lamp_mount=high_mast`."""
     aeroway = tags.get("aeroway", "")
+    if aeroway == "aerodrome":
+        return "aerodrome"
     if aeroway == "parking_position":
         return "stand"
     if aeroway == "jet_bridge":
@@ -128,8 +131,11 @@ def from_extract(context, nodes, ways, relations, to_metric):
         if role is None:
             continue
         members = {m.get("ref") for m in relation.findall("member") if m.get("type") == "way"}
-        if not members.issubset(ways):
-            continue                                     # members outside the extract: the area stages fetch them, this does not
+        if not members.issubset(ways):                   # the extract cuts the area: build it from the members present
+            area = _partial_area(relation, ways, nodes, to_metric, context.bbox)
+            if area is not None:
+                out.append(Feature(f"r{key}", role, dict(tags, **{"x-partial": "members present, closed by their chords, clipped to the window"}), area))
+            continue
         try:
             area = _area_from_relation(relation, ways, nodes)
         except KeyError:
@@ -137,6 +143,36 @@ def from_extract(context, nodes, ways, relations, to_metric):
         if area is not None and not area.is_empty:
             out.append(Feature(f"r{key}", role, tags, _metric(area, to_metric)))
     return sorted(out, key=lambda f: _order(f.id))
+
+
+def _partial_area(relation, ways, nodes, to_metric, bbox):
+    """The outer rings of a multipolygon relation from the member ways that are in the extract, in metres and clipped to
+    the window `bbox` (west, south, east, north): closed rings as they are, an open chain closed by the chord between its
+    ends. None when nothing usable is present."""
+    lines = []
+    for member in relation.findall("member"):
+        if member.get("type") != "way" or (member.get("role") or "outer") != "outer" or member.get("ref") not in ways:
+            continue
+        try:
+            coords = _coordinates(ways[member.get("ref")], nodes)
+        except KeyError:
+            continue
+        if len(coords) >= 2:
+            lines.append(LineString([to_metric(x, y) for x, y in coords]))
+    if not lines:
+        return None
+    pieces = []
+    for merged in getattr(linemerge(lines), "geoms", [linemerge(lines)]):
+        if len(merged.coords) >= 3:
+            polygon = Polygon(merged.coords)
+            polygon = polygon if polygon.is_valid else polygon.buffer(0)
+            if polygon.geom_type in {"Polygon", "MultiPolygon"} and polygon.area > 0:
+                pieces.append(polygon)
+    if not pieces:
+        return None
+    (x0, y0), (x1, y1) = to_metric(bbox[0], bbox[1]), to_metric(bbox[2], bbox[3])
+    area = union_all(pieces).intersection(box(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)))
+    return area if not area.is_empty and area.geom_type in {"Polygon", "MultiPolygon"} else None
 
 
 def _metric(geometry, to_metric):
@@ -179,3 +215,13 @@ def from_geojson(features, to_metric):
                 geometry = ring
         out.append(Feature(f"{kind[0]}{number}", role, tags, geometry))
     return sorted(out, key=lambda f: _order(f.id))
+
+
+def mast_positions(context):
+    """[(lon, lat)] of the mapped floodlight masts (`role_of` gives "mast") that are nodes of the area's extract."""
+    out = []
+    for node in read_extract(area_extract_path(context)).findall("node"):
+        tags = _tags(node)
+        if tags and role_of(tags) == "mast":
+            out.append((float(node.get("lon")), float(node.get("lat"))))
+    return out

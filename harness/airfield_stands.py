@@ -112,6 +112,7 @@ class Stand:
     source: str                  # "way", "node" or "area": what was mapped
     tags: dict = field(default_factory=dict)
     merged: int = 0              # other features of the same stand (a node, an outline way) left out
+    lead_shortened: bool = False  # a derived lead-in that would cross another stand's aircraft was cut to its own stand box
     span_hint: float = 0.0       # the short side of a stand drawn as an area, metres (0: none)
 
     @property
@@ -389,6 +390,7 @@ def derive_stands(features, taxi, terminals, config=None, aprons=()):
                             size_status="Estimated", source=record["source"], tags=record["tags"], merged=record["merged"],
                             span_hint=record["hint"]))
     _classify(stands, default_class)
+    _keep_leads_clear(stands)
     return stands, dropped
 
 
@@ -485,6 +487,26 @@ def envelope(stand):
         (root_le, half), (tip_le, span / 2), (tip_te, span / 2), (root_te, half),
         (root_te, -half), (tip_te, -span / 2), (tip_le, -span / 2), (root_le, -half))]).buffer(WING_MARGIN_M, join_style="mitre")
     return union_all([fuselage, wing])
+
+
+def _keep_leads_clear(stands):
+    """A derived lead-in (not a mapped way) that crosses another stand's envelope would put paint under an aircraft: it
+    is cut to its own stand box, from the stop position back to the tail of its aircraft (Estimated), unless that is
+    no shorter. Where stands sit in a column, the rear stand's line then stops short of the front stand's."""
+    if len(stands) < 2:
+        return
+    envelopes = [envelope(s) for s in stands]
+    tree = STRtree(envelopes)
+    for i, stand in enumerate(stands):
+        if stand.lead_status == "Observed":
+            continue
+        if not any(j != i and envelopes[j].intersects(stand.lead) for j in tree.query(stand.lead)):
+            continue
+        size = stand.size
+        body = (1.0 - NOSE_WHEEL_FRACTION) * size["length"]
+        if body < stand.lead.length - 0.5:
+            stand.lead = substring(stand.lead, stand.lead.length - body, stand.lead.length)
+            stand.lead_status, stand.lead_width, stand.lead_shortened = "Estimated", 0.0, True
 
 
 def lead_zone(stand):
