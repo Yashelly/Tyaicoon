@@ -79,6 +79,18 @@ Trees use conservative bounds for blocks of 64 instances. Parts touching a view 
 
 To check smoothness, repeat a sideways pan at the same camera distance and viewport size. Record long frame intervals separately for the first pass and the return. The first pass can include new tile builds, uploads and shader compilation. The return often reuses already prepared data.
 
+### Tiles that a long street reaches
+
+A tile owns the streets that start in its square, and a long street can run far beyond it. When the manifest carries `content_bounds` for a tile, the viewer also wants that tile when the box of its content comes within 250 m of the eye (`REACH_M` in [tiles.js](src/tiles.js)), so a road does not stop at the edge of the square under the camera.
+
+Those reach-only leaves (wanted for their content, not because their square is in range) are the cost that grows with the length and overlap of the streets, not with the radius, so a device with a tile ceiling treats them as a lower class. The profile setting `maxReachLeaves` (the `?reachLeaves=N` parameter overrides it) is `Infinity` on the desktop profile, 2 on `low` and 1 on `minimal`. Under a ceiling:
+
+- reach-only leaves are admitted nearest first, only while the leaves the view holds and needs (resident, building or about to start, without the reach-only ones) plus the leaf stay under the tile budget, and at most `maxReachLeaves` of them;
+- they start after the leaves of the squares in view and never hold those back; a reach-only leaf starts only if the load under the ceiling, with every build in flight counted at the larger of the mean cost and its own, plus the leaf at its own cost, stays under the ceiling;
+- under memory pressure they are released before any other tile, whatever their age, and a view that waits only for them counts as ready.
+
+A view without a ceiling and without a limit (the desktop) keeps every reach-only leaf. The street of a refused leaf stops at the edge of the squares in view until the budget allows it. The box of a diagonal street still claims the whole rectangle; a coarser reach mask per tile in the build would let the viewer ask for less and is not done yet. `stats()` reports `reachWanted` and `reachAdmitted` for the current view.
+
 ## Camera and links
 
 Drag the ground or use WASD and arrow keys. Scroll or pinch to zoom. Alt+drag or the middle mouse button rotates and tilts. Q and E rotate, R and F tilt, N points north and Home returns to the opening view. Double-click to fly to a point.
