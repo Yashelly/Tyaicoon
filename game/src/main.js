@@ -38,6 +38,7 @@ import { loadMassing } from './massing.js';
 import { prepareIntro, shotCamera, startIntro } from './intro.js';
 import './intro.css';
 import { HAZE2, haze2Length, patchFogChunk } from './haze2.js';
+import { createHaze } from './haze.js';
 import { createSkyDome } from './sky-dome.js';
 import { nearPlane } from './tiles.js';
 import { statuses } from './geometry.js';
@@ -630,20 +631,9 @@ async function loadViewer(data, baseUrl) {
   // a world-matrix multiply on every static building, even in hidden cached tiles.
   scene.matrixAutoUpdate = false;
   scene.background = new THREE.Color('#dce5e9');
-  // One fog object for the whole session (docs/MUNICIPAL.md, shader warm-up): fog is part of every
-  // program key, so assigning or clearing scene.fog recompiled every material at once. Views without fog
-  // move it beyond any depth, where its factor is exactly 0. Streaming still sees `null` for those views.
-  scene.fog = new THREE.Fog(scene.background, 1e9, 2e9);
-  // Survey views keep their fixed fog band (road, water and stop views). The game replaces it with haze that
-  // scales with the camera (updateHaze below, game/README.md). Either way the same fog object is reused.
-  let fogOn = false;
-  const setFog = (on, near = 1e9, far = 2e9) => {
-    fogOn = on;
-    scene.fog.color.copy(scene.background);
-    if (!surveyMode) return;
-    scene.fog.near = on ? near : 1e9;
-    scene.fog.far = on ? far : 2e9;
-  };
+  // Fog and haze (haze.js): one fog object for the session, the survey views' fixed band and the game's haze.
+  const {setFog, fogOn, updateHaze} = createHaze({scene, params, surveyMode, hazeRange, haze2, haze2Cap,
+    view: () => ({camera, controls, experience, introRun})});
   const hydro = data.hydrography;
   const summerDate = hydro?.scenarioDate ?? data.fountains?.scenarioDate;
   const summer = Boolean(summerDate) && params.get('season') === 'summer';
@@ -1040,40 +1030,12 @@ async function loadViewer(data, baseUrl) {
   }
   // Buildings arrive and leave with their tiles: forget the cached roof height.
   streaming.onChange(() => { surfaceCache = {key: '', height: 0}; });
-  // Haze (game/README.md): near and far are multiples of the camera distance to the ground point under
-  // the screen centre, so zooming out never greys the city; it fades toward top-down and is off in the
-  // strategic view. Survey views keep their fixed band (setFog).
-  const hazeAngle = THREE.MathUtils.degToRad(20), clearAngle = THREE.MathUtils.degToRad(55);
-  const hazeOff = params.get('haze') === '0';
-  function updateHaze() {
-    if (surveyMode) return;
-    // During the opening sequence the haze is that of the home view the sequence lands on (the shot looks across
-    // the city at a low angle, and the city behind the landmark must stay visible).
-    const introHaze = introRun?.active() ? introRun.streamView?.() : null;
-    const d = introHaze ? introHaze.distance : camera.position.distanceTo(controls.target);
-    const polar = introHaze ? introHaze.polar : controls.getPolarAngle();
-    const tiltShare = THREE.MathUtils.smoothstep(polar, hazeAngle, clearAngle);
-    const heightShare = 1 - THREE.MathUtils.smoothstep(d, experience.strategicDistance * 0.5, experience.strategicDistance);
-    const strength = tiltShare * heightShare;
-    const {near, far} = hazeRange(d);
-    // ?haze=0: debug only, for judging far content without the haze (the traffic draw limits follow the fog).
-    if (hazeOff) { scene.fog.near = 1e9; scene.fog.far = 2e9; return; }
-    // Haze 2: −L selects the aerial-perspective formula (haze2.js). fogFar keeps today's far edge only for the car
-    // and transit draw limits, so they stay exactly where they are today; no shader reads it under haze 2.
-    if (haze2) {
-      scene.fog.near = -haze2Length(d, HAZE2.target, haze2Cap);
-      scene.fog.far = strength > 0.02 ? far / strength : 2e9;
-      return;
-    }
-    scene.fog.near = strength > 0.02 ? near / strength : 1e9;
-    scene.fog.far = strength > 0.02 ? far / strength : 2e9;
-  }
   // Tiles to load: a radius from the camera distance (never from the fog). Survey views without haze keep
   // every tile in the frustum, as before.
   // The bench route's stops on a tiled scene (bench-route.js) load by radius in survey mode too: no stop looks at the whole city.
   let benchRadius = false;
   const loadRadius = () => {
-    if (surveyMode && !fogOn && !benchRadius) return null;
+    if (surveyMode && !fogOn() && !benchRadius) return null;
     const distance = camera.position.distanceTo(controls.target);
     streaming.manager.setMaxParentLevel(parentLevelFor(profile, distance));
     return viewRadius(distance);
