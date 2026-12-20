@@ -13,51 +13,67 @@ from .building_facts import metrics as facts_metrics
 from .scene_tiles import resolve_scene
 
 
-def scene_features(path):
-    """The buildings of a district scene, or of every detailed district of an atlas next to its scene.json."""
+def _scenes(path):
+    """The district scenes behind a path, one at a time: the scene itself, or each detailed district of an atlas."""
     scene = json.loads(path.read_text())
     if scene.get("version") == 1 and "buildings" in scene:
-        return scene["buildings"]["features"]
-    if scene.get("details"):
-        return [
-            f for entry in scene["details"] for f in read_detail(path.parent, entry)["buildings"]["features"]
-        ]
-    raise ValueError("Expected a version 1 district scene or an atlas with detailed districts")
+        yield scene
+    elif scene.get("details"):
+        for entry in scene["details"]:
+            yield read_detail(path.parent, entry)
+    else:
+        raise ValueError("Expected a version 1 district scene or an atlas with detailed districts")
+
+
+def scene_features(path):
+    """The buildings of a district scene, or of every detailed district of an atlas next to its scene.json."""
+    return [f for scene in _scenes(path) for f in scene["buildings"]["features"]]
 
 
 def scene_fact_records(path):
     """The match counts of the building facts file that the build stored (summed over an atlas's districts), or None
     when the scene was built without one."""
-    scene = json.loads(path.read_text())
-    if scene.get("version") == 1 and "buildings" in scene:
-        scenes = [scene]
-    elif scene.get("details"):
-        scenes = [read_detail(path.parent, entry) for entry in scene["details"]]
-    else:
+    try:
+        return scan(path)["fact_records"]
+    except ValueError:
         return None
-    found = [
-        s.get("metrics", {}).get("buildings", {}).get("fabric_fact_records") for s in scenes
-    ]
-    found = [f for f in found if f]
-    if not found:
-        return None
-    return {key: sum(f.get(key, 0) for f in found) for key in found[0]}
 
 
 def scene_reviewed_skips(path):
     """The decisions the profile's reviewed contexts refused each rule (`metrics.buildings.fabric_reviewed_skipped`),
     summed over an atlas's districts, or {} when the scene has none."""
-    scene = json.loads(path.read_text())
-    if scene.get("version") == 1 and "buildings" in scene:
-        scenes = [scene]
-    elif scene.get("details"):
-        scenes = [read_detail(path.parent, entry) for entry in scene["details"]]
-    else:
+    try:
+        return scan(path)["skips"]
+    except ValueError:
         return {}
-    total = Counter()
-    for s in scenes:
-        total.update(s.get("metrics", {}).get("buildings", {}).get("fabric_reviewed_skipped", {}))
-    return dict(sorted(total.items()))
+
+
+def _slim(feature):
+    """What the review reads of a building, without its geometry."""
+    props = feature["properties"]
+    kept = {k: props[k] for k in ("building_type", "height_m", "footprint_area_m2", "use", "use_hint", "fabric") if k in props}
+    if activity := props.get("activity"):
+        kept["activity"] = {k: activity[k] for k in ("use",) if k in activity}
+        kept["activity"]["addresses"] = [a for a in activity.get("addresses", []) if isinstance(a, dict)][:1]
+    if props.get("roof_plan"):
+        kept["roof_plan"] = True
+    return dict(id=feature["id"], properties=kept)
+
+
+def scan(path):
+    """One pass over a scene or an atlas: the buildings (slimmed, no geometry), the ids with an own model, the match
+    counts of the facts file and the refused decisions of reviewed contexts. Each district is read once and dropped,
+    so the memory the review needs does not grow with the geometry of the city."""
+    features, models, found, skips = [], set(), [], Counter()
+    for scene in _scenes(path):
+        features.extend(_slim(f) for f in scene["buildings"]["features"])
+        models.update(model["target"] for model in scene.get("architecture", []))
+        stats = scene.get("metrics", {}).get("buildings", {})
+        if stats.get("fabric_fact_records"):
+            found.append(stats["fabric_fact_records"])
+        skips.update(stats.get("fabric_reviewed_skipped", {}))
+    records = {key: sum(f.get(key, 0) for f in found) for key in found[0]} if found else None
+    return dict(features=features, models=models, fact_records=records, skips=dict(sorted(skips.items())))
 
 
 def reference_file(args):
@@ -76,15 +92,17 @@ def reference_file(args):
     return Path(named) if named else None
 
 
-def check_reference(features, path, facts=None, strict=False):
-    """Compare the buildings of a scene with a reference file: (text, failed)."""
+def check_reference(features, path, facts=None, strict=False, models=()):
+    """Compare the buildings of a scene with a reference file: (text, failed). `models` are the ids with an own
+    architecture model, which the street check does not count."""
     reference = fabric_reference.load_file(path)
-    streets = fabric_reference.bundle_streets(facts, {key for _, key, _, _ in reference["streets"]}) if facts else {}
+    streets = fabric_reference.bundle_streets(facts, fabric_reference.street_names(reference)) if facts else {}
     check = fabric_reference.Check(reference, streets)
     for feature in features:
-        check.see(feature["id"], feature["properties"])
+        check.see(feature["id"], feature["properties"], feature["id"] in models)
     mismatches, unmatched = check.result()
-    return fabric_reference.render(mismatches, unmatched, strict), fabric_reference.failed(mismatches, unmatched, strict)
+    text = fabric_reference.render(mismatches, unmatched, strict, check.not_rule_decided())
+    return text, fabric_reference.failed(mismatches, unmatched, strict)
 
 
 def report(features, fact_records=None):
@@ -220,16 +238,21 @@ def add_command(commands):
 
 def command(args):
     path = resolve_scene(args.scene)
-    features = scene_features(path)
     reference = reference_file(args)
-    result = report(features, scene_fact_records(path))
-    if skipped := scene_reviewed_skips(path):
-        result["reviewed_skipped"] = skipped
+    scanned = scan(path)
+    features = scanned["features"]
+    result = report(features, scanned["fact_records"])
+    if scanned["skips"]:
+        result["reviewed_skipped"] = scanned["skips"]
     print(render(result, args.limit))
     failed = False
     if reference:
         text, failed = check_reference(
-            features, reference, getattr(args, "facts", None), getattr(args, "strict_reference", False)
+            features,
+            reference,
+            getattr(args, "facts", None),
+            getattr(args, "strict_reference", False),
+            scanned["models"],
         )
         print(text)
     return 1 if failed or (args.strict and result["review"]) else 0

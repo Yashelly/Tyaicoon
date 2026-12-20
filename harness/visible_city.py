@@ -91,7 +91,7 @@ def guard_options(settings, config, base, city, options):
     transitions, the sample sheet settings and the reference places (`fabric_reference`, a file relative to the
     settings file). Adds `trace` and `reference` to the options of the pass and returns the rest."""
     from .fabric_changes import Changes, load_samples, load_transitions
-    from .fabric_reference import Check, bundle_streets, load_file
+    from .fabric_reference import Check, bundle_streets, load_file, street_names
 
     allowed = load_transitions(settings.get("fabric_transitions"))
     samples = load_samples(settings.get("fabric_samples"))
@@ -104,21 +104,32 @@ def guard_options(settings, config, base, city, options):
         streets = {}
         folder = facts_folder(settings, config, base, city)
         if loaded["streets"] and folder.is_dir():
-            streets = bundle_streets(folder, {key for _, key, _, _ in loaded["streets"]})
+            streets = bundle_streets(folder, street_names(loaded))
         reference = Check(loaded, streets)
     options.update(trace=Changes(), reference=reference)
     return dict(allowed=allowed, samples=samples, reference=reference)
 
 
-def gate(options, guards, strict):
+def write_files(folder, files):
+    """Write the guard artefacts ({name: text or document}) into a folder."""
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, content in files.items():
+        if isinstance(content, str):
+            (folder/name).write_text(content, encoding="utf-8")
+        else:
+            write_json(folder/name, content)
+
+
+def gate(options, guards, strict, report=None):
     """The change table and the reference check, printed before anything else of the pass. Returns the files to write
-    beside evidence.json, as {name: text or document}. In strict mode a transition the settings do not allow, or a
+    beside evidence.json, as {name: text or document}; with a `report` folder they are written there at once, so a run
+    that changes nothing or fails the gate still leaves them. In strict mode a transition the settings do not allow, or a
     reference mismatch or unmatched entry, stops the run with the offending rows."""
     from . import fabric_reference
     from .fabric_changes import document, judge, render, samples, samples_markdown
 
     changes = options["trace"]
-    rows, failures = judge(changes.rows(), guards["allowed"], changes.reviewed)
+    rows, failures = judge(changes.all_rows(), guards["allowed"], changes.reviewed)
     print(render(changes, rows, failures, guards["allowed"]), flush=True)
     files = {"fabric-changes.json": document(changes, rows, failures, guards["allowed"])}
     sheet = samples(changes, guards["samples"])
@@ -134,10 +145,14 @@ def gate(options, guards, strict):
         problems.append(f"{sum(f['count'] for f in failures)} buildings change in a way fabric_transitions does not allow")
     if guards["reference"] is not None:
         mismatches, unmatched = guards["reference"].result()
-        print(fabric_reference.render(mismatches, unmatched, strict), flush=True)
+        not_decided = guards["reference"].not_rule_decided()
+        print(fabric_reference.render(mismatches, unmatched, strict, not_decided), flush=True)
         if fabric_reference.failed(mismatches, unmatched, True):
             problems.append(f"{len(mismatches)} reference mismatches and {len(unmatched)} unmatched reference entries")
-        files["fabric-reference.json"] = dict(mismatches=mismatches, unmatched=unmatched)
+        files["fabric-reference.json"] = dict(mismatches=mismatches, unmatched=unmatched, not_rule_decided=not_decided)
+    if report is not None:
+        write_files(report, files)
+        print(f"Guard files written to {report}", flush=True)
     if strict and problems:
         raise ValueError("Strict fabric check failed: " + "; ".join(problems) + ". Nothing was written.")
     return files
@@ -195,20 +210,22 @@ def validate_targets(profile, passes, owners, models):
             raise ValueError(f"Unresolved {name} targets: {sorted(missing)}")
 
 
-def assemble(config, base, out, passes=None, strict=False):
+def assemble(config, base, out, passes=None, strict=False, report=None):
     """`strict` stops a fabric pass whose change table has a transition `fabric_transitions` does not allow, or whose
-    reference places do not match (see fabric_changes.py and fabric_reference.py)."""
+    reference places do not match (see fabric_changes.py and fabric_reference.py). `report` is a folder that receives
+    the guard files (the change table, the reference result, the sample sheet) in every run, also one that changes
+    nothing or fails the gate and so writes no output."""
     if out.exists() or base.resolve() in out.resolve().parents:
         raise ValueError("Choose a fresh output directory outside the baseline")
     out.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=out.parent) as temp:
         stage = Path(temp) / "build"
-        _assemble(config, base, stage, passes, strict)
+        _assemble(config, base, stage, passes, strict, report)
         stage.rename(out)
     return out
 
 
-def _assemble(config, base, out, passes, strict=False):
+def _assemble(config, base, out, passes, strict=False, report=None):
     settings = read(config)
     city = component(settings["city"])
     profile = {k:config.parent / v for k,v in settings["profiles"].items()}
@@ -321,7 +338,7 @@ def _assemble(config, base, out, passes, strict=False):
         d.update(scene=filename,sha256=digest)
         details[key]["sha256"] = digest
         read_detail(atlas,d)
-    guarded = gate(options, guards, strict) if guards else {}
+    guarded = gate(options, guards, strict, report) if guards else {}
     print("Details patched",len(logs),"targets",len(owners),flush=True)
     if not owners:
         if not (block and block["changed"]):
@@ -344,11 +361,7 @@ def _assemble(config, base, out, passes, strict=False):
         logs["_geometry"] = block
         set_geometry(manifest, block["after"])
     write_json(out/"evidence.json",logs)
-    for name, content in guarded.items():
-        if isinstance(content, str):
-            (out/name).write_text(content, encoding="utf-8")
-        else:
-            write_json(out/name, content)
+    write_files(out, guarded)
     update_tiles(out,src,dest,manifest,frame,changed,models,added,owners,before_counts,cleared)
     return out
 
@@ -496,10 +509,13 @@ def register(parser):
     parser.add_argument("--passes", nargs="+", choices=sorted(PASSES))
     parser.add_argument("--strict", action="store_true",
                         help="Fail the fabric pass on a transition the settings do not allow or a reference mismatch.")
+    parser.add_argument("--report", type=Path, metavar="DIR",
+                        help="Write the change table, reference result and sample sheet of the fabric pass here, "
+                             "also when the run changes nothing or fails and writes no output.")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     register(parser)
     args = parser.parse_args()
-    assemble(args.profile, args.base, args.output, args.passes, args.strict)
+    assemble(args.profile, args.base, args.output, args.passes, args.strict, args.report)

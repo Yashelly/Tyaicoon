@@ -3,6 +3,7 @@ import contextlib
 import hashlib
 import io
 import json
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -515,7 +516,7 @@ class FabricGates(unittest.TestCase):
         self.settings(fabric_reference="reference.json")
         ok = self.run_pass("ok", strict=True, base=base)
         self.assertIn("Reference: every listed building and street matches", self.printed)
-        self.assertEqual(read(ok / "fabric-reference.json"), dict(mismatches=[], unmatched=[]))
+        self.assertEqual(read(ok / "fabric-reference.json"), dict(mismatches=[], unmatched=[], not_rule_decided={}))
         # A rule that now draws the street another way is a mismatch: listed with building, expected, actual and rule.
         write_json(self.root / "reference.json", dict(version=1, streets=[dict(street="Mill Lane", family="hall")]))
         with self.assertRaisesRegex(ValueError, "Strict fabric check failed: 2 reference mismatches and 0 unmatched"):
@@ -542,3 +543,88 @@ class FabricGates(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "reference.json buildings\\[0\\]: unknown family 'castle'"):
             self.run_pass("bad")
         self.assertFalse((self.root / "bad").exists())
+
+    def test_a_reviewed_context_that_keeps_the_family_but_changes_the_rule_is_listed_and_gated(self):
+        self.rules.update(
+            reviewed=dict(contexts=["estate"]),
+            rules=[dict(id="estate-brick", when=dict(context=["estate"]), family="brick", evidence="Estimated", after="context-plaster")],
+        )
+        write_json(self.root / "fabric.json", self.rules)
+        self.settings(fabric_transitions=[dict(to="shopfront"), dict(to="brick")])
+        with self.assertRaisesRegex(ValueError, "Strict fabric check failed: 1 buildings change in a way"):
+            self.run_pass("bad", strict=True)
+        printed = self.printed
+        self.assertIn("Inside reviewed contexts, family kept", printed)
+        self.assertIn("estate                 brick kept: rule - -> estate-brick, evidence - -> Estimated, roof gabled -> flat", printed)
+        self.assertIn("[inside a reviewed context and no entry names it]", printed)
+        self.assertIn("Refused in reviewed contexts (decisions skipped per rule): none", printed)
+        # The entry has the same form as a transition, with `from` equal to `to`, and names the context.
+        self.settings(fabric_transitions=[dict(to="shopfront"), dict(context="estate", **{"from": "brick"}, to="brick")])
+        first = self.run_pass("ok", strict=True)
+        table = read(first / "fabric-changes.json")
+        (row,) = table["record_changes"]
+        self.assertEqual((row["from_rule"], row["rule"], row["from_roof"], row["to_roof"], row["count"]), ("-", "estate-brick", "gabled", "flat", 1))
+        self.assertEqual((table["changed"], table["changed_other"], table["reviewed_skipped"]), (2, 0, {}))
+        # Outside reviewed contexts the same kind of change is only counted.
+        self.rules.pop("reviewed")
+        write_json(self.root / "fabric.json", self.rules)
+        plain = self.run_pass("plain")
+        self.assertEqual(read(plain / "fabric-changes.json")["record_changes"], [])
+        self.assertIn("1 more changed only in rule, roof, evidence or facts)", self.printed)
+
+    def test_the_refused_counts_are_printed_in_every_run_with_reviewed_contexts(self):
+        self.reviewed_rules()
+        self.run_pass()
+        self.assertIn("Refused in reviewed contexts (decisions skipped per rule):", self.printed)
+        self.assertIn("shop-small 2", self.printed)
+        self.rules["reviewed"] = dict(contexts=["estate"], allow=["fallback-brick"])
+        self.rules["rules"] = []
+        write_json(self.root / "fabric.json", self.rules)
+        self.run_pass("quiet")
+        self.assertIn("Refused in reviewed contexts (decisions skipped per rule): none", self.printed)
+
+    def test_a_run_that_changes_nothing_or_fails_still_leaves_the_proof_in_the_report_folder(self):
+        self.reviewed_rules()
+        self.settings(fabric_reference="reference.json", fabric_transitions=[])
+        write_json(self.root / "reference.json", dict(version=1, buildings=[dict(id="shop", family="plaster")]))
+        proof = self.root / "proof"
+        with self.assertRaisesRegex(ValueError, "Strict fabric check failed"):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                assemble(self.config, self.base, self.root / "bad", strict=True, report=proof)
+        self.assertFalse((self.root / "bad").exists())
+        self.assertEqual(
+            sorted(p.name for p in proof.iterdir()), ["fabric-changes.json", "fabric-reference.json"]
+        )
+        self.assertEqual(len(read(proof / "fabric-changes.json")["failures"]), 1)
+        # Without the gate the run writes its output, and running it again changes nothing.
+        self.settings(fabric_reference="reference.json")
+        first = self.run_pass("first")
+        self.assertTrue((first / "fabric-changes.json").is_file())
+        again = self.root / "again"
+        with self.assertRaisesRegex(ValueError, "Nothing changed"):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                assemble(self.config, first, self.root / "third", report=again)
+        self.assertFalse((self.root / "third").exists())
+        table = read(again / "fabric-changes.json")
+        self.assertEqual((table["changed"], table["decided"], table["transitions"]), (0, 5, []))
+        self.assertEqual(table["reviewed_contexts"], ["frontage"])
+        self.assertTrue((again / "fabric-reference.json").is_file())
+        self.assertIn("Fabric changes: 0 buildings changed", out.getvalue())
+
+    def test_the_command_line_runs_strict_and_writes_the_report(self):
+        city = Path(__file__).resolve().parents[1] / "city"
+        self.settings(fabric_transitions=[dict(to="plaster")])
+        run = lambda *args: subprocess.run([city, "refine", self.config, self.base, *args], capture_output=True, text=True)  # noqa: E731
+        bad = run(self.root / "bad", "--passes", "fabric", "--strict", "--report", self.root / "proof")
+        self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
+        self.assertIn("Strict fabric check failed", bad.stderr)
+        self.assertNotIn("Traceback", bad.stderr)
+        self.assertIn("Fabric changes: 2 buildings changed", bad.stdout)
+        self.assertFalse((self.root / "bad").exists())
+        self.assertTrue((self.root / "proof" / "fabric-changes.json").is_file())
+        self.settings(fabric_transitions=[dict(to="shopfront")])
+        good = run(self.root / "good", "--passes", "fabric", "--strict")
+        self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+        self.assertTrue((self.root / "good" / "fabric-changes.json").is_file())

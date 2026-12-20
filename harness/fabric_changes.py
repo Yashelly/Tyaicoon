@@ -2,7 +2,8 @@
 """The change table of the refine `fabric` pass: what moved, under which rule, and whether the city allowed it.
 
 A transition is a building whose family or context changed. The table groups them by new context, old context, old
-family, new family and deciding rule, with counts. The refine settings may declare the transitions a run is allowed to
+family, new family and deciding rule, with counts. Inside a reviewed context a change that keeps the family (the rule,
+evidence or roof changed) is a transition as well, with `from` equal to `to`. The refine settings may declare the transitions a run is allowed to
 make (`fabric_transitions`); in strict mode any other transition, or one over its `max`, fails the run. For each
 transition of at least `min` buildings the pass also writes a seeded random sample with a game camera link, so a person
 can look at the buildings before anything is published (`fabric_samples`).
@@ -97,8 +98,10 @@ class Changes:
         self.decided = 0
         self.other = 0  # records that changed in rule, roof, evidence or facts but not in family or context
         self.moves = Counter()
+        self.kept = Counter()  # the same, inside a reviewed context: listed, and gated like a transition
         self.members = {}
         self.reviewed = frozenset()
+        self.skipped = Counter()  # decisions the reviewed contexts refused each rule, over every district
 
     def decide(self, count=1):
         self.decided += count
@@ -106,7 +109,23 @@ class Changes:
     def record(self, feature, point, old, new, window=None):
         """One building whose record changed. `old` and `new` are its fabric records before and after."""
         if old.get("family") == new.get("family") and old.get("context") == new.get("context"):
-            self.other += 1
+            if new.get("context") in self.reviewed:
+                key = tuple(
+                    value or "-"
+                    for value in (
+                        new.get("context"),
+                        new.get("family"),
+                        old.get("rule"),
+                        new.get("rule"),
+                        old.get("evidence"),
+                        new.get("evidence"),
+                        old.get("roof"),
+                        new.get("roof"),
+                    )
+                )
+                self.kept[key] += 1
+            else:
+                self.other += 1
             return
         key = (
             new.get("context") or "-",
@@ -120,6 +139,31 @@ class Changes:
         self.members.setdefault(key, []).append(
             dict(id=feature["id"], district=window, address=address, lon=round(point.x, 6), lat=round(point.y, 6))
         )
+
+    def record_rows(self):
+        """Buildings inside a reviewed context whose family stayed but whose rule, evidence or roof changed. They take
+        part in the gate as transitions with `from` equal to `to`, so the same entries cover them."""
+        return [
+            dict(
+                kind="record",
+                context=context,
+                from_context=context,
+                **{"from": family},
+                to=family,
+                rule=rule,
+                from_rule=old_rule,
+                from_evidence=old_evidence,
+                to_evidence=evidence,
+                from_roof=old_roof,
+                to_roof=roof,
+                count=count,
+                reviewed=True,
+            )
+            for (context, family, old_rule, rule, old_evidence, evidence, old_roof, roof), count in sorted(self.kept.items())
+        ]
+
+    def all_rows(self):
+        return self.rows() + self.record_rows()
 
     def in_reviewed(self, key):
         return key[0] in self.reviewed or key[1] in self.reviewed
@@ -170,28 +214,42 @@ def _line(row):
     return f"  {row['count']:>6}  {context:<22} {row['from']} -> {row['to']:<12} {row['rule']}"
 
 
+def _record_line(row):
+    changes = [f"rule {row['from_rule']} -> {row['rule']}", f"evidence {row['from_evidence']} -> {row['to_evidence']}"]
+    if row["from_roof"] != row["to_roof"]:
+        changes.append(f"roof {row['from_roof']} -> {row['to_roof']}")
+    return f"  {row['count']:>6}  {row['context']:<22} {row['from']} kept: " + ", ".join(changes)
+
+
 def render(changes, rows, failures, allowed):
     """The readable table the run prints first."""
+    transitions = [r for r in rows if r.get("kind") != "record"]
+    records = [r for r in rows if r.get("kind") == "record"]
+    where = " outside reviewed contexts" if changes.reviewed else ""
     lines = [
-        f"Fabric changes: {sum(r['count'] for r in rows)} buildings changed family or context "
-        f"(of {changes.decided} decided; {changes.other} more changed only in rule, roof, evidence or facts)",
+        f"Fabric changes: {sum(r['count'] for r in transitions)} buildings changed family or context "
+        f"(of {changes.decided} decided; {changes.other} more changed only in rule, roof, evidence or facts{where})",
         "  count  context                family change           rule",
     ]
-    ordinary = [r for r in rows if not r["reviewed"]]
-    reviewed = [r for r in rows if r["reviewed"]]
-    lines.extend(_line(r) for r in ordinary)
-    if not rows:
+    lines.extend(_line(r) for r in transitions if not r["reviewed"])
+    if not transitions:
         lines.append("  none")
     if changes.reviewed:
         lines.append(f"Inside reviewed contexts ({', '.join(sorted(changes.reviewed))}):")
-        lines.extend(_line(r) for r in reviewed)
-        if not reviewed:
+        lines.extend(_line(r) for r in transitions if r["reviewed"])
+        if not any(r["reviewed"] for r in transitions):
             lines.append("  none")
+        lines.append("Inside reviewed contexts, family kept (count, context, family, what changed):")
+        lines.extend(_record_line(r) for r in records)
+        if not records:
+            lines.append("  none")
+        skipped = ", ".join(f"{rule} {n}" for rule, n in sorted(changes.skipped.items())) or "none"
+        lines.append(f"Refused in reviewed contexts (decisions skipped per rule): {skipped}")
     if allowed is None:
         lines.append("No fabric_transitions declared: nothing is gated.")
     elif failures:
         lines.append(f"Transitions the settings do not allow ({sum(f['count'] for f in failures)} buildings):")
-        lines.extend(_line(f) + f"   [{f['reason']}]" for f in failures)
+        lines.extend((_record_line(f) if f.get("kind") == "record" else _line(f)) + f"   [{f['reason']}]" for f in failures)
     else:
         lines.append("Every transition is allowed by fabric_transitions.")
     return "\n".join(lines)
@@ -199,14 +257,17 @@ def render(changes, rows, failures, allowed):
 
 def document(changes, rows, failures, allowed):
     """The `fabric-changes.json` file."""
+    transitions = [r for r in rows if r.get("kind") != "record"]
     result = dict(
         version=1,
         decided=changes.decided,
-        changed=sum(r["count"] for r in rows),
+        changed=sum(r["count"] for r in transitions),
         changed_other=changes.other,
         reviewed_contexts=sorted(changes.reviewed),
+        reviewed_skipped=dict(sorted(changes.skipped.items())),
         gated=allowed is not None,
-        transitions=rows,
+        transitions=transitions,
+        record_changes=[r for r in rows if r.get("kind") == "record"],
     )
     if allowed is not None:
         result["failures"] = failures

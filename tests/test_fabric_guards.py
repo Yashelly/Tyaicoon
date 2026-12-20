@@ -156,7 +156,8 @@ class ReviewedTown(TownBuild):
         self.build(config)
         scene, _ = self.fabric_of()
         self.assertEqual(
-            scene["metrics"]["buildings"]["fabric_reference"], dict(mismatches=0, unmatched=["building gone"])
+            scene["metrics"]["buildings"]["fabric_reference"],
+            dict(mismatches=0, unmatched=["building gone matches no building"], not_rule_decided={}),
         )
         (folder / "reference.json").write_text(json.dumps(dict(version=1, buildings=[dict(id=shop, family="shopfront")])))
         error = self.build(config, success=False)
@@ -181,18 +182,21 @@ class ReviewedTown(TownBuild):
         self.cli("fabric-review", scene, "--reference", config.parent / "reference.json", "--area", config, success=False)
 
 
-def scene_file(directory, features):
+def scene_file(directory, features, architecture=()):
     path = Path(directory) / "scene.json"
-    path.write_text(json.dumps(dict(version=1, buildings=dict(type="FeatureCollection", features=features))))
+    scene = dict(version=1, buildings=dict(type="FeatureCollection", features=features))
+    if architecture:
+        scene["architecture"] = [dict(target=ident) for ident in architecture]
+    path.write_text(json.dumps(scene))
     return path
 
 
-def building(ident, family, rule="wall-brick", street=None, **fabric):
+def building(ident, family, rule="wall-brick", street=None, context="mixed", **fabric):
     activity = dict(addresses=[dict(label=f"{street} 3")]) if street else {}
     return dict(
         id=ident,
         properties=dict(
-            building_type="house", activity=activity, fabric=dict(family=family, rule=rule, context="mixed", **fabric)
+            building_type="house", activity=activity, fabric=dict(family=family, rule=rule, context=context, **fabric)
         ),
     )
 
@@ -242,21 +246,84 @@ class ReferencePlaces(unittest.TestCase):
             streets=[dict(street="Linden Row", family="plaster", min=3), dict(street="Nowhere Road", family="brick")],
         )
         mismatches, unmatched = self.check(document, features)
-        self.assertEqual(unmatched, ["building elsewhere", "street Nowhere Road"])
+        self.assertEqual(
+            unmatched, ["building elsewhere matches no building", "street Nowhere Road matches no rule-decided building"]
+        )
         self.assertEqual(
             mismatches,
             [dict(id="-", place="street Linden Row", expected="at least 3 buildings", actual="1 found", rule=None)],
         )
-        self.assertIn("Warning: reference street Nowhere Road matches no building", fabric_reference.render(mismatches, unmatched))
+        self.assertIn("Warning: reference street Nowhere Road matches no rule-decided building", fabric_reference.render(mismatches, unmatched))
         self.assertIn("Error: reference", fabric_reference.render(mismatches, unmatched, strict=True))
         self.assertFalse(fabric_reference.failed([], unmatched, strict=False))
         self.assertTrue(fabric_reference.failed([], unmatched, strict=True))
 
-    def test_a_building_without_a_fabric_record_has_no_family(self):
+    def test_a_building_entry_without_a_fabric_record_is_reported_as_unchecked_not_as_a_mismatch(self):
         features = [dict(id="b-1", properties=dict(building_type="church"))]
-        mismatches, _ = self.check(dict(version=1, buildings=[dict(id="b-1", family="plaster")]), features)
-        self.assertEqual(mismatches[0]["actual"], None)
-        self.assertIn("no fabric", fabric_reference.render(mismatches, []))
+        mismatches, unmatched = self.check(dict(version=1, buildings=[dict(id="b-1", family="plaster")]), features)
+        self.assertEqual(mismatches, [])
+        self.assertEqual(unmatched, ["building b-1 has no fabric record (an own model, say), so its family is not checked"])
+        self.assertTrue(fabric_reference.failed([], unmatched, strict=True))
+        self.assertFalse(fabric_reference.failed([], unmatched, strict=False))
+        # A building with an education record is compared with it, whatever decided it.
+        school = building("b-2", "school", "education")
+        self.assertEqual(self.check(dict(version=1, buildings=[dict(id="b-2", family="school")]), [school]), ([], []))
+        mismatches, _ = self.check(dict(version=1, buildings=[dict(id="b-2", family="plaster")]), [school])
+        self.assertEqual([(m["actual"], m["rule"]) for m in mismatches], [("school", "education")])
+
+    def test_a_street_counts_only_the_buildings_the_rules_decided(self):
+        pinned = building("b-roof", "hall", street="Linden Row")
+        pinned["properties"]["roof_plan"] = dict(runs=[])
+        features = [
+            building("b-1", "plaster", street="Linden Row"),
+            building("b-school", "school", "education", "Linden Row"),
+            building("b-college", "university", "wall-brick", "Linden Row"),
+            building("b-model", "hall", street="Linden Row"),
+            dict(id="b-none", properties=dict(building_type="church", activity=dict(addresses=[dict(label="Linden Row 9")]))),
+            pinned,
+        ]
+        reference = fabric_reference.load(dict(version=1, streets=[dict(street="Linden Row", family="plaster", min=1)]))
+        check = fabric_reference.Check(reference)
+        for feature in features:
+            check.see(feature["id"], feature["properties"], model=feature["id"] == "b-model")
+        mismatches, unmatched = check.result()
+        self.assertEqual((mismatches, unmatched), ([], []))
+        self.assertEqual(check.not_rule_decided(), {"Linden Row": 5})
+        text = fabric_reference.render(mismatches, unmatched, skipped=check.not_rule_decided())
+        self.assertIn("Not rule-decided, so not checked: Linden Row 5", text)
+        # Nothing else on the street: it matched no rule-decided building.
+        only = fabric_reference.Check(reference)
+        only.see("b-model", features[3]["properties"], model=True)
+        self.assertEqual(only.result()[1], ["street Linden Row matches no rule-decided building"])
+
+    def test_every_family_a_scene_may_carry_can_be_listed(self):
+        from harness.city_classify import WALL_PALETTES
+
+        self.assertEqual(fabric_reference.FAMILIES, tuple(WALL_PALETTES))
+        for family in ("school", "kindergarten", "university", "academic-court", "rendered", "canopy"):
+            fabric_reference.load(dict(version=1, buildings=[dict(id="b", family=family)]))
+
+    def test_a_street_entry_can_name_a_context_and_a_building_is_counted_once(self):
+        old = building("b-old", "plaster", street="Linden Row", context="old-town")
+        new = building("b-new", "brick", street="Linden Row", context="estate")
+        features = [old, new]
+        document = dict(
+            version=1,
+            streets=[
+                dict(street="Linden Row", context="old-town", family="plaster"),
+                dict(street="Linden Row", context=["estate", "market"], family="brick", min=1),
+            ],
+        )
+        self.assertEqual(self.check(document, features), ([], []))
+        # The same entries without a context would see both buildings and disagree on one of them.
+        mismatches, _ = self.check(dict(version=1, streets=[dict(street="Linden Row", family="plaster")]), features)
+        self.assertEqual([m["id"] for m in mismatches], ["b-new"])
+        # A building that arrives twice (in two detail scenes) counts once towards `min`.
+        document = dict(version=1, streets=[dict(street="Linden Row", family="plaster", min=2)])
+        mismatches, _ = self.check(document, [old, old])
+        self.assertEqual([(m["expected"], m["actual"]) for m in mismatches], [("at least 2 buildings", "1 found")])
+        with self.assertRaisesRegex(ValueError, "listed twice for these contexts"):
+            fabric_reference.load(dict(version=1, streets=[dict(street="A", context="x", family="brick")] * 2))
 
     def test_the_file_is_validated(self):
         for document, message in (
@@ -302,11 +369,22 @@ class ReferencePlaces(unittest.TestCase):
             self.assertEqual(self.run_review(scene, reference=str(reference))[0], 0)
             code, text = self.run_review(scene, reference=str(reference), strict_reference=True)
             self.assertEqual(code, 1)
-            self.assertIn("Error: reference street Mill Lane matches no building", text)
+            self.assertIn("Error: reference street Mill Lane matches no rule-decided building", text)
             # Without the option the command is what it was.
             code, text = self.run_review(scene)
             self.assertEqual(code, 0)
             self.assertNotIn("Reference", text)
+
+    def test_fabric_review_skips_the_buildings_with_an_own_model_in_the_street_check(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            features = [building("b-1", "plaster", street="Linden Row"), building("b-model", "hall", street="Linden Row")]
+            scene = scene_file(folder, features, architecture=["b-model"])
+            reference = folder / "reference.json"
+            reference.write_text(json.dumps(dict(version=1, streets=[dict(street="Linden Row", family="plaster")])))
+            code, text = self.run_review(scene, reference=str(reference))
+            self.assertEqual(code, 0, text)
+            self.assertIn("Not rule-decided, so not checked: Linden Row 1", text)
 
     def test_fabric_review_takes_the_streets_from_a_facts_bundle(self):
         with tempfile.TemporaryDirectory() as directory:

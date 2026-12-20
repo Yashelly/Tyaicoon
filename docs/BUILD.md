@@ -210,14 +210,18 @@ In a reviewed context a rule may decide only if its `when` names a context (the 
 }
 ```
 
-A street is the street of the building's address: the `street` fact of a [city facts bundle](MUNICIPAL.md) when one is given, else the address label of its activity record without the house number. Names compare without regard to case or spacing. Every building with a fabric record on the street must have one of the allowed families, and `min`, when written, is the fewest buildings the street may have. The build stops on any mismatch and lists building, expected family, actual family and rule; an entry that matches no building (the other districts of a city-wide file, say) is recorded in `metrics.buildings.fabric_reference.unmatched`. Check a built district or a joined atlas later with the review command:
+A building entry is compared with the building's fabric record, whatever decided it, and may name any family a scene can carry (the education families too). An entry for a building with no fabric record (an own model, say) cannot be checked: it is reported like an entry that matches no building.
+
+A street is the street of the building's address: the `street` fact of a [city facts bundle](MUNICIPAL.md) when one is given, else the address label of its activity record without the house number. Names compare without regard to case or spacing, and an optional `context` (a name or a list) limits an entry to buildings of that fabric context, which tells apart streets that share a name. The street check looks at the **rule-decided** buildings only: those with a fabric record that is not an education family and that have no own model or reviewed roof plan. Every other building on the street is skipped and counted as "not rule-decided" in the report. Every rule-decided building on the street must have one of the allowed families, and `min`, when written, is the fewest such buildings the street may have, each counted once even if a building turns up in several district scenes. The build stops on any mismatch and lists building, expected family, actual family and rule; an entry that checked nothing (the other districts of a city-wide file, say) is recorded in `metrics.buildings.fabric_reference.unmatched`, next to the `not_rule_decided` counts. Check a built district or a joined atlas later with the review command:
 
 ```sh
 ./city fabric-review generated/my-district/scene.json --area my-district
 ./city fabric-review atlas/scene.json --reference reference.json --facts atlas-facts --strict-reference
 ```
 
-`--area` takes the file from the configuration's `fabric_reference_file`, `--reference` names it, `--facts` supplies the street facts of a bundle, and `--strict-reference` also fails on an entry that matches no building. A mismatch always exits with 1. The [refine pass](REFINE.md#guard-the-pass) checks the same file.
+`--area` takes the file from the configuration's `fabric_reference_file`, `--reference` names it, `--facts` supplies the street facts of a bundle, and `--strict-reference` also fails on an entry that checked nothing. A mismatch always exits with 1. The command reads each district once and keeps no geometry, but it still holds one slim record per building of the atlas, so run it on a machine sized for the whole city. The [refine pass](REFINE.md#guard-the-pass) checks the same file.
+
+**A host with its own pipeline mirrors** the calls, not the rules: the `architecture` stage passes `reviewed_skips` to `assign_fabric` and writes `fabric_reviewed_skipped`, then (after the education and fountain builders) runs the `fabric_reference_file` check as in [area_pipeline.py](../harness/area_pipeline.py); its `refine` command passes `--strict` and `--report` on to `visible_city.assemble(config, base, out, passes, strict, report)`; and its `fabric-review` keeps the `--reference`, `--area`, `--facts` and `--strict-reference` options. A host that decides fabric itself (a massing level, say) gets reviewed contexts for free when it calls `Profile.decide`, which is where the guard lives.
 
 ### Building facts
 

@@ -13,21 +13,28 @@ and fails on any mismatch, so a rule or a data source that changes an accepted p
 }
 ```
 
-A building is named by its feature id. A street is the street of the building's address (the `street` fact of the
-city facts when a bundle is given, else the address label of the building's activity record without its house number).
-Every building with a fabric record on the street must have one of the allowed families, and `min` is the fewest such
-buildings the street may have. An entry that matches no building is reported, and fails in strict mode.
+A building is named by its feature id and compared with its fabric record, whatever decided it. A street is the
+street of the building's address (the `street` fact of the city facts when a bundle is given, else the address label of
+the building's activity record without its house number). A street entry may name a `context` (a name or a list) to
+tell apart streets that share a name. Every rule-decided building on the street must have one of the allowed families,
+and `min` is the fewest such buildings the street may have, each counted once. Buildings the rules do not decide (an own
+model, a reviewed roof plan, an education family, no fabric record) are skipped and counted. An entry that matches no
+building is reported, and fails in strict mode.
 """
 
 import json
 import unicodedata
 from pathlib import Path
 
-from .building_fabric import FAMILIES
+from .city_classify import WALL_PALETTES
+from .visible_fabric import EDUCATION
 
+# Every family a scene may carry: the ones the renderer paints (its palettes, checked against the game's source), not
+# only the families the rules choose, so an education family can be listed.
+FAMILIES = tuple(WALL_PALETTES)
 FILE_KEYS = {"version", "note", "buildings", "streets"}
 BUILDING_KEYS = {"id", "family", "note"}
-STREET_KEYS = {"street", "family", "min", "note"}
+STREET_KEYS = {"street", "family", "context", "min", "note"}
 
 
 def street_key(name):
@@ -58,8 +65,16 @@ def _families(value, where):
     return tuple(values)
 
 
+def _names(value, where, key):
+    values = [value] if isinstance(value, str) else value
+    if not isinstance(values, list) or not values or not all(isinstance(v, str) and v for v in values):
+        raise ValueError(f"{where}: {key} must be a name or a non-empty list of names")
+    return tuple(values)
+
+
 def load(document, source="reference"):
-    """The checked reference: {buildings: {id: (families, note)}, streets: [(name, key, families, min)]}."""
+    """The checked reference: {buildings: {id: families}, streets: [entry]}, an entry being (name, key, families, min,
+    contexts)."""
     if not isinstance(document, dict) or document.get("version") != 1:
         raise ValueError(f"{source}: expected an object with version 1")
     if bad := set(document) - FILE_KEYS:
@@ -82,13 +97,15 @@ def load(document, source="reference"):
         name = entry.get("street")
         if not isinstance(name, str) or not street_key(name):
             raise ValueError(f"{where}: street must be text")
-        if street_key(name) in seen:
-            raise ValueError(f"{where}: street {name!r} is listed twice")
-        seen.add(street_key(name))
+        contexts = _names(entry["context"], where, "context") if "context" in entry else None
+        identity = (street_key(name), frozenset(contexts or ()))
+        if identity in seen:
+            raise ValueError(f"{where}: street {name!r} is listed twice" + (" for these contexts" if contexts else ""))
+        seen.add(identity)
         least = entry.get("min")
         if least is not None and (not isinstance(least, int) or isinstance(least, bool) or least < 1):
             raise ValueError(f"{where}: min must be a whole number of at least 1")
-        streets.append((name, street_key(name), _families(entry.get("family"), where), least))
+        streets.append((name, street_key(name), _families(entry.get("family"), where), least, contexts))
     if not buildings and not streets:
         raise ValueError(f"{source}: list at least one building or street")
     return dict(buildings=buildings, streets=streets, has_streets=bool(streets))
@@ -96,6 +113,11 @@ def load(document, source="reference"):
 
 def load_file(path):
     return load(json.loads(path.read_text(encoding="utf-8")), path.name)
+
+
+def street_names(reference):
+    """The street keys a reference lists (to limit what is read from a facts bundle)."""
+    return {entry[1] for entry in reference["streets"]}
 
 
 def bundle_streets(facts_dir, keys=None):
@@ -110,54 +132,93 @@ def bundle_streets(facts_dir, keys=None):
     return found
 
 
+def rule_decided(props, model=False):
+    """True when the rules decided the building's family: it has a fabric record that is not an education family and
+    no own model or reviewed roof plan stands in front of it."""
+    fabric = props.get("fabric") or {}
+    return bool(
+        fabric.get("family")
+        and not model
+        and not props.get("roof_plan")
+        and fabric.get("rule") != "education"
+        and fabric["family"] not in EDUCATION
+    )
+
+
 class Check:
-    """Compares buildings with a reference. Feed every building with `see`, then read `mismatches` and `unmatched`."""
+    """Compares buildings with a reference. Feed every building with `see`, then read `result`."""
 
     def __init__(self, reference, streets=None):
         self.reference = reference
         self.streets = streets or {}  # {building id: street name} from a facts bundle; the address label is the fallback
-        self.wanted = {key: (name, families, least) for name, key, families, least in reference["streets"]}
-        self.counts = dict.fromkeys(self.wanted, 0)
-        self.found = set()
-        self.mismatches = []
+        self.entries = [
+            dict(label=name + (f" (context {', '.join(contexts)})" if contexts else ""), families=families, least=least,
+                 contexts=contexts, ids=set())
+            for name, _, families, least, contexts in reference["streets"]
+        ]
+        self.by_street = {}
+        for index, (_, key, *_rest) in enumerate(reference["streets"]):
+            self.by_street.setdefault(key, []).append(index)
+        self.found = {}  # building id: has a fabric record
+        self.skipped = {entry["label"]: set() for entry in self.entries}  # buildings the rules did not decide
+        self.mismatches = {}
 
-    def see(self, ident, props):
-        """One building of the scene: its feature id and its properties. Buildings without a fabric record count as
-        having no family."""
+    def see(self, ident, props, model=False):
+        """One building of the scene: its feature id and its properties. `model` says it has an own architecture
+        model."""
         fabric = props.get("fabric") or {}
         family = fabric.get("family")
-        families = self.reference["buildings"].get(ident)
-        if families is not None:
-            self.found.add(ident)
-            if family not in families:
-                self._add(ident, "building", families, family, fabric)
-        name = (self.streets.get(ident) or street_of(props)) if self.wanted else None
-        if name and (key := street_key(name)) in self.wanted:
-            label, families, _ = self.wanted[key]
-            self.counts[key] += 1
-            if family not in families:
-                self._add(ident, f"street {label}", families, family, fabric)
+        wanted = self.reference["buildings"].get(ident)
+        if wanted is not None:
+            self.found[ident] = bool(family)
+            if family and family not in wanted:
+                self._add(ident, "building", wanted, family, fabric)
+        if not self.by_street:
+            return
+        name = self.streets.get(ident) or street_of(props)
+        if not name:
+            return
+        decided = rule_decided(props, model)
+        for index in self.by_street.get(street_key(name), ()):
+            entry = self.entries[index]
+            if entry["contexts"] and fabric.get("context") not in entry["contexts"]:
+                continue
+            if not decided:
+                self.skipped[entry["label"]].add(ident)
+                continue
+            entry["ids"].add(ident)
+            if family not in entry["families"]:
+                self._add(ident, f"street {entry['label']}", entry["families"], family, fabric)
 
     def _add(self, ident, place, expected, actual, fabric):
-        self.mismatches.append(
-            dict(id=ident, place=place, expected=list(expected), actual=actual, rule=fabric.get("rule"))
+        self.mismatches[(ident, place)] = dict(
+            id=ident, place=place, expected=list(expected), actual=actual, rule=fabric.get("rule")
         )
 
+    def not_rule_decided(self):
+        """{street entry: buildings skipped because the rules did not decide them}, for the entries that skipped any."""
+        return {label: len(ids) for label, ids in self.skipped.items() if ids}
+
     def result(self):
-        """(mismatches, unmatched): the buildings that differ, with their rules, and the entries that matched nothing.
-        A street with fewer buildings than its `min` is a mismatch as well."""
-        mismatches = sorted(self.mismatches, key=lambda row: (row["place"], row["id"]))
-        unmatched = [f"building {ident}" for ident in self.reference["buildings"] if ident not in self.found]
-        for key, (label, families, least) in self.wanted.items():
-            count = self.counts[key]
+        """(mismatches, unmatched): the buildings that differ, with their rules, and the entries that checked nothing
+        (phrased for the reader). A street with fewer buildings than its `min` is a mismatch as well."""
+        mismatches = sorted(self.mismatches.values(), key=lambda row: (row["place"], row["id"]))
+        unmatched = []
+        for ident in self.reference["buildings"]:
+            if ident not in self.found:
+                unmatched.append(f"building {ident} matches no building")
+            elif not self.found[ident]:
+                unmatched.append(f"building {ident} has no fabric record (an own model, say), so its family is not checked")
+        for entry in self.entries:
+            count = len(entry["ids"])
             if count == 0:
-                unmatched.append(f"street {label}")
-            if least is not None and count < least:
+                unmatched.append(f"street {entry['label']} matches no rule-decided building")
+            if entry["least"] is not None and count < entry["least"]:
                 mismatches.append(
                     dict(
                         id="-",
-                        place=f"street {label}",
-                        expected=f"at least {least} buildings",
+                        place=f"street {entry['label']}",
+                        expected=f"at least {entry['least']} buildings",
                         actual=f"{count} found",
                         rule=None,
                     )
@@ -165,8 +226,9 @@ class Check:
         return mismatches, unmatched
 
 
-def render(mismatches, unmatched, strict=False):
-    """The readable lines of a check: every mismatch with building, expected, actual and rule, then the unmatched."""
+def render(mismatches, unmatched, strict=False, skipped=None):
+    """The readable lines of a check: every mismatch with building, expected, actual and rule, then the entries that
+    checked nothing and the buildings the rules did not decide."""
     lines = []
     if mismatches:
         lines.append(f"Reference mismatches ({len(mismatches)}): place, building, expected, actual, rule")
@@ -174,8 +236,12 @@ def render(mismatches, unmatched, strict=False):
             expected = row["expected"] if isinstance(row["expected"], str) else " or ".join(row["expected"])
             lines.append(f"  {row['place']}, {row['id']}, {expected}, {row['actual'] or 'no fabric'}, {row['rule'] or '-'}")
     for entry in unmatched:
-        lines.append(f"{'Error' if strict else 'Warning'}: reference {entry} matches no building")
-    if not lines:
+        lines.append(f"{'Error' if strict else 'Warning'}: reference {entry}")
+    if skipped:
+        lines.append(
+            "Not rule-decided, so not checked: " + ", ".join(f"{label} {n}" for label, n in sorted(skipped.items()))
+        )
+    if not mismatches and not unmatched:
         lines.append("Reference: every listed building and street matches")
     return "\n".join(lines)
 

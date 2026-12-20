@@ -210,19 +210,22 @@ def architecture(context, slots, args):
     if facts_report:
         scene["sources"].extend(facts_report.pop("credits"))
         scene["metrics"]["buildings"]["fabric_fact_records"] = facts_report
+    compile_education(context, scene, models)
+    compile_fountains(context, scene)
     if reference := context.config.get("fabric_reference_file"):
         from . import fabric_reference
 
         check = fabric_reference.Check(fabric_reference.load_file(context.reference(reference)))
+        targets = {model["target"] for model in models}
         for feature in scene["buildings"]["features"]:
-            check.see(feature["id"], feature["properties"])
+            check.see(feature["id"], feature["properties"], feature["id"] in targets)
         mismatches, unmatched = check.result()
         if mismatches:
             raise ValueError(f"{reference}: the built fabric differs from the reference places\n"
-                             + fabric_reference.render(mismatches, unmatched))
-        scene["metrics"]["buildings"]["fabric_reference"] = dict(mismatches=0, unmatched=unmatched)
-    compile_education(context, scene, models)
-    compile_fountains(context, scene)
+                             + fabric_reference.render(mismatches, unmatched, skipped=check.not_rule_decided()))
+        scene["metrics"]["buildings"]["fabric_reference"] = dict(
+            mismatches=0, unmatched=unmatched, not_rule_decided=check.not_rule_decided()
+        )
     slots.absorb(scene)
 
 

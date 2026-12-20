@@ -150,7 +150,9 @@ def apply(scene, path, window=None, facts=None, derive_context=False, notable=()
                 trace.record(feature, point, old, merged, window)
     if reference is not None:
         for feature in features:
-            reference.see(feature["id"], feature["properties"])
+            reference.see(feature["id"], feature["properties"], feature["id"] in models)
+    if trace is not None:
+        trace.skipped.update(profile.skipped)
     if changed:
         stats = scene.get("metrics", {}).get("buildings")
         if isinstance(stats, dict):
