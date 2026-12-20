@@ -68,7 +68,7 @@ export function startLight(data, {search = globalThis.location?.search ?? '', st
 }
 
 // `cascades` is the sun from cascades.js (setSun / setLight); `sky` the hemisphere light.
-export function startClock(data, scene, renderer, cascades, sky, lighting, model, render, advertising) {
+export function startClock(data, scene, renderer, cascades, sky, lighting, model, render, advertising, airfield) {
   const {latitude, longitude, bundled, profile, spec} = clockSite(data);
   if (!spec) return null;
   const get = (id) => document.getElementById(id);
@@ -132,6 +132,7 @@ export function startClock(data, scene, renderer, cascades, sky, lighting, model
       const dim = 1 - 0.18 * smooth(0, 1, hour) * (1 - smooth(4, 5, hour));
       lighting.setIntensity(get('street-lights-on').checked ? power * dim : 0);
       advertising?.setNight(power);
+      airfield?.setNight(power);
       const stopNight = power > 0.5;
       if (lastStopNight !== stopNight) {
         lastStopNight = stopNight;
