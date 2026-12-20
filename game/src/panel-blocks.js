@@ -155,20 +155,18 @@ function towerStair(sides, axis, projections, stepped, highTower) {
 
 // Survey points can split a straight facade into several edges. Plan the bays
 // across the full side but draw each edge on the original eave and plinth.
-function rectangularFronts(ring) {
+function straightFronts(ring) {
   const corners = [];
   for (let i = 0; i < ring.length; i++) {
     const a = ring[(i + ring.length - 1) % ring.length], b = ring[i], c = ring[(i + 1) % ring.length];
     const before = b.clone().sub(a), after = c.clone().sub(b);
     if (before.dot(after) <= 0 || Math.abs(before.cross(after)) > .02 * a.distanceTo(c)) corners.push(i);
-    if (corners.length > 4) return null;
   }
-  if (corners.length !== 4) return null;
-  const spans = [];
-  for (let side = 0; side < 4; side++) {
-    const first = corners[side], last = corners[(side + 1) % 4];
+  if (corners.length < 3 || corners.length === ring.length) return null;
+  const outline = [], spans = [];
+  function addRun(first, last) {
     const delta = ring[last].clone().sub(ring[first]), length = delta.length();
-    if (length < 1.4) return null;
+    if (!length) return false;
     const along = delta.normalize();
     let start = 0;
     for (let i = first; i !== last; i = (i + 1) % ring.length) {
@@ -176,12 +174,24 @@ function rectangularFronts(ring) {
       const offset = ring[next].clone().sub(ring[first]);
       const end = next === last ? length : offset.dot(along);
       // A sequence of small bends can still form a real curve.
-      if (Math.abs(offset.cross(along)) > .02 || end <= start) return null;
-      spans[i] = {side, start, end, length};
+      if (Math.abs(offset.cross(along)) > .02 || end <= start) return false;
+      spans[i] = {side:outline.length, start, end, length};
       start = end;
     }
+    outline.push(ring[first]);
+    return true;
   }
-  return {outline: corners.map(i => ring[i]), spans};
+  for (let side = 0; side < corners.length; side++) {
+    const first = corners[side], last = corners[(side + 1) % corners.length];
+    if ((first + 1) % ring.length !== last && addRun(first, last)) continue;
+    // Keep genuine returns and curves without losing other straight runs.
+    for (let i = first; i !== last; i = (i + 1) % ring.length) {
+      const length = ring[i].distanceTo(ring[(i + 1) % ring.length]);
+      spans[i] = {side:outline.length, start:0, end:length, length};
+      outline.push(ring[i]);
+    }
+  }
+  return outline.length === ring.length ? null : {outline, spans};
 }
 
 // Two pieces of a split bay must sample the same window at the cut.
@@ -199,7 +209,7 @@ export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, ve
   const highTower = tower && levels === 12;
   const storey = (top - sill) / levels, sign = THREE.ShapeUtils.isClockWise(ring) ? -1 : 1;
   const detailed = drop < .5 && storey > 2.1 && levels > 1;
-  const fronts = (tower || renovated) && ring.length > 4 ? rectangularFronts(ring) : null;
+  const fronts = ring.length > 3 ? straightFronts(ring) : null;
   const outline = fronts?.outline ?? ring;
   const sides = outline.map((a, i) => outline[(i + 1) % outline.length].clone().sub(a));
   const axis = sides.reduce((u, v) => v.lengthSq() > u.lengthSq() ? v : u).clone().normalize();
@@ -364,5 +374,5 @@ export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, ve
       flat(l, r, r.clone().addScaledVector(out, -1.3), l.clone().addScaledVector(out, -1.3), head + .19, slab);
     }
   }
-  return {wall, fittings, joined: Boolean(fronts)};
+  return {wall, fittings, runLength: edge => fronts?.spans[edge].length};
 }

@@ -10,6 +10,8 @@ import {panelBays} from '../src/panel-blocks.js';
 import {createSharedResources, makeTile, wrapV1} from '../src/tile-build.js';
 
 const rectangle = [[0, 0], [58, 0], [58, 12], [0, 12]];
+const survey = Array.from({length:9}, (_,i) => i * 7.25);
+const splitRectangle = [...survey.map(x => [x,0]), ...survey.map(x => [58-x,12])];
 const families = Object.keys(panelBays);
 const originalDesigns = families.filter(family => family !== 'panel-renovated');
 function build(family, coords = rectangle, {gable_color, finish, vacant_treatment, ...options} = {}, floors = 5, holes = [], wall_color = '#c4c0b9') {
@@ -267,17 +269,83 @@ test('a twelve-storey point block has one end stair and paired loggias above the
   }
 });
 
+// Survey cuts add vertices, but every original corner must still sample the
+// same floor, window and paint. Compare floor UVs rather than absolute height
+// because roof triangulation independently controls clearance for roof plant.
+function wallCorners({walls, uvs, colors}) {
+  return new Set(walls.map(([x,,z],i) =>
+    [x, z, ...uvs.slice(2*i,2*i+2), ...colors.slice(3*i,3*i+3)].map(n => Math.round(n * 1e6)).join(',')));
+}
+
+function cells({part, uvs}) {
+  const ids = new Set();
+  for (let i = 0; i < part.wallEnd; i++) ids.add(Math.floor(uvs[i * 2] * 3));
+  return [...ids].sort((a,b) => a - b);
+}
+
+function doors({part, positions, colors}) {
+  const door = new THREE.Color('#50372e').toArray(), points = [];
+  for (let i = part.wallEnd * 3; i < part.surfaceStart * 3; i += 3) {
+    if (door.every((channel,k) => colors[i+k] === channel)) {
+      points.push([positions[i], positions[i+2]].map(n => Math.round(n * 1e6)));
+    }
+  }
+  return points;
+}
+
+function assertSameFacade(whole, split, family) {
+  const corners = wallCorners(split);
+  for (const key of wallCorners(whole)) assert.ok(corners.has(key), family + ' lost ' + key);
+  assert.deepEqual(cells(split), cells(whole));
+  assert.ok(doors(whole).length > 0);
+  assert.deepEqual(doors(split), doors(whole));
+}
+
+test('eight short edges per long side retain the bays and painted ends of a 58 x 12 m slab', () => {
+  for (const family of families) for (const dropBelow of [0, .5]) {
+    const options = {dropBelow, gable_color:'#d66c4e'};
+    const whole = build(family, rectangle, options);
+    const split = build(family, splitRectangle, options);
+    assertSameFacade(whole, split, family);
+    if (family === 'panel-balcony') {
+      assert.ok(split.walls.every(([x]) => x >= 0 && x <= 58));
+      assert.ok(split.walls.some(([x,y,z]) => z > .8));
+      assert.ok(split.walls.some(([x,y,z]) => z < -12.8));
+    }
+  }
+});
+
+test('the tile worker keeps projecting balconies on the long sides of a split slab', () => {
+  function bounds(plan, dropBelow) {
+    const ring = [...plan, plan[0]].map(([x,y]) => [x/111320, y/111132]);
+    const feature = {id:'slab-1', type:'Feature', geometry:{type:'Polygon',coordinates:[ring]},
+      properties:{height_m:14.25, floors:5, fabric:{family:'panel-balcony', roof:'flat'}}};
+    const tile = wrapV1({bbox:[-.001,-.001,.001,.001],buildings:{features:[feature]}});
+    const wall = computeTile(tile, {dropBelow}).items.find(item => item.material === 'fabric:wall');
+    const positions = wall.geometry.attributes.position.array;
+    const x = positions.filter((_,i) => i % 3 === 0), z = positions.filter((_,i) => i % 3 === 2);
+    return [Math.min(...x), Math.max(...x), Math.min(...z), Math.max(...z)];
+  }
+  for (const dropBelow of [0, .5]) assert.deepEqual(bounds(splitRectangle, dropBelow), bounds(rectangle, dropBelow));
+});
+
+test('survey splits preserve real steps and the mapped stair on a stepped slab', () => {
+  const plan = [[0,0],[12,0],[12,-1.2],[17,-1.2],[17,0],[47,0],[47,12],[0,12]];
+  const split = [[0,0],[6,0],[12,0],[12,-.6],[12,-1.2],[14,-1.2],[17,-1.2],[17,0],[34,0],[47,0],[47,12],[20,12],[0,12]];
+  for (const family of families) for (const dropBelow of [0, .5]) {
+    const whole = build(family, plan, {dropBelow}, 9);
+    const result = build(family, split, {dropBelow}, 9);
+    assertSameFacade(whole, result, family);
+    assert.ok(result.positions.some((x,i) => i % 3 === 0 && x === 14 && result.positions[i+2] === 1.2));
+  }
+});
+
 test('survey splits keep the original outline and continuous bays across windows, loggias and stairs', () => {
   // The first point bisects a long side across the end of the ring. Another
   // cuts a stair face, and a short segment cuts through a projecting stack.
   const plan = [[11.9,.007],[23,0],[23,8],[23,16],[22.4,16],[0,16],[0,8],[0,0]];
   const simple = [[23,0],[23,16],[0,16],[0,0]];
-  function cells({part, uvs}) {
-    const ids = new Set();
-    for (let i = 0; i < part.wallEnd; i++) ids.add(Math.floor(uvs[i * 2] * 3));
-    return [...ids].sort((a,b) => a - b);
-  }
-  for (const family of ['panel-tower', 'panel-renovated']) for (const dropBelow of [0, .5]) {
+  for (const family of families) for (const dropBelow of [0, .5]) {
     const result = build(family, plan, {dropBelow}, 12);
     const whole = build(family, simple, {dropBelow}, 12);
     assert.deepEqual(cells(result), cells(whole));

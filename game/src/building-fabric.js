@@ -92,13 +92,13 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
   }
   const spans = [], upper = [];
   const panels = isPanelBlock && !roofGrid ? panelBlock(rings[0], family, levels, sill, wallTop, seed, white, dropBelow, vertex, gableTint) : null;
-  const joined = panels?.joined;
   for (const ring of rings) {
     ring.forEach((a, i) => {
       const b = ring[(i + 1) % ring.length], length = a.distanceTo(b);
-      const split = joined && ring === rings[0];
+      // Short survey cuts can belong to a full facade. Real returns keep their trim.
+      const split = length < 1.4 && ring === rings[0] && panels?.runLength(i) >= 1.4;
       if (length < 0.01 && !split) return;
-      spans.push([a, b, length, ring === rings[0]]);
+      spans.push([a, b, length, ring === rings[0], split]);
       if (length < 1.4 && !split && !roofGrid || family === 'canopy') return;
       const bays = Math.max(1, Math.round(length / bayWidths[family]));
       if (roofGrid) quad(a, b, elevation(a.x, -a.y) - 0.15, elevation(b.x, -b.y) - 0.15, eave, eave, white, bays / 3, levels);
@@ -112,7 +112,7 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
   const groundEnd = positions.length / 3;
   for (const [a, b, repeat] of upper) quad(a, b, sill + ground, sill + ground, wallTop, wallTop, white, repeat, levels, 1);
   const wallVertices = positions.length / 3;
-  for (const [a, b, length, exterior] of roofGrid ? [] : spans) {
+  for (const [a, b, length, exterior, split] of roofGrid ? [] : spans) {
     const bottomA = elevation(a.x, -a.y) - 0.15, bottomB = elevation(b.x, -b.y) - 0.15;
     if (family === 'canopy') {
       // Only the perimeter supports reach the ground under a mapped open roof.
@@ -121,7 +121,7 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
       corners.forEach((p, i) => quad(p, corners[(i + 1) % 4], bottomA, bottomA, wallTop, wallTop, plinth));
     } else {
       quad(a, b, bottomA, bottomB, sill, sill, plinth);
-      if (length < 1.4 && !(joined && exterior)) quad(a, b, sill, sill, wallTop, wallTop, trim);
+      if (length < 1.4 && !split) quad(a, b, sill, sill, wallTop, wallTop, trim);
     }
     quad(a, b, wallTop, wallTop, eave, eave, trim);
     if (flat && length > .75 && family !== 'canopy') {
