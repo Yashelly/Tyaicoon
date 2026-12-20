@@ -3,7 +3,9 @@
 
 import json
 from collections import Counter
+from pathlib import Path
 
+from . import fabric_reference
 from .atlas_io import read_detail
 from .building_fabric import use_of
 from .building_facts import FIELDS
@@ -40,6 +42,49 @@ def scene_fact_records(path):
     if not found:
         return None
     return {key: sum(f.get(key, 0) for f in found) for key in found[0]}
+
+
+def scene_reviewed_skips(path):
+    """The decisions the profile's reviewed contexts refused each rule (`metrics.buildings.fabric_reviewed_skipped`),
+    summed over an atlas's districts, or {} when the scene has none."""
+    scene = json.loads(path.read_text())
+    if scene.get("version") == 1 and "buildings" in scene:
+        scenes = [scene]
+    elif scene.get("details"):
+        scenes = [read_detail(path.parent, entry) for entry in scene["details"]]
+    else:
+        return {}
+    total = Counter()
+    for s in scenes:
+        total.update(s.get("metrics", {}).get("buildings", {}).get("fabric_reviewed_skipped", {}))
+    return dict(sorted(total.items()))
+
+
+def reference_file(args):
+    """The reference file of the command: `--reference`, or the `fabric_reference_file` of the area configuration
+    named by `--area`; None when neither is given."""
+    named, area = getattr(args, "reference", None), getattr(args, "area", None)
+    if named and area:
+        raise ValueError("Give --reference or --area, not both")
+    if area:
+        from .context import area as load_area
+
+        config = load_area(area)
+        if not config.get("fabric_reference_file"):
+            raise ValueError(f"The configuration {area} names no fabric_reference_file")
+        return Path(config["_directory"]) / config["fabric_reference_file"]
+    return Path(named) if named else None
+
+
+def check_reference(features, path, facts=None, strict=False):
+    """Compare the buildings of a scene with a reference file: (text, failed)."""
+    reference = fabric_reference.load_file(path)
+    streets = fabric_reference.bundle_streets(facts, {key for _, key, _, _ in reference["streets"]}) if facts else {}
+    check = fabric_reference.Check(reference, streets)
+    for feature in features:
+        check.see(feature["id"], feature["properties"])
+    mismatches, unmatched = check.result()
+    return fabric_reference.render(mismatches, unmatched, strict), fabric_reference.failed(mismatches, unmatched, strict)
 
 
 def report(features, fact_records=None):
@@ -115,6 +160,11 @@ def render(result, limit=50):
             f"{records['unmatched']} unmatched, {records['ambiguous']} ambiguous, "
             f"{records['outside']} outside the area, {records.get('own_architecture', 0)} on buildings with their own model"
         )
+    if skipped := result.get("reviewed_skipped"):
+        lines.append(
+            "Reviewed contexts refused (decisions skipped per rule): "
+            + ", ".join(f"{rule} {n}" for rule, n in skipped.items())
+        )
     review = result["review"]
     if review:
         lines.append("Review (id, kind, use, height m, area m2, context, form):")
@@ -145,10 +195,41 @@ def add_command(commands):
         help="Exit 1 while any building still needs review (expected until the city has written rules for its patterns).",
     )
     sub.add_argument("--limit", type=int, default=50, help="Rows of the review list to print (0 lists all).")
+    sub.add_argument(
+        "--reference",
+        metavar="FILE",
+        help="Also compare the scene with a reference file of reviewed buildings and streets and their expected "
+        "families. A mismatch exits with 1.",
+    )
+    sub.add_argument(
+        "--area",
+        metavar="CONFIG",
+        help="Take the reference file from the fabric_reference_file of this area configuration.",
+    )
+    sub.add_argument(
+        "--facts",
+        metavar="DIR",
+        help="A city facts bundle (facts-*.json): its street facts name the street of each building for the reference check.",
+    )
+    sub.add_argument(
+        "--strict-reference",
+        action="store_true",
+        help="Exit 1 as well when a reference entry matches no building (a warning otherwise).",
+    )
 
 
 def command(args):
     path = resolve_scene(args.scene)
-    result = report(scene_features(path), scene_fact_records(path))
+    features = scene_features(path)
+    reference = reference_file(args)
+    result = report(features, scene_fact_records(path))
+    if skipped := scene_reviewed_skips(path):
+        result["reviewed_skipped"] = skipped
     print(render(result, args.limit))
-    return 1 if args.strict and result["review"] else 0
+    failed = False
+    if reference:
+        text, failed = check_reference(
+            features, reference, getattr(args, "facts", None), getattr(args, "strict_reference", False)
+        )
+        print(text)
+    return 1 if failed or (args.strict and result["review"]) else 0

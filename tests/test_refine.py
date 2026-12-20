@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+import contextlib
 import hashlib
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -369,4 +371,174 @@ class FabricPass(unittest.TestCase):
         write_json(self.config, dict(city="port", profiles=dict(paint="paint.json")))
         with self.assertRaisesRegex(ValueError, "Unknown building pass"):
             assemble(self.config, self.base, self.root / "bad", ["fabric"])
+        self.assertFalse((self.root / "bad").exists())
+
+
+class FabricGates(unittest.TestCase):
+    """The change table, the allowed transitions, the reference places and the sample sheet of the `fabric` pass."""
+
+    FILES = FabricPass.FILES
+    setUp = FabricPass.setUp
+    make_base = FabricPass.make_base
+    fabrics = FabricPass.fabrics
+
+    def settings(self, **extra):
+        write_json(self.config, dict(city="port", profiles=dict(fabric="fabric.json"), **extra))
+
+    def run_pass(self, name="first", strict=False, base=None):
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                result = assemble(self.config, base or self.base, self.root / name, strict=strict)
+        finally:
+            self.printed = out.getvalue()
+        return result
+
+    def test_the_table_is_printed_before_anything_else_and_written_beside_the_evidence(self):
+        first = self.run_pass()
+        self.assertLess(self.printed.index("Fabric changes: 2 buildings changed family or context"), self.printed.index("Details patched"))
+        self.assertIn("(of 5 decided; 1 more changed only in rule, roof, evidence or facts)", self.printed)
+        self.assertIn("No fabric_transitions declared: nothing is gated.", self.printed)
+        table = read(first / "fabric-changes.json")
+        self.assertEqual(
+            table["transitions"],
+            [dict(context="historic", from_context="mixed", **{"from": "hall"}, to="shopfront", rule="shop-small", count=2, reviewed=False)],
+        )
+        self.assertEqual((table["decided"], table["changed"], table["changed_other"], table["gated"]), (5, 2, 1, False))
+        self.assertTrue((first / "evidence.json").is_file())
+        # No settings, no change in what the pass decides: strict passes as well, and the evidence log is unchanged.
+        strict = self.run_pass("strict", strict=True)
+        self.assertEqual(self.FILES(first), self.FILES(strict))
+        self.assertNotIn("reviewed_skipped", json.dumps(read(first / "evidence.json")))
+
+    def test_an_unlisted_transition_fails_strict_before_anything_is_written_and_passes_without_it(self):
+        listing = sorted(p.name for p in self.root.iterdir())
+        self.settings(fabric_transitions=[dict(to="plaster")])
+        with self.assertRaisesRegex(ValueError, "Strict fabric check failed: 2 buildings change in a way"):
+            self.run_pass("bad", strict=True)
+        self.assertIn("Transitions the settings do not allow (2 buildings)", self.printed)
+        self.assertIn("hall -> shopfront", self.printed)
+        self.assertIn("[not allowed]", self.printed)
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), listing)  # no output, no leftover scratch folder
+        loose = self.run_pass("loose")
+        self.assertEqual(read(loose / "fabric-changes.json")["failures"][0]["reason"], "not allowed")
+        # A declared list that is empty allows nothing; one that covers the table passes strict.
+        self.settings(fabric_transitions=[])
+        with self.assertRaisesRegex(ValueError, "Strict fabric check failed"):
+            self.run_pass("bad", strict=True)
+        self.settings(fabric_transitions=[dict(context="historic", **{"from": "hall"}, to="shopfront", rule="shop-small")])
+        allowed = self.run_pass("allowed", strict=True)
+        self.assertIn("Every transition is allowed", self.printed)
+        self.assertEqual(read(allowed / "fabric-changes.json")["transitions"][0]["entry"], 0)
+
+    def test_max_is_a_ceiling_on_the_buildings_an_entry_allows(self):
+        self.settings(fabric_transitions=[dict(to="shopfront", max=1)])
+        with self.assertRaisesRegex(ValueError, "Strict fabric check failed"):
+            self.run_pass("bad", strict=True)
+        self.assertIn("over its max of 1 (entry 0)", self.printed)
+        self.settings(fabric_transitions=[dict(to="shopfront", max=2)])
+        self.run_pass("ok", strict=True)
+        self.settings(fabric_transitions=[dict(to="chalet")])
+        with self.assertRaisesRegex(ValueError, "unknown family 'chalet'"):
+            self.run_pass("bad")
+
+    def reviewed_rules(self):
+        self.rules["zones"][0]["context"] = "frontage"
+        self.rules.update(
+            reviewed=dict(contexts=["frontage"]),
+            rules=[dict(id="frontage-plaster", when=dict(context=["frontage"]), family="plaster", evidence="Estimated",
+                        after="context-plaster")],
+        )
+        write_json(self.root / "fabric.json", self.rules)
+
+    def test_transitions_in_a_reviewed_context_have_their_own_section_and_need_an_entry_that_names_it(self):
+        self.reviewed_rules()
+        first = self.run_pass()
+        self.assertIn("Inside reviewed contexts (frontage):", self.printed)
+        self.assertIn("hall -> plaster", self.printed.split("Inside reviewed contexts")[1])
+        self.assertTrue(read(first / "fabric-changes.json")["transitions"][0]["reviewed"])
+        # The built-in rules that would have made them shopfronts were refused there, and the log counts them.
+        skipped = read(first / "evidence.json")["block"]["fabric"]["reviewed_skipped"]
+        self.assertEqual(skipped["shop-small"], 2)
+        self.assertEqual(self.fabrics(first)[0]["shop"]["rule"], "frontage-plaster")
+        self.settings(fabric_transitions=[dict(to="plaster")])
+        with self.assertRaisesRegex(ValueError, "Strict fabric check failed"):
+            self.run_pass("bad", strict=True)
+        self.assertIn("inside a reviewed context and no entry names it", self.printed)
+        self.settings(fabric_transitions=[dict(to="plaster", context="frontage")])
+        self.run_pass("ok", strict=True)
+
+    def test_a_reviewed_context_the_atlas_already_carries_is_closed_as_well(self):
+        self.reviewed_rules()
+        base = self.root / "reviewed"
+        self.make_base(base, contexts=dict(pitched="frontage"))  # the atlas already gave it the context
+        first = self.run_pass("first", base=base)
+        after = self.fabrics(first)[0]
+        self.assertEqual((after["pitched"]["context"], after["pitched"]["rule"]), ("frontage", "frontage-plaster"))
+        self.assertEqual(after["legacy"]["rule"], "fallback-brick")  # an estate building is not in a reviewed context, so its fallback stands
+
+    def test_the_sample_sheet_is_written_for_large_transitions_and_is_the_same_on_every_run(self):
+        self.settings(fabric_samples=dict(min=2, size=1, seed="review-1", base_url="https://example.org/port/"))
+        first = self.run_pass()
+        self.assertIn("Sample sheet: 1 transitions of at least 2 buildings (fabric-samples.md)", self.printed)
+        sheet = read(first / "fabric-samples.json")
+        (entry,) = sheet["transitions"][0]["buildings"]
+        self.assertIn(entry["id"], {"shop", "pitched"})
+        self.assertEqual(entry["link"], f"https://example.org/port/?cam={entry['cam']}")
+        self.assertEqual(entry["cam"].count(","), 4)
+        self.assertEqual(entry["district"], "block")
+        text = (first / "fabric-samples.md").read_text()
+        self.assertIn("## hall to shopfront, rule shop-small, context mixed to historic", text)
+        self.assertEqual(self.FILES(first), self.FILES(self.run_pass("second")))
+        # The default threshold is 25 buildings: this atlas has two, so there is no sheet.
+        self.settings()
+        plain = self.run_pass("plain")
+        self.assertIn("No transition reached 25 buildings: no sample sheet.", self.printed)
+        self.assertFalse((plain / "fabric-samples.md").exists())
+        self.assertFalse((plain / "fabric-samples.json").exists())
+
+    def reference_base(self):
+        base = self.root / "named"
+        self.make_base(base, rename=dict(shop="building-shop", pitched="building-pitched"))
+        facts = base / "port-facts"
+        facts.mkdir()
+        write_json(facts / "facts-0-0.json", dict(things={
+            ident: dict(street=dict(value=dict(name="Mill Lane", key="mill"))) for ident in ("building-shop", "building-pitched")
+        }))
+        return base
+
+    def test_reference_places_are_checked_after_the_pass_and_fail_in_strict_mode(self):
+        base = self.reference_base()
+        write_json(self.root / "reference.json", dict(version=1,
+            buildings=[dict(id="legacy", family="brick")],
+            streets=[dict(street="mill lane", family="shopfront", min=2)]))
+        self.settings(fabric_reference="reference.json")
+        ok = self.run_pass("ok", strict=True, base=base)
+        self.assertIn("Reference: every listed building and street matches", self.printed)
+        self.assertEqual(read(ok / "fabric-reference.json"), dict(mismatches=[], unmatched=[]))
+        # A rule that now draws the street another way is a mismatch: listed with building, expected, actual and rule.
+        write_json(self.root / "reference.json", dict(version=1, streets=[dict(street="Mill Lane", family="hall")]))
+        with self.assertRaisesRegex(ValueError, "Strict fabric check failed: 2 reference mismatches and 0 unmatched"):
+            self.run_pass("bad", strict=True, base=base)
+        self.assertIn("street Mill Lane, building-pitched, hall, shopfront, shop-small", self.printed)
+        self.assertIn("street Mill Lane, building-shop, hall, shopfront, shop-small", self.printed)
+        self.assertFalse((self.root / "bad").exists())
+        loose = self.run_pass("loose", base=base)
+        self.assertEqual(len(read(loose / "fabric-reference.json")["mismatches"]), 2)
+        # An entry that matches nothing is a warning, and an error in strict mode.
+        write_json(self.root / "reference.json", dict(version=1, buildings=[dict(id="gone", family="hall")]))
+        self.run_pass("warned", base=base)
+        self.assertIn("Warning: reference building gone matches no building", self.printed)
+        with self.assertRaisesRegex(ValueError, "0 reference mismatches and 1 unmatched"):
+            self.run_pass("bad", strict=True, base=base)
+        self.assertIn("Error: reference building gone matches no building", self.printed)
+
+    def test_a_missing_or_broken_reference_file_stops_the_run_before_any_district_is_read(self):
+        self.settings(fabric_reference="nowhere.json")
+        with self.assertRaisesRegex(ValueError, "fabric_reference: no file at"):
+            self.run_pass("bad")
+        write_json(self.root / "reference.json", dict(version=1, buildings=[dict(id="a", family="castle")]))
+        self.settings(fabric_reference="reference.json")
+        with self.assertRaisesRegex(ValueError, "reference.json buildings\\[0\\]: unknown family 'castle'"):
+            self.run_pass("bad")
         self.assertFalse((self.root / "bad").exists())
