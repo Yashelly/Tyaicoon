@@ -41,9 +41,11 @@ export function liveFeedProblems(feed){
     const at='trips['+i+']';
     if(typeof u?.trip!=='string')problems.push(at+'.trip must be a string');
     for(const k of ['start','delay'])num(u?.[k],at+'.'+k);
+    if(u?.date!=null && !/^\d{4}-\d{2}-\d{2}$/.test(u.date))problems.push(at+'.date must be YYYY-MM-DD');
     if(u?.cancelled!=null && typeof u.cancelled!=='boolean')problems.push(at+'.cancelled is not a boolean');
-    if(u?.skipped!=null && !Array.isArray(u.skipped))problems.push(at+'.skipped must be an array');
+    for(const k of ['skipped','skippedSequences'])if(u?.[k]!=null && !Array.isArray(u[k]))problems.push(at+'.'+k+' must be an array');
   });
+  num(feed.tripsTime,'tripsTime');
   return problems;
 }
 const PREVIOUS='previous-day:';
@@ -247,9 +249,16 @@ export function liveTransit({url,index,clock,interval=15000,stale=120,reach=60,w
     }catch(e){error=e;}
   }
   // The timetable trips a trip update names: by id (with or without a service-date prefix), all pieces of a sliced trip
-  // and its previous-day copy; with a start time, only those that start then.
+  // and its previous-day copy; with a start time, only those that start then; with a service date, only the copy that
+  // runs on that day by the clock's local date: today's trips today, the previous-day copies yesterday. The timetable
+  // may be a representative day, so its own date is not compared: a cancellation for tomorrow never applies today.
   function updatedTrips(u){
     let trips=u.trip!=null ? byBase.get(String(u.trip)) ?? byUndated.get(undated(u.trip)) ?? [] : [];
+    const today=clock.date?.();
+    if(u.date && today){
+      const yesterday=new Date(Date.parse(today+'T12:00:00Z')-86400000).toISOString().slice(0,10);
+      trips=trips.filter(trip=>(String(trip[0]).startsWith(PREVIOUS) ? yesterday : today)===u.date);
+    }
     if(Number.isFinite(u.start)){
       const started=trips.filter(trip=>{const d=((startOf(trip)-u.start)%86400+86400)%86400;return d<=60 || d>=86340;});
       if(started.length)trips=started;
@@ -260,7 +269,11 @@ export function liveTransit({url,index,clock,interval=15000,stale=120,reach=60,w
     if(!feed)return;
     matched=match(feed.vehicles,clock.seconds());
     predicted=new Map();
-    for(const u of Array.isArray(feed.trips) ? feed.trips : []){
+    // Trip updates have their own age: older than `stale`, they are not used beside fresh positions.
+    const updatesFresh=!Number.isFinite(feed.tripsTime) || now()/1000-feed.tripsTime<=stale;
+    for(const u of updatesFresh && Array.isArray(feed.trips) ? feed.trips : []){
+      // Only stop ids are compared with the timetable's stops; skips given as stop sequences (skippedSequences) are not
+      // used: a sequence is not a stop id, and the timetable keeps no sequence numbers.
       if(!u.cancelled && !Number.isFinite(u.delay) && !u.skipped?.length)continue;
       for(const trip of updatedTrips(u))predicted.set(trip[0],{delay:Number.isFinite(u.delay)?u.delay:null,
         cancelled:Boolean(u.cancelled),skipped:Array.isArray(u.skipped)?u.skipped.map(String):[],update:u,trip});

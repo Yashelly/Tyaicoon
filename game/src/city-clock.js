@@ -211,6 +211,8 @@ export function startClock(data, scene, renderer, cascades, sky, lighting, model
     get live() { return live; },
     // For the time control (hud/time-of-day.js): the local time, and the sun of the shown day by local minute.
     time: () => civilParts(instant, formatter).time,
+    // The local date shown (YYYY-MM-DD), e.g. the service day of live transit updates (transit-live.js).
+    date: () => civilParts(instant, formatter).date,
     day() {
       const date = civilParts(instant, formatter).date;
       const next = new Date(Date.parse(date + 'T12:00Z') + dayMs).toISOString().slice(0, 10);

@@ -71,18 +71,24 @@ export default serve(async ({env, box, config}) => ({time, source, vehicles, tri
 | `vehicles[].id`, `.label` | | the vehicle's id and the name shown on inspection |
 | `trips[]` | | trip updates: predictions without a position |
 | `trips[].trip` | yes | GTFS `trip_id`, as above |
+| `trips[].date` | | the trip's service day, `YYYY-MM-DD` (GTFS-RT `start_date`) |
 | `trips[].start` | | start of the trip, seconds of the service day |
 | `trips[].delay` | | predicted delay at the next stop, seconds |
 | `trips[].cancelled` | | `true`: the operator cancelled the trip |
 | `trips[].skipped` | | GTFS `stop_id`s the trip will not call at |
+| `trips[].skippedSequences` | | skipped stops named only by `stop_sequence`; kept apart and not used (see below) |
+| `tripsTime` | | Unix seconds of the trip updates, when they come from another source than the positions |
 
 `liveFeedProblems(json)` in `game/src/transit-live.js` checks this contract. The viewer rejects a feed with problems and keeps the timetable. Run it in an adapter's own tests.
 
 Two adapters come with the engine:
-- **GTFS-Realtime**, the default export of `deploy/live-vehicles.js`. It reads `FEED` (VehiclePositions) and, optionally, `TRIP_UPDATES`. Trip updates are not cut to the box, since they carry no position. Only trips with a stop time within an hour before and two hours after now are kept: the delay at the next stop with a prediction, cancellations (`CANCELED`, `DELETED`) and skipped stops. If the trip updates fail, the vehicles are still served, with `tripsError`.
+- **GTFS-Realtime**, the default export of `deploy/live-vehicles.js`. It reads `FEED` (VehiclePositions) and, optionally, `TRIP_UPDATES`. Trip updates are not cut to the box, since they carry no position. Only trips with a stop time within an hour before and two hours after now are kept: the delay at the next stop with a prediction, cancellations (`CANCELED`, `DELETED`), skipped stops and the service date. Updates older than `TRIP_UPDATES_MAX_AGE` seconds (default 300) are dropped. If the trip updates fail or are too old, the vehicles are still served, with `tripsError`.
 - **An operator's own CSV**, `deploy/live-adapters/operator-csv.js`. Its format is fictional, shaped like the files some operators publish: coordinates ×10⁶, times in seconds since local midnight, the operator's delay and the trip's start. Settings: `FEED`, `TIME_ZONE` and `ROUTE_IDS` (mode → GTFS `route_id` prefix). Its test (`game/tests/live-adapter-csv.test.js`) matches the CSV against the fictional night line. A city with such a file copies this adapter and changes the column names.
 
 What the viewer does with trip updates:
+- **Service day.** An update with a `date` applies only to the run of that day, by the clock's local date: a timetable trip on today's run, a previous-day copy (an overnight run) on yesterday's. The timetable may be a representative day, so its own date is not compared. A cancellation for tomorrow never applies today.
+- **Age.** Updates older than two minutes by `tripsTime` are not used, whatever the age of the positions.
+- **Skipped stops** are compared by stop id only. A skip named only by `stop_sequence` cancels no platform: the timetable keeps no sequence numbers.
 - **A vehicle report wins** over a prediction for the same trip.
 - **A predicted trip without a vehicle** runs at its delay, and its inspection says "Predicted by the operator (no vehicle position)".
 - **A cancelled trip is not drawn.** On the stop board it reads `00:30 cancelled`, as a departure at a skipped stop does.
