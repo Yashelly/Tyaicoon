@@ -83,10 +83,101 @@ function paintSide(c, a, l, nose, width, height, reverse, detail) {
   c.restore();
 }
 
-export function paintAtlas(a, nose, schemes, lod) {
+// Original visual shorthand in a unit circle. Use ordinary lettering and simple filled shapes.
+function paintMark(c, mark, reverse, accent) {
+  const {kind,ink,text}=mark;
+  c.fillStyle=c.strokeStyle=ink;
+  c.lineCap=c.lineJoin='round';
+  function disk(r,filled=false) {
+    c.beginPath(); c.arc(0,0,r,0,Math.PI*2);
+    if(filled) c.fill();
+    else { c.lineWidth=.084; c.stroke(); }
+  }
+  function shape(path) { c.fill(new Path2D(path)); }
+  if(kind==='letters') {
+    if(reverse) c.scale(-1,1);
+    const single=text.length===1;
+    // Specify the font in whole pixels, independent of the canvas rasterizer's subpixel minimum.
+    if(single) c.transform(.91,0,reverse ? .25 : -.1,.93,0,.03);
+    c.scale(.01,.01);
+    c.font='italic 800 '+(single ? 236 : text.length>3 ? 87 : 113)+'px Arial, sans-serif';
+    c.textAlign='center';
+    c.textBaseline='middle';
+    c.fillText(text,0,6,204);
+  } else if(kind==='harp') {
+    c.transform(.87,0,-.25,.98,-.015,.085);
+    shape('M-.98 -.59 Q-.57 -1.02 -.14 -.74 Q.33 -.42 .91 -.95 L.93 -.65 Q.47 -.19 .29 .77 L-.01 .97 Q.05 .14 .48 -.42 Q.06 -.31 -.34 -.61 Q-.61 -.74 -.98 -.59');
+    shape('M-.93 -.66 Q-.6 .43 .24 .83 L-.02 .99 Q-.98 .37 -.93 -.66');
+    c.lineWidth=.064;
+    for(let i=0;i<5;i++) {
+      const x=-.66+.205*i;
+      c.beginPath(); c.moveTo(x,-.64+.04*i); c.lineTo(x+.1,.13+.14*i); c.stroke();
+    }
+  } else if(kind==='ribbons') {
+    shape('M-3 -3 L.17 -3 L-1.42 .78 L-2.37 2.8 L-3 2.8 Z M.57 -3 L1.8 -3 L-.74 2.5 L-1.8 2.5 Z');
+    c.fillStyle=accent;
+    shape('M-.1 -2 L1.16 -2 L-.68 1.15 L-.93 .47 Z');
+  } else if(kind==='profile') {
+    // An anonymous cameo. No person, portrait or photograph is reproduced.
+    c.fillRect(-12,-12,24,24);
+    c.fillStyle=accent;
+    shape('M-3 -3 H3 V-1.38 L-3 -.58 Z');
+    c.translate(0,.15);
+    c.fillStyle='#415779';
+    shape('M-.19 -1.03 Q.8 -1.14 .76 -.22 Q.69 .22 .43 .4 L.52 .74 Q1.01 .81 1.29 1.55 H-1.2 Q-.93 .92 -.36 .72 L-.29 .44 L-.63 .38 L-.68 .06 L-.9 -.01 L-.64 -.36 Q-.69 -.93 -.19 -1.03');
+    c.fillStyle='#849ab0';
+    shape('M-.64 -.35 Q-.62 -.87 -.18 -.9 L.17 -.73 L-.29 -.43 L-.34 .27 L-.58 .29 Z');
+  } else if(kind==='goose') {
+    disk(1,true);
+    c.fillStyle=accent;
+    shape('M-.9 -.05 Q-.79 -.28 -.48 -.19 Q-.15 -.16 .62 -.68 Q.25 -.21 .32 -.07 L.96 .13 Q.27 .09 -.56 .76 Q-.25 .26 -.42 .02 Q-.48 -.12 -.9 -.05');
+  } else if(kind==='crane') {
+    disk(.98);
+    shape('M-.91 .15 L-.37 -.05 L.33 -.87 L.11 -.1 L.84 .24 L.15 .21 L.34 .66 L-.25 .13 Z');
+  } else if(kind==='wing') {
+    disk(.99);
+    shape('M-.92 -.28 L-.47 -.28 Q-.12 .03 .14 -.06 L.85 -.46 L.61 -.01 L.91 .16 L.31 .14 L.68 .41 Q-.03 .31 -.56 -.09 Z');
+  }
+}
+
+function paintFin(c, l, fin, reverse, detail) {
+  c.save();
+  c.beginPath(); c.rect(0,0,1,.82); c.clip();
+  c.fillStyle=l.tail;
+  c.fillRect(0,0,1,.82);
+  c.fillStyle=l.accent;
+  c.beginPath();
+  if(l.tailShape==='sweep') {
+    c.moveTo(0,.8); c.quadraticCurveTo(.6,.65,1,0); c.lineTo(1,.32); c.lineTo(.42,.8);
+  } else if(l.tailShape==='band') {
+    c.moveTo(0,.45); c.lineTo(1,.15); c.lineTo(1,.32); c.lineTo(0,.62);
+  } else if(l.tailShape==='split') {
+    c.moveTo(0,.8); c.lineTo(1,0); c.lineTo(1,.8);
+  }
+  c.fill();
+  if(l.tailMark && detail) {
+    c.save();
+    c.translate(.03+.94*fin.centre,.01+.79*fin.v);
+    // Preserve roundels in metres even on the narrow, swept 737 fin.
+    c.scale(.94*fin.radius/fin.width,.79*fin.radius/fin.height);
+    paintMark(c,l.tailMark,reverse,l.tailMark.kind==='goose'?l.tail:l.accent);
+    c.restore();
+  }
+  if(detail) {
+    c.strokeStyle='rgba(20,32,55,.24)';
+    c.lineWidth=.006;
+    c.beginPath();
+    c.moveTo(.97-.94*fin.trail/fin.width-.055,0);
+    c.lineTo(.97-.94*fin.root/fin.width-.145,.8);
+    c.stroke();
+  }
+  c.restore();
+}
+
+export function paintAtlas(a, nose, schemes, lod, fin) {
   const canvas=document.createElement('canvas');
   const row=Math.min(lod==='near'?256:lod==='mid'?96:48,Math.floor(4096/schemes.length));
-  canvas.width=row*5;
+  canvas.width=row*6;
   canvas.height=row*schemes.length;
   const c=canvas.getContext('2d');
   for(const l of schemes) {
@@ -98,19 +189,14 @@ export function paintAtlas(a, nose, schemes, lod) {
     }
     c.save();
     c.translate(4*row,0);
-    c.scale(row,row);
-    c.fillStyle=l.tail;
-    c.fillRect(0,0,1,.82);
-    c.fillStyle=l.accent;
-    c.beginPath();
-    if(l.tailShape==='sweep') {
-      c.moveTo(0,.8); c.quadraticCurveTo(.6,.65,1,0); c.lineTo(1,.32); c.lineTo(.42,.8);
-    } else if(l.tailShape==='band') {
-      c.moveTo(0,.45); c.lineTo(1,.15); c.lineTo(1,.32); c.lineTo(0,.62);
-    } else if(l.tailShape==='split') {
-      c.moveTo(0,.8); c.lineTo(1,0); c.lineTo(1,.8);
+    c.scale(row*2,row);
+    for(let i=0;i<2;i++) {
+      c.save();
+      c.translate(i*.5,0);
+      c.scale(.5,1);
+      paintFin(c,l,fin,Boolean(i),lod!=='far');
+      c.restore();
     }
-    c.fill();
     swatches.forEach((key,i)=>{
       c.fillStyle=trim[key] ?? l[key];
       c.fillRect(i/10,.82,.1,.18);

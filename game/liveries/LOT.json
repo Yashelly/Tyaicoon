@@ -23,5 +23,9 @@
     "color": "#244872",
     "y": 0.58,
     "width": 0.035
+  },
+  "tailMark": {
+    "kind": "crane",
+    "ink": "#ffffff"
   }
 }

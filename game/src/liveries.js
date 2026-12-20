@@ -2,6 +2,7 @@ const CODE = /^[A-Z0-9]{3}$/;
 const COLOR = /^#[0-9a-f]{6}$/i;
 const color = value => typeof value === 'string' && COLOR.test(value);
 const SHAPES = new Set(['solid', 'sweep', 'band', 'split']);
+const MARKS = new Set(['harp','wing','crane','goose','ribbons','profile','letters']);
 const STATUSES = new Set(['Observed', 'Derived', 'Estimated', 'Synthetic']);
 const colorFields = ['base', 'belly', 'tail', 'accent', 'engine', 'winglet'];
 const bounded = (n, min, max) => Number.isFinite(n) && n >= min && n <= max;
@@ -9,7 +10,7 @@ const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 function validatePaint(paint, partial = false) {
   if (!object(paint)) throw new Error('expected a paint object');
-  const allowed = new Set([...colorFields, 'tailShape', 'cheatline', 'title', 'aft', 'nose',
+  const allowed = new Set([...colorFields, 'tailShape', 'cheatline', 'title', 'aft', 'nose', 'tailMark',
     ...(partial ? [] : ['code', 'name', 'status', 'date', 'reference', 'overrides'])]);
   for (const key of Object.keys(paint)) {
     if (!allowed.has(key)) throw new Error('unknown field: ' + key);
@@ -18,6 +19,13 @@ function validatePaint(paint, partial = false) {
     if ((!partial || key in paint) && !color(paint[key] ?? '')) throw new Error('invalid ' + key);
   }
   if ((!partial || 'tailShape' in paint) && !SHAPES.has(paint.tailShape)) throw new Error('invalid tailShape');
+  if (paint.tailMark != null) {
+    const m=paint.tailMark;
+    if (!object(m) || !MARKS.has(m.kind) || !color(m.ink) ||
+        (m.kind==='letters' && (typeof m.text!=='string' || !/^[a-zA-Z]{1,8}$/.test(m.text))) ||
+        Object.keys(m).some(k=>!['kind','ink','text'].includes(k)))
+      throw new Error('invalid tailMark');
+  }
   if (paint.cheatline != null) {
     const c = paint.cheatline;
     if (!object(c) || !color(c.color) || !bounded(c.y, 0, 1) || !bounded(c.width, 0.001, 1))

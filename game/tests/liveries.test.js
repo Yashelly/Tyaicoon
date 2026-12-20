@@ -59,6 +59,8 @@ test('invalid optional paint and dates are rejected', () => {
   for (const change of [{ date: '2026-02-31' }, { base: 'green' }, { base: ['#abcdef'] },
     { nose: { color: '#abcdef', to: 2, slant: 0 } },
     { aft: { color: '#abcdef', from: 0.5, slant: 0, band: -1 } },
+    { tailMark: {kind:'letters', ink:'#ffffff'} },
+    { tailMark: {kind:'badge', ink:'#ffffff'} }, { tailMark: {kind:'harp', ink:'blue'} },
     { title: { text: 'X' } }, { overrides: { T123: { tail: 'red' } } },
     { status: 'Observed', reference: '' }]) {
     const warnings = [];

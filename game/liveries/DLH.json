@@ -18,5 +18,9 @@
     "x": 0.16,
     "y": 0.32,
     "size": 0.24
+  },
+  "tailMark": {
+    "kind": "wing",
+    "ink": "#ffffff"
   }
 }

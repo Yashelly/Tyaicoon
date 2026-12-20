@@ -158,3 +158,50 @@ test('paint rows are shared, allocated on demand and compacted on withdrawal', (
   assert.equal(mesh.geometry.attributes.aircraftState.getY(1),0);
   layer.dispose();
 });
+
+test('fin geometry follows the aft station, with a swept 737 trailing edge and shared Airbus dimensions', () => {
+  const shape=type=>{
+    const g=airframeGeometry(airframes[type],'near');
+    const fin=g.userData.fin;
+    g.dispose();
+    return fin;
+  };
+  for(const type of ['A319','A320S','A321','A321S']) assert.deepEqual(shape(type),shape('A320'));
+  for(const type of ['B738','B38M']) {
+    const {outline,root,trail}=shape(type);
+    const chord=outline[2][0]-outline[1][0];
+    assert.ok(chord>1.3 && chord<1.9);
+    assert.ok(root-trail>1.4);
+  }
+});
+
+test('fin wash is per handle and survives paint compaction and detail changes', () => {
+  const layer=layerFor(), first=layer.createAircraft('A320','ABC'), next=layer.createAircraft('A320','XYZ');
+  const state=()=>meshes(layer)[0].geometry.attributes.aircraftState;
+  first.setLights({navigation:true});
+  next.setLights({logo:true});
+  close(state().getZ(0),0);
+  close(state().getZ(1),1);
+  first.dispose();
+  close(state().getZ(0),1);
+  next.setLevel('mid');
+  close(state().getZ(0),1);
+  next.setLights(false);
+  close(state().getZ(0),0);
+  layer.dispose();
+});
+
+test('round fin marks have clearance from both swept edges on every type', () => {
+  for(const a of Object.values(airframes)) {
+    const g=airframeGeometry(a,'near');
+    const {outline,width,height,centre,v,radius}=g.userData.fin;
+    const px=width*(1-centre), py=height*(1-v);
+    for(const i of [0,2]) {
+      const [x,t]=outline[i], [u,s]=outline[i+1];
+      const dx=u-x, dy=(s-t)*height;
+      const gap=Math.abs(dx*(py-t*height)-dy*(px-x))/Math.hypot(dx,dy);
+      assert.ok(gap>radius*1.1,a.type);
+    }
+    g.dispose();
+  }
+});

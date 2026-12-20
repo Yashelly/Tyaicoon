@@ -1,6 +1,7 @@
 // Local metres: X from nose to tail, Y up, Z port. The origin is on the apron below mid-length.
 // UVs address a single paint strip (aircraft-paint.js). Only gear vertices move independently.
 import * as T from 'three';
+import {finProfile} from './aircraft-fin.js';
 
 export const triangleBudget = {near: 3400, mid: 480, far: 56};
 export const swatches = ['base', 'engine', 'winglet', 'wing', 'trim', 'intake', 'rubber', 'metal', 'glass', 'tip'];
@@ -21,7 +22,7 @@ export function airframeGeometry(a, level) {
   let moving = 0;
   function vertex(p, paint) {
     pos.push(...p);
-    uv.push(...(typeof paint === 'string' ? [.81 + swatches.indexOf(paint)*.02, .92] : paint));
+    uv.push(...(typeof paint === 'string' ? [(4.1 + swatches.indexOf(paint)*.2)/6, .92] : paint));
     gear.push(moving);
     return gear.length - 1;
   }
@@ -40,7 +41,7 @@ export function airframeGeometry(a, level) {
           const theta = 2*Math.PI*j/n, h = Math.cos(theta);
           const p = [cx, cy+dy+r*(flatten ? Math.max(-.79,h) : h), cz+side*r*Math.sin(theta)];
           const u = cx/L+.5;
-          vertex(p, paint || [.8*u, (side===1 ? .25 : .75)-.49*(p[1]-cy)/D]);
+          vertex(p, paint || [4*u/6, (side===1 ? .25 : .75)-.49*(p[1]-cy)/D]);
           if (prev != null && j) {
             const b=first+j, c=prev+j;
             indices.push(b-1,b,c, b-1,c,c-1);
@@ -82,14 +83,15 @@ export function airframeGeometry(a, level) {
       }
     }
   }
-  const finBase = rotor ? .86 : light ? .78 : boeing ? .71 : rear ? .765 : embraer ? .735 : .757;
-  const fy = y+(rotor?.28:.19)*D, top = rotor ? y+1.1*D : H;
-  const fin = [[finBase,fy],[.98,fy+.04*D],[boeing?.993:embraer?.975:.982,top],[rotor?.93:light?.89:boeing?.91:embraer?.85:.887,top]];
-  if (boeing && !far) fin.push([.812,fy+.49*D]); // dorsal fillet on the 737
+  const fin=finProfile(a,y);
   for (const side of sides) {
-    const points=fin.map(([t,h],i)=>[x(t),h,side*(i===2||i===3?.012:.047)*D]);
     const start=gear.length;
-    points.forEach(([px,h,z])=>vertex([px,h,z],[.8+.2*(px-x(finBase))/(L*(1-finBase)),.8*(top-h)/(top-fy)]));
+    const points=fin.outline.map(([aft,t])=>{
+      const point=[L/2-aft,fin.base+t*fin.height,side*(.041-.032*t)*D];
+      // The two halves are separate so typed titles are readable from either side.
+      vertex(point,[((side===1 ? 4 : 5)+.03+.94*(1-aft/fin.width))/6,.01+.79*(1-t)]);
+      return point;
+    });
     for(let i=2;i<points.length;i++) indices.push(start,start+i-1,start+i);
     if(near && side===1) points.forEach((p,i)=>{
       const q=points[(i+1)%points.length];
@@ -228,6 +230,6 @@ export function airframeGeometry(a, level) {
   g.setAttribute('gear',new T.Float32BufferAttribute(gear,1));
   g.setIndex(indices);
   g.computeVertexNormals();
-  g.userData = {lamps,nose,y};
+  g.userData = {lamps,nose,y,fin};
   return g;
 }

@@ -7,7 +7,7 @@
   "base": "#f3f4f3",
   "belly": "#e2e5e8",
   "tail": "#ffffff",
-  "tailShape": "band",
+  "tailShape": "solid",
   "accent": "#17365d",
   "engine": "#d5dbe0",
   "winglet": "#17365d",
@@ -18,5 +18,10 @@
     "x": 0.16,
     "y": 0.32,
     "size": 0.24
+  },
+  "tailMark": {
+    "kind": "letters",
+    "ink": "#142b56",
+    "text": "F"
   }
 }

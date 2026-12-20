@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import {chromium} from 'playwright-core';
 import assert from 'node:assert/strict';
+import {PNG} from 'pngjs';
 import {mkdir, writeFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
 
@@ -44,7 +45,7 @@ try {
   assert(types.length && airlines.length, 'Empty aircraft or airline list');
   const capture = async (name, settings) => {
     await page.evaluate(async options => {await window.__aircraft.show(options);}, settings);
-    await page.screenshot({path:resolve(output, name + '.png')});
+    return page.screenshot({path:resolve(output, name + '.png')});
   };
   for (const type of types) {
     for (const photo of ['side','quarter']) {
@@ -59,6 +60,9 @@ try {
   }
   for (const airline of airlines) {
     await capture('livery-' + airline, {type:'A320S', airline, photo:'quarter', time:'13:30', lod:'near'});
+    for (const photo of ['fin','reverse']) {
+      await capture(photo+'-'+airline,{type:'B38M',airline,photo,time:photo==='fin'?'13:30':'22:00'});
+    }
   }
   for (const [name, settings] of Object.entries({
     dusk:{type:'A320S',airline:'WZZ',photo:'quarter',time:'18:30'},
@@ -66,6 +70,21 @@ try {
     overhead:{type:'B38M',airline:'RYR',photo:'above',time:'13:30'},
     distant:{type:'A320',photo:'quarter',time:'22:00',lod:'far'}
   })) await capture(name,settings);
+  // At a fixed phase a fin wash must leave the apron, cabin and navigation lights untouched.
+  for(const lod of ['near','mid']) {
+    const view={type:'B38M',airline:'RYR',photo:'quarter',lod,time:'22:00'};
+    const off=PNG.sync.read(await capture('unlit-'+lod,{...view,logo:false}));
+    const on=PNG.sync.read(await capture('lit-'+lod,view));
+    let brighter=0;
+    for(let i=0;i<off.data.length;i+=4) {
+      const gain=on.data[i+2]-off.data[i+2];
+      if(gain<8) continue;
+      assert((i/4)%on.width>on.width*.62 && i/4<on.width*on.height*.47, 'Light spilled off the fin');
+      brighter++;
+    }
+    assert(brighter>1000,'Fin did not brighten at '+lod);
+  }
+  await page.evaluate(()=>window.__aircraft.show({type:'A320',photo:'quarter',time:'22:00',lod:'far'}));
   // With the far body hidden, only light phases can change these fixed-camera pixels.
   const phase = async seconds => {
     await page.evaluate(t=>window.__aircraft.draw(t),seconds);

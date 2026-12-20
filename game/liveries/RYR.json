@@ -23,5 +23,9 @@
     "color": "#e9ae22",
     "y": 0.65,
     "width": 0.025
+  },
+  "tailMark": {
+    "kind": "harp",
+    "ink": "#ffc53c"
   }
 }

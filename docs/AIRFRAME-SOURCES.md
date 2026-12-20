@@ -24,3 +24,7 @@ supply an exact modelling parameter, the value remains Estimated. These
 figures support visual simulation and are unsuitable for airport planning.
 
 Only numeric facts and modelling assumptions are transcribed. No manufacturer drawing, manual, photo or model is redistributed. The source documents retain their publishers’ terms. The two Embraer manuals were checked through indexed copies. Direct access may vary.
+
+## Vertical stabilizers
+
+The [fin profiles](../game/src/aircraft-fin.js) are Estimated on 20 December 2026. They use distances forward from the tail in metres, independent of cabin length. The 737 profile follows the swept trailing edge and low dorsal extension in [Boeing D6-38A004, revision K, section 2.2.2](https://www.boeing.com/content/dam/boeing/v2/airports/acaps/737MAX_RevK.pdf#page=26). The 1.6 m tip chord is a visual estimate from the scale drawing. The -800 shares this approximation. The A319, A320 and A321 use the same fin dimensions across both wingtip variants, consistent with the [DLR family comparison](https://elib.dlr.de/141183/1/2020_dlrmagazine-164.pdf#page=10). The table retains each aircraft's overall height. The outline includes a small section inside the fuselage for a continuous join.

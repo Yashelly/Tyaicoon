@@ -117,14 +117,15 @@ function draw(seconds) {
   layer.setTime(seconds);
   renderer.render(scene,camera);
 }
-function show({type='BCS3',airline='BTI',photo='quarter',time='13:30',lod='near',landing=false}={}) {
+function show({type='BCS3',airline='BTI',photo='quarter',time='13:30',lod='near',landing=false,logo=true}={}) {
   const {airframe:a,livery:l}=lookupAircraft(type,airline);
-  if(!['side','quarter','front','above','all'].includes(photo)) photo='quarter';
+  if(!['side','quarter','front','above','fin','reverse','all'].includes(photo)) photo='quarter';
   if(!['near','mid','far'].includes(lod)) lod='near';
   const all=photo==='all';
-  current={type:a.type,airline:l.code,photo,time,lod,landing};
+  current={type:a.type,airline:l.code,photo,time,lod,landing,logo};
   for(const key of ['type','airline','photo','time','lod']) fields[key].value=current[key];
   fields.landing.checked=landing;
+  fields.logo.checked=logo;
   fields.airline.disabled=fields.type.disabled=all;
   fields.lod.disabled=all;
   const n=types.length*airlines.length;
@@ -132,7 +133,9 @@ function show({type='BCS3',airline='BTI',photo='quarter',time='13:30',lod='near'
   const size=Math.max(a.length,a.span);
   const dark=lighting(time,all?1200:size,!all);
   ground.scale.setScalar(all?1:size/40);
-  const lights={navigation:true,beacon:true,strobe:true,landing};
+  const evening=dark || Number(time.split(':')[0])>=17;
+  fields.logo.disabled=!evening;
+  const lights={navigation:true,beacon:true,strobe:true,landing,logo:evening && logo};
   if(all) {
     // The full catalogue is an authoring view. Use mid detail to keep all paints readable at night.
     const spacing=72, width=types.length*spacing,height=airlines.length*spacing;
@@ -151,7 +154,11 @@ function show({type='BCS3',airline='BTI',photo='quarter',time='13:30',lod='near'
     const directions={side:[0,.056,1],quarter:[-.8,.36,1],above:[0,1,.001],front:[-1,.08,0]};
     const width=photo==='front'?a.span:photo==='quarter'?size*.99:a.mount==='rotor'?size:a.length;
     const height=photo==='above'?a.span:photo==='quarter'?Math.max(a.height*1.34,size*.44):a.height*1.15;
-    frame(directions[photo] ?? directions.quarter,target,width,height);
+    if(photo==='fin' || photo==='reverse') {
+      const fin=layer.group.children.find(m=>m.isInstancedMesh).geometry.userData.fin;
+      target.set(a.length/2-fin.width*.48,fin.base+.47*fin.height,0);
+      frame([-.08,.09,photo==='fin'?1:-1],target,fin.width*1.35,fin.height*1.36);
+    } else frame(directions[photo],target,width,height);
   }
   document.querySelector('h1').textContent=all?'Full apron':a.name;
   document.querySelector('output').textContent=all?types.length+' airframes × '+airlines.length+' schemes':
@@ -187,14 +194,14 @@ async function benchmark(lod) {
     medianMs:intervals[59],p95Ms:intervals[113],cpuMedianMs:cpu[59],cpuP95Ms:cpu[113]};
 }
 form.addEventListener('change',()=>{
-  const data={...current,...Object.fromEntries(new FormData(form)),landing:fields.landing.checked};
+  const data={...current,...Object.fromEntries(new FormData(form)),landing:fields.landing.checked,logo:fields.logo.checked};
   show(data);
   const params=new URLSearchParams(location.search);
   for(const [key,value] of Object.entries(current)) params.set(key,String(value));
   history.replaceState(null,'','?'+params);
 });
 resize();
-show({...Object.fromEntries(query),landing:query.get('landing')==='true'});
+show({...Object.fromEntries(query),landing:query.get('landing')==='true',logo:query.get('logo')!=='false'});
 window.addEventListener('resize',resize);
 if(shots) window.__aircraft={show,types,airlines,benchmark,draw};
 else renderer.setAnimationLoop(ms=>draw(ms/1000));

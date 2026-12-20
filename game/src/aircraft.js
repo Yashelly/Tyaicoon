@@ -86,17 +86,31 @@ function batchFor(a,lod,capacity,atlas) {
   const geometry=airframeGeometry(a,lod);
   const handles=[], schemes=[];
   let dirty=false;
-  const state=new T.InstancedBufferAttribute(new Float32Array(capacity*2),2);
+  const state=new T.InstancedBufferAttribute(new Float32Array(capacity*3),3);
   geometry.setAttribute('aircraftState',state);
   const material=new T.MeshStandardMaterial({map:new T.Texture(),side:T.DoubleSide,roughness:.58,metalness:.09});
   // Clip whole gear triangles for retracted gear, including the shadow pass.
   const depth=new T.MeshDepthMaterial({depthPacking:T.RGBADepthPacking,side:T.DoubleSide});
   for(const m of [material,depth]) m.onBeforeCompile=shader=>{
-    shader.vertexShader='attribute float gear; attribute vec2 aircraftState;\n'+shader.vertexShader
+    shader.vertexShader='attribute float gear; attribute vec3 aircraftState;\n'+shader.vertexShader
       .replace('#include <project_vertex>',`#include <project_vertex>
         if (gear > aircraftState.x) gl_Position = vec4(2.,2.,2.,1.);`);
-    if(m===material) shader.vertexShader=shader.vertexShader.replace('#include <uv_vertex>',
-      '#include <uv_vertex>\n vMapUv.y += aircraftState.y * mapTransform[1][1];');
+    if(m===material) {
+      // Only the two fin faces occupy these UV rectangles. Solve the beam in fin-local coordinates
+      // before selecting the paint row so both sides and every airline use the same light field.
+      shader.vertexShader='varying vec3 finLight;\n'+shader.vertexShader.replace('#include <uv_vertex>',`#include <uv_vertex>
+        float localU = fract(uv.x*6.);
+        finLight = vec3((localU-.03)/.94, (uv.y-.01)/.79,
+          uv.x > .667 && uv.y < .81 ? aircraftState.z : 0.);
+        vMapUv.y += aircraftState.y * mapTransform[1][1];`);
+      shader.fragmentShader='varying vec3 finLight;\n'+shader.fragmentShader.replace('#include <emissivemap_fragment>',`#include <emissivemap_fragment>
+        if (finLight.z > 0.) {
+          vec2 offset = finLight.xy - vec2(.69, .58);
+          offset.x += .27*offset.y;
+          float beam = exp(-dot(offset*vec2(8.,4.8),offset));
+          totalEmissiveRadiance += finLight.z * beam * (diffuseColor.rgb * vec3(.79,.81,.82) + vec3(.013,.016,.024));
+        }`);
+    }
   };
   const mesh=new T.InstancedMesh(geometry,material,capacity);
   mesh.customDepthMaterial=depth;
@@ -106,7 +120,7 @@ function batchFor(a,lod,capacity,atlas) {
   mesh.onBeforeRender=()=>{
     if(!dirty) return;
     material.map.dispose();
-    material.map=atlas(a,geometry.userData.nose,schemes.map(row=>row.paint),lod);
+    material.map=atlas(a,geometry.userData.nose,schemes.map(row=>row.paint),lod,geometry.userData.fin);
     material.map.repeat.y=1/schemes.length;
     dirty=false;
   };
@@ -150,7 +164,7 @@ export function createAircraftLayer({capacity=40,catalogue=liveries,atlas=paintA
     const {batch,slot,matrix,gear,paint}=h;
     batch.mesh.setMatrixAt(slot,matrix);
     batch.mesh.instanceMatrix.needsUpdate=true;
-    batch.state.setXY(slot,Number(gear),paint);
+    batch.state.setXYZ(slot,Number(gear),paint,h.lights.logo ? 1 : 0);
     batch.state.needsUpdate=true;
     light.write(h);
   }
@@ -210,7 +224,9 @@ export function createAircraftLayer({capacity=40,catalogue=liveries,atlas=paintA
       },
       setLights(state) {
         if(h.index<0) return;
-        h.lights=state===true?{navigation:true,beacon:true,strobe:true,landing:true}:state||{};
+        h.lights=state===true?{navigation:true,beacon:true,strobe:true,landing:true,logo:true}:state||{};
+        h.batch.state.setZ(h.slot,h.lights.logo ? 1 : 0);
+        h.batch.state.needsUpdate=true;
         light.write(h);
       },
       setLevel(level) {
