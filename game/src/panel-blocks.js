@@ -193,7 +193,7 @@ function clipCell(cell, start, end) {
 
 // Compute in footprint space while the tile is built. Only the walls use texture
 // coordinates. Horizontal surfaces and entrance canopies share the roof batch.
-export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, vertex) {
+export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, vertex, gableTint = tint) {
   const early = family === 'panel-balcony', loggia = family === 'panel-loggia';
   const tower = family === 'panel-tower', renovated = family === 'panel-renovated';
   const highTower = tower && levels === 12;
@@ -284,7 +284,8 @@ export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, ve
       } else if (!deck || !detailed && !projects) {
         const accent = renovated && !solid && !deck && distance === 1 && entrySide;
         const cell = flank || accent ? landing : solid ? concrete : deck ? balcony : hash & 256 ? reversedWindow : windowBay;
-        face(p, q, 0, levels, clipCell(cell, start, end), key);
+        const color = exterior && gable && cell === concrete ? gableTint : tint;
+        face(p, q, 0, levels, clipCell(cell, start, end), key, color);
       } else {
         // Later blocks already have their projecting sections in the outline.
         // Keep their panels inside it, including on shared end walls.

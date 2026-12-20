@@ -235,6 +235,8 @@ When a survey records plaster over a panel wall, a city adapter can set `fabric.
 
 The render tile carries the finish and `fabric.wall_color`. A mapped `finish.wall_color` still takes priority. The distant shell uses the smooth `rendered` texture with the same base colour. Without a finish the original concrete surface remains.
 
+If both end walls have a distinct paint, set `fabric.gable_color` to a six-digit hex colour such as `"#ad6247"`. At near and medium detail this tints only blank exterior end panels. Windows, stairs and balcony fronts keep their original colours. The tint reuses the main wall texture and adds no texture layers. A mapped `finish.wall_color` overrides both colours. Stepped plans without identifiable ends and distant shells retain the main wall colour.
+
 For example, a fictional survey in Lindenmere found projecting balconies on five-storey slabs from 1962–1969. A rule in the profile's `rules` array can use that local finding. Placing it after `wall-brick` gives the built-in renovation rules priority. Missing dates and conflicting storey counts leave this rule unmatched.
 
 ```json

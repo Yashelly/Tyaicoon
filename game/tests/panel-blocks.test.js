@@ -12,11 +12,11 @@ import {createSharedResources, makeTile, wrapV1} from '../src/tile-build.js';
 const rectangle = [[0, 0], [58, 0], [58, 12], [0, 12]];
 const families = Object.keys(panelBays);
 const originalDesigns = families.filter(family => family !== 'panel-renovated');
-function build(family, coords = rectangle, options = {}, floors = 5, holes = [], wall_color = '#c4c0b9') {
+function build(family, coords = rectangle, {gable_color, finish, vacant_treatment, ...options} = {}, floors = 5, holes = [], wall_color = '#c4c0b9') {
   const ring = data => data.map(p => new THREE.Vector2(...p));
   const footprint = new THREE.Shape(ring(coords));
   for (const hole of holes) footprint.holes.push(new THREE.Path(ring(hole)));
-  const properties = {height_m: floors * 2.85, floors, fabric: {family, wall_color, roof: 'flat'}};
+  const properties = {height_m: floors * 2.85, floors, finish, vacant_treatment, fabric: {family, wall_color, gable_color, roof: 'flat'}};
   const out = {positions: [], uvs: [], colors: []};
   const part = appendOrdinaryBuilding({id:'slab-1', properties}, footprint, 0, () => 0, out, [0,0], options);
   const walls = [];
@@ -91,6 +91,45 @@ test('the plain far shell keeps the selected family colour even without a city o
     const {part} = build(family, rectangle, {dropBelow:1, roofGrid:4}, 5, [], null);
     assert.equal(part.family, family === 'panel-renovated' ? 'rendered' : 'panel');
     assert.equal(part.wallColor, wallOf(family, part.seed));
+  }
+});
+
+test('only blank exterior panels take the end paint, including around a tower stair', () => {
+  const tower = [[0,0],[23,0],[23,16],[0,16]];
+  const court = [[5,3],[5,7],[9,7],[9,3]];
+  for (const [family, plan, floors, blanks] of [
+    ['panel-loggia', rectangle, 5, 8], ['panel-tower', tower, 12, 5],
+  ]) for (const ring of [plan, [...plan].reverse()]) for (const dropBelow of [0, .5]) {
+    const plain = build(family, ring, {dropBelow}, floors, [court]);
+    const gable_color = '#d66c4e';
+    const painted = build(family, ring, {dropBelow, gable_color}, floors, [court]);
+    assert.deepEqual(painted.part, plain.part);
+    assert.deepEqual(painted.positions, plain.positions);
+    assert.deepEqual(painted.uvs, plain.uvs);
+    const base = new THREE.Color(plain.part.wallColor);
+    let tinted = 0;
+    for (let i = 0; i < plain.part.end; i++) {
+      const rgb = painted.colors.slice(i * 3, i * 3 + 3);
+      if (rgb.every((v,k) => v === plain.colors[i * 3 + k])) continue;
+      assert.ok(i < plain.part.wallEnd);
+      const x = plain.walls[i][0], u = (plain.uvs[2 * i] % 1) * 384;
+      assert.ok(x === 0 || x === plan[1][0]);
+      assert.ok(u > 4 && u < 18);
+      assert.equal('#' + new THREE.Color(...rgb).multiply(base).getHexString(), gable_color);
+      tinted++;
+    }
+    assert.equal(tinted, blanks * 6);
+  }
+});
+
+test('end paint respects mapped colour and only applies to detailed panel ends', () => {
+  const gable_color = '#a9573e';
+  for (const [family, options] of [['panel-balcony', {finish:{wall_color:'ivory'}}],
+    ['panel-loggia', {roofGrid:4,dropBelow:1}], ['panel-relief', {}], ['panel', {}]]) {
+    assert.deepEqual(build(family, rectangle, {...options, gable_color}), build(family, rectangle, options));
+  }
+  for (const invalid of ['#abc', 'red', {}, ['#123456']]) {
+    assert.deepEqual(build('panel-loggia', rectangle, {gable_color:invalid}), build('panel-loggia'));
   }
 });
 
@@ -171,7 +210,8 @@ test('a worker tile reuses plaster layers without merging them with bare concret
   const features = [undefined,'plaster','plaster'].map((wall_finish, i) => {
     const x = .0001 + i * .00025;
     const ring = [[x,.0001],[x+.0002,.0001],[x+.0002,.0007],[x,.0007],[x,.0001]];
-    const fabric = {family:'panel-loggia', roof:'flat', wall_color:'#ddd9ca', wall_finish};
+    const fabric = {family:'panel-loggia', roof:'flat', wall_color:'#ddd9ca', wall_finish,
+      gable_color: i === 1 ? '#ab6243' : '#dbdbdb'};
     return {id:String(i), type:'Feature', geometry:{type:'Polygon',coordinates:[ring]},
       properties:{height_m:15, floors:5, fabric}};
   });
