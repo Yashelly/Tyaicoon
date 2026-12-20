@@ -167,6 +167,11 @@ test('nothing but the debug view imports the network: the normal entry loads it 
   const main = read(new URL('main.js', dir), 'utf8');
   assert.ok(!/^import .*airfield-network/m.test(main), 'main.js must not import it statically');
   assert.match(main, /params\.get\('airfieldNetwork'\) === '1'[^\n]*import\('\.\/airfield-network-debug\.js'\)/);
+  // The debug view must not pull a module the entry already holds (tiles.js) into its own chunk: that made the bundler split the
+  // entry's own module out and preload it (found in review).
+  const debug = read(new URL('airfield-network-debug.js', dir), 'utf8');
+  assert.ok(!/from\s+['"]\.\/tiles\.js['"]/.test(debug), 'the debug view must not import tiles.js');
+  assert.match(debug, /dispose:/);
 });
 
 test('poseAt never returns NaN: a NaN distance throws, and a distance beyond the route clamps', () => {

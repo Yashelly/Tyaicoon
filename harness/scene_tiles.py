@@ -2321,10 +2321,11 @@ def summary(manifest, out=None):
                      f"{objects['count'] - len(objects.get('far', ()))} in {owners} tiles"
                      + (f", {lost} outside every tile (not drawn by the game)" if lost else ""))
     if network := manifest.get("airfield_network"):
-        from .airfield_network import block_bytes
+        from .airfield_network import block_bytes, unpack_airfield
 
         raw, packed = block_bytes(network)
-        for field in network["airfields"]:
+        for packed_field in network["airfields"]:
+            field = unpack_airfield(packed_field)
             stands = field["stands"]
             lines.append(f"airfield network {field['id']}: {len(field['nodes'])} nodes, {len(field['edges'])} edges, {len(stands)} stands "
                          f"({sum(1 for s in stands if s['connected'])} connected), {len(field['holds'])} holds, {len(field['exits'])} exits "

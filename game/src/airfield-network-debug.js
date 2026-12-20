@@ -6,11 +6,12 @@
 //   ?airfieldNetwork=1                       the whole graph
 //   &anRoutes=exit:ID>stand:ID;stand:ID>hold:ID   routes drawn at once (specs: stand:, hold:, exit: by id, node: by index)
 //   &anAirfield=ID                           the airfield to show when a scene has several (default the first)
-// window.__airfieldNetwork: {network, world(x, z), route(from, to), refresh()} for scripts and captures.
+// window.__airfieldNetwork: {network, world(x, z), route(from, to), refresh(), clear(), focus(), dispose()} for scripts and captures. The
+// network is built in game world metres (createAirfieldNetwork with the game's own projection), so what the view draws is what a
+// consumer of the network gets; `dispose()` removes the view (timers, listeners, panel, meshes).
 
 import * as THREE from 'three';
 import {createAirfieldNetwork} from './airfield-network.js';
-import {cityFrame} from './tiles.js';
 
 const COLOURS = {taxiway: 0xff2a55, taxilane: 0x1fa2ff, lead_in: 0xff3df0, runway: 0x22e07a};
 const ROUTE_COLOURS = [0x00f0ff, 0xff9a00, 0xffffff, 0xb36bff];
@@ -52,10 +53,10 @@ function ribbonMesh(positions, colour, order) {
 }
 
 export function installAirfieldNetworkDebug({block, model, scene, camera, canvas, render, params, controls}) {
-  const network = createAirfieldNetwork(block, {airfield: params.get('anAirfield') || undefined});
+  // The network in game world metres: the block's coordinates are converted once, by the projection the rest of the game uses.
+  const network = createAirfieldNetwork(block, {airfield: params.get('anAirfield') || undefined, project: point => model.project(point)});
   const data = network.data;
-  const city = cityFrame(block.origin);
-  const world = (x, z) => model.project(city.unproject(x, z));       // the block's frame is the city's; the world's is not
+  const world = (x, z) => [x, z];
   const ground = (x, z) => (model.elevation(x, z) ?? 0) + LIFT_M;
   const root = new THREE.Group();
   root.name = 'airfield-network-debug';
@@ -64,10 +65,7 @@ export function installAirfieldNetworkDebug({block, model, scene, camera, canvas
   hud.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:20;padding:6px 9px;font:12px/1.35 ui-monospace,monospace;color:#fff;background:#000a;border-radius:4px;max-width:46ch;pointer-events:none;white-space:pre-line';
   document.body.appendChild(hud);
 
-  const lift = point => {
-    const [x, z] = world(point[0], point[1]);
-    return [x, ground(x, z), z];
-  };
+  const lift = point => [point[0], ground(point[0], point[1]), point[1]];
   const edgePoints = edge => {
     const flat = [data.nodes[edge[0]][0], data.nodes[edge[0]][1], ...edge[6], data.nodes[edge[1]][0], data.nodes[edge[1]][1]];
     const out = [];
@@ -75,10 +73,11 @@ export function installAirfieldNetworkDebug({block, model, scene, camera, canvas
     return out;
   };
 
-  let graph = null, routeGroup = null, picks = [], routes = [];
+  let graph = null, routeGroup = null, picks = [], routes = [], disposed = false;
   const nodeWorld = [];
 
   function rebuild() {
+    if (disposed) return;
     if (graph) { root.remove(graph); graph.traverse(o => { o.geometry?.dispose(); o.material?.map?.dispose(); o.material?.dispose(); }); }
     graph = new THREE.Group();
     nodeWorld.length = 0;
@@ -160,8 +159,8 @@ export function installAirfieldNetworkDebug({block, model, scene, camera, canvas
   const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(), plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
   const hit = new THREE.Vector3();
   let down = null;
-  canvas.addEventListener('pointerdown', event => { down = [event.clientX, event.clientY]; });
-  canvas.addEventListener('pointerup', event => {
+  const onDown = event => { down = [event.clientX, event.clientY]; };
+  const onUp = event => {
     if (!down || Math.hypot(event.clientX - down[0], event.clientY - down[1]) > 4) return;
     const box = canvas.getBoundingClientRect();
     ndc.set((event.clientX - box.left) / box.width * 2 - 1, -((event.clientY - box.top) / box.height) * 2 + 1);
@@ -174,18 +173,36 @@ export function installAirfieldNetworkDebug({block, model, scene, camera, canvas
     picks.push(best);
     if (picks.length === 2) { route({node: picks[0]}, {node: picks[1]}); picks = []; }
     else { routes = []; drawRoutes(); hud.textContent = `from node ${best}: click the second place`; render(); }
-  });
+  };
+  canvas.addEventListener('pointerdown', onDown);
+  canvas.addEventListener('pointerup', onUp);
 
   const stats = data.stands.filter(s => s.connected).length;
   hud.textContent = `airfield ${data.id}: ${data.nodes.length} nodes, ${data.edges.length} edges, ${stats}/${data.stands.length} stands connected, ${data.holds.length} holds, ${data.exits.length} exits\n`
     + 'red taxiway, blue taxilane, magenta lead-in, green runway; click two places for a route';
   rebuild();
   // The terrain under the airfield may load after this: sample the ground again a few times.
-  for (const wait of [1500, 4000, 9000]) setTimeout(rebuild, wait);
-  globalThis.__airfieldNetwork = {network, world, route: (a, b) => route(typeof a === 'string' ? spec(a) : a, typeof b === 'string' ? spec(b) : b),
+  const timers = [1500, 4000, 9000].map(wait => setTimeout(rebuild, wait));
+  const view = {network, world, route: (a, b) => route(typeof a === 'string' ? spec(a) : a, typeof b === 'string' ? spec(b) : b),
     refresh: rebuild, clear: () => { routes = []; drawRoutes(); render(); }, focus: () => {
       const p = nodeWorld[Math.floor(nodeWorld.length / 2)];
       return p ? {x: p[0], z: p[2]} : null;
+    },
+    // Takes the view away: the rebuild timers, the pointer listeners, the panel and every mesh, texture and material.
+    dispose: () => {
+      if (disposed) return;
+      disposed = true;
+      timers.forEach(clearTimeout);
+      canvas.removeEventListener('pointerdown', onDown);
+      canvas.removeEventListener('pointerup', onUp);
+      scene.remove(root);
+      root.traverse(o => { o.geometry?.dispose(); o.material?.map?.dispose(); o.material?.dispose(); });
+      root.clear();
+      graph = routeGroup = null;
+      hud.remove();
+      if (globalThis.__airfieldNetwork === view) delete globalThis.__airfieldNetwork;
+      render();
     }};
-  return globalThis.__airfieldNetwork;
+  globalThis.__airfieldNetwork = view;
+  return view;
 }
