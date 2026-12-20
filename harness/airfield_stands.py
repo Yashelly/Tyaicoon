@@ -12,7 +12,7 @@ Position, heading, size class and the lead-in each carry a status:
   same `ref` within `STAND_MERGE_M` of each other are one stand (the others are counted as merged, not dropped);
 - position: the mapped node (the nose wheel stop), else the stop end of the mapped way. Observed.
 - heading, as the nose points when parked, by the first rule that holds (`heading_rule` says which):
-  1. "mapped way": along the last stretch of the way that ends at the stop position, or of the only way (Observed);
+  1. "mapped way": along the last stretch of the way that reaches the stop position, or of the only way (Observed);
   2. "terminal face": towards the nearest face of a terminal, when it is within `TERMINAL_REACH_M` and nearer than a taxi
      line (nose-in; Derived);
   3. "away from taxi line": along the perpendicular from the nearest taxi centre line within `TAXI_REACH_M` (Derived);
@@ -25,7 +25,8 @@ Position, heading, size class and the lead-in each carry a status:
   nearest taxi line (else towards the terminal or the apron edge), and its size class from its short side less the wingtip
   clearance (Derived), unless a way or tag says better;
 - lead-in: a mapped way (Observed), else the straight run back from the stop position to the nearest taxi centre line,
-  `LEAD_IN_MAX_M` at most (Derived), else a run of `LEAD_IN_DEFAULT_M` (Estimated).
+  `LEAD_IN_MAX_M` at most (Derived), else a run of `LEAD_IN_DEFAULT_M` (Estimated). An isolated area stand on an
+  apron can use a short connector to the taxi line if it clears other stands (Estimated).
 - size class (ICAO code letter A, B, C, D or E, see `SIZE_CLASSES`): from `maxspan` or `wingspan` where the stand has the
   tag (Observed); else from the spacing to the nearest neighbouring stand across the row, less the wingtip clearance
   (Derived; the length of the mapped way plays no part); else the configured `airfield.stand_class` (default C, Estimated).
@@ -71,6 +72,8 @@ WINGTIP_CLEARANCE_MIN_M = 2.0
 SPACING_ALONG_M = 20.0           # a neighbour is "across the row" when it is no further along the heading than this
 SPACING_MIN_M, SPACING_MAX_M = 6.0, 120.0    # nearer is the same stand mapped twice (12L, 12R); further is another row
 STAND_MERGE_M = 25.0             # features of one ref this close are one stand mapped more than once
+NODE_LINE_M = 0.5                # a through-way passing this close to the mapped stop can be cut at it
+APRON_LEAD_STEP_M = 2.0          # sample the straight approach to an isolated apron stand at this spacing
 NODE_WAY_M = 6.0                 # a way ends "at" a stand node when its end is this close
 AREA_STOP_SHARE = 0.35           # the nose wheel stop of a stand drawn as an area: this share of its long side ahead of the centroid
 HEAD_WAY_MARGIN_M = 5.0          # a way whose far end is this much farther from the taxi lines than its node end is the stand's head
@@ -280,8 +283,10 @@ def _area_axis(polygon):
 
 
 def _node_way(node, ways, taxi):
-    """(lead line ending at the node, direction) from the shortest of `ways` that has an end at the node, or None.
-    A way that runs from the node away from every taxi line is read as the stand's head: the nose points along it."""
+    """(lead line ending at the node, direction) from a mapped way, or None.
+    Prefer a way ending at the node. If the node instead lies within a way that meets a taxiway at just one end,
+    that end identifies the approach and the stop truncates the way. A way that runs from a stop endpoint away
+    from every taxi line is read as the stand's head: the nose points along it."""
     best = None
     for line in ways:
         for ends, turned in ((line.coords[-1], False), (line.coords[0], True)):
@@ -291,7 +296,23 @@ def _node_way(node, ways, taxi):
                     best = oriented
                 break
     if best is None:
-        return None
+        stop = Point(node)
+        approaches = []
+        for line in ways:
+            if line.distance(stop) > NODE_LINE_M:
+                continue
+            at = line.project(stop)
+            if min(at, line.length - at) <= NODE_WAY_M:
+                continue
+            start, end = [(_taxi_distance(Point(p), taxi) or (math.inf,))[0] <= NODE_LINE_M
+                          for p in (line.coords[0], line.coords[-1])]
+            if start != end:
+                approach = substring(line, 0, at) if start else substring(line, line.length, at)
+                approaches.append(approach)
+        if not approaches:
+            return None
+        lead, _, direction = _trim(min(approaches, key=lambda a: (a.length, list(a.coords))))
+        return lead, direction
     far, here = Point(best.coords[0]), Point(best.coords[-1])
     d_far, d_here = ((_taxi_distance(p, taxi) or (math.inf,))[0] for p in (far, here))
     if math.isfinite(d_far) and d_far > d_here + HEAD_WAY_MARGIN_M:
@@ -391,6 +412,7 @@ def derive_stands(features, taxi, terminals, config=None, aprons=()):
                             span_hint=record["hint"]))
     _classify(stands, default_class)
     _keep_leads_clear(stands)
+    _connect_apron_stands(stands, taxi, aprons)
     return stands, dropped
 
 
@@ -507,6 +529,42 @@ def _keep_leads_clear(stands):
         if body < stand.lead.length - 0.5:
             stand.lead = substring(stand.lead, stand.lead.length - body, stand.lead.length)
             stand.lead_status, stand.lead_width, stand.lead_shortened = "Estimated", 0.0, True
+
+
+def _connect_apron_stands(stands, taxi, aprons):
+    """Connect isolated area stands where a short lead-in fits on mapped pavement and clears the other stands.
+    Preserve the parking axis with a straight segment at the stop. Where no candidate fits, retain the original
+    markings and let the graph report the disconnected stand."""
+    pending = [s for s in stands if s.source == "area" and s.lead_status == "Estimated" and not s.lead_shortened]
+    if not pending or not aprons or not taxi:
+        return
+    occupied = [envelope(s) for s in stands]
+    tree = STRtree(occupied)
+    index = {stand.id: i for i, stand in enumerate(stands)}
+    for stand in pending:
+        stop = Point(stand.xy)
+        pavement = [apron for apron in aprons if apron.covers(stop)]
+        if not pavement:
+            continue
+        if _taxi_distance(Point(stand.lead.coords[0]), taxi)[0] <= 1.0:
+            continue
+        dx, dy = stand.direction
+        for step in range(int((LEAD_IN_DEFAULT_M - HEADING_SPAN_M) / APRON_LEAD_STEP_M) + 1):
+            length = HEADING_SPAN_M + step * APRON_LEAD_STEP_M
+            tail = Point(stop.x - length * dx, stop.y - length * dy)
+            distance, start, lane = _taxi_distance(tail, taxi)
+            if not 1.0 < distance <= LEAD_IN_JOIN_M:
+                continue
+            if (tail.x - start.x) * dx + (tail.y - start.y) * dy < -distance / 2:
+                continue
+            lead = LineString([start, tail, stop])
+            strip = lead.buffer(LEAD_BUFFER_M, cap_style="flat")
+            if not any(apron.covers(lead) for apron in pavement):
+                continue
+            if any(j != index[stand.id] for j in tree.query(strip, predicate="intersects")):
+                continue
+            stand.lead, stand.lead_width = lead, taxi[lane][1]
+            break
 
 
 def lead_zone(stand):

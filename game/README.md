@@ -19,6 +19,10 @@ Open [the harbor](http://127.0.0.1:8000/?time=13:30&speed=1). The clock is local
 
 [`play`](../harness/engine.py) compiles the profile, exports tiles, stages a site in a temporary directory, builds the browser application with the chosen manifest URL and serves that site on loopback. Keep a permanent copy with `./city package harbor-tiles --engine --out ../harbor-release`. Keep the whole release together. The game expects HTTP and paths rooted at the host.
 
+## Aircraft gallery
+
+Open `/aircraft.html` on the Vite development server to compare airframes, liveries and light phases on a synthetic apron. The normal city build excludes the catalogue. To build the [standalone gallery](../docs/AIRCRAFT.md), run `npm --prefix game run build:aircraft` from the repository root. Serve `game/output/aircraft-site` over HTTP and open `/aircraft.html`. The [paint guide](../docs/LIVERIES.md) covers airline withdrawal and checking missing codes.
+
 ## Opening and credits
 
 See [authoring a city opening and credits](../docs/PRESENTATION.md). Use `?intro=3` to replay the first-visit sequence or `?intro=0` to go straight to the map. Click **Who made it?** to see a district's credit reel and open **Data & licences** for the source register. A district without a reel provides direct access to map credits.
@@ -78,6 +82,18 @@ The desktop scheduler shares one main-thread assembly turn per frame between til
 Trees use conservative bounds for blocks of 64 instances. Parts touching a view boundary still test individual trees and keep the existing exit margin. A lamp batch draws its visible instances first and retains the original feature IDs for selection. Its light pools remain active. Large static meshes skip leading and trailing runs of triangles outside the camera, with their original draw ranges restored after each draw. These changes leave the camera distances, shadow settings and model detail intact.
 
 To check smoothness, repeat a sideways pan at the same camera distance and viewport size. Record long frame intervals separately for the first pass and the return. The first pass can include new tile builds, uploads and shader compilation. The return often reuses already prepared data.
+
+### Tiles that a long street reaches
+
+A tile owns the streets that start in its square, and a long street can run far beyond it. When the manifest carries `content_bounds` for a tile, the viewer also wants that tile when the box of its content comes within 250 m of the eye (`REACH_M` in [tiles.js](src/tiles.js)), so a road does not stop at the edge of the square under the camera.
+
+Those reach-only leaves (wanted for their content, not because their square is in range) are the cost that grows with the length and overlap of the streets, not with the radius, so a device with a tile ceiling treats them as a lower class. The profile setting `maxReachLeaves` (the `?reachLeaves=N` parameter overrides it, and `?reachLeaves=off` keeps every reach-only leaf and switches these rules off, for comparisons) is `Infinity` on the desktop profile, 2 on `low` and 1 on `minimal`. Under a ceiling:
+
+- reach-only leaves are admitted nearest first, only while the leaves the view holds and needs (resident, building or about to start, without the reach-only ones) plus the leaf stay under the tile budget, and at most `maxReachLeaves` of them;
+- they start after the leaves of the squares in view and never hold those back; a reach-only leaf starts only if the load under the ceiling, with every build in flight counted at the larger of the mean cost and its own, plus the leaf at its own cost, stays under the ceiling;
+- under memory pressure they are released before any other tile, whatever their age, and a view that waits only for them counts as ready.
+
+A view without a ceiling and without a limit (the desktop) keeps every reach-only leaf. The street of a refused leaf stops at the edge of the squares in view until the budget allows it. The box of a diagonal street still claims the whole rectangle; a coarser reach mask per tile in the build would let the viewer ask for less and is not done yet. `stats()` reports `reachWanted` and `reachAdmitted` for the current view.
 
 ## Camera and links
 
