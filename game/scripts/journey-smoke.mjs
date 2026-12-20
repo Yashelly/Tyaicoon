@@ -23,7 +23,7 @@ const browser=await chromium.launch({channel:process.env.CHROME_CHANNEL||'chrome
   args:process.platform==='darwin'?['--enable-gpu','--use-angle=metal','--ignore-gpu-blocklist']:
     ['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
 try {
-  const page=await browser.newPage({viewport:{width:850,height:620},deviceScaleFactor:.75,reducedMotion:'reduce'});
+  const page=await browser.newPage({viewport:{width:390,height:844},deviceScaleFactor:.75,reducedMotion:'reduce'});
   page.setDefaultTimeout(60000);
   page.on('pageerror',error=>errors.push(error.message));
   await page.route('**/*',async route=>{
@@ -42,6 +42,9 @@ try {
   });
   await page.goto(cities[0].play+'?cam=0,0,320,0,50&intro=0&trees=two&profile=low',{waitUntil:'domcontentloaded'});
   const chip=page.locator('.trip-open'),route=page.locator('.trip-options button');
+  await chip.waitFor();
+  const button=await chip.boundingBox(),clock=await page.locator('.time-label').boundingBox();
+  assert.ok(button && clock && button.y+button.height<clock.y,'The airport button must clear the clock');
   await chip.click();
   await route.waitFor();
   assert.match(await route.innerText(),/west\.example\.org/);

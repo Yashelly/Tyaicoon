@@ -48,7 +48,7 @@ button.trip-open,.trip-stage button {
 .trip-welcome strong {display:block; font-weight:600; font-size:clamp(36px,7vw,92px); overflow-wrap:anywhere}
 .trip-welcome small {font-size:clamp(18px,2vw,30px)}
 @media(max-width:700px) {
-  button.trip-open {top:auto;bottom:calc(110px + env(safe-area-inset-bottom))}
+  button.trip-open {top:auto;bottom:calc(150px + env(safe-area-inset-bottom))}
   .trip-picker section {padding:20px}
 }
 @media(prefers-reduced-motion:no-preference) {
