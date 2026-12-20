@@ -521,7 +521,14 @@ export function selectBody(models,trip,date){
 // plan and moves continuously (traffic-frames.js); the synchronous path still returns poses with positions.
 // A live trip (transit-live.js) is drawn at `time` = the clock minus its delay; `clock` is then the time the lane
 // simulation shows, where its snapshots carry the trip (it runs the trip at the same delay: setLiveDelays).
+// The arrival it reports is on the clock: the next stop's time on the plan plus the live delay (liveDelay), with
+// scheduledEta still the timetable's.
 export function transitStateWithTraffic(index,trip,time,traffic,clock=time){
+  const state=plannedWithTraffic(index,trip,time,traffic,clock),live=clock-time;
+  if(!live || !state)return state;
+  return {...state,eta:state.eta+live,delay:(state.delay??0)+live,liveDelay:live};
+}
+function plannedWithTraffic(index,trip,time,traffic,clock){
   const pose=traffic?.transitPose?.(trip[0],clock);
   if(traffic?.bubbleLanePaths){
     return laneSequenceState(traffic.bubbleLanePaths,index.data,trip,index.state(trip,time),

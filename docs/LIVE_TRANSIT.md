@@ -100,6 +100,8 @@ With the car bubble (`carBubble` + `transitFollow`, the default where the scene 
 - the drawn bus, the follow camera and the stop board agree: the vehicle is read from the simulation at its shown time, and the board and the camera use the same delay;
 - cars queue behind the bus where it is drawn, and move off when it leaves;
 - a scheduled layover does not hold a trip running late: it drives to the end of its shape;
+- a first report for a trip already drawn on its timetable eases in at half a second per second, however large the delay, so a bus on screen slows down instead of going back through the cars behind it; a trip that first appears with its report takes the delay at once;
+- the follow panel gives the arrival on the clock (the plan's next stop plus the live delay) beside the scheduled one;
 - when the feed expires the delays are cleared: the bus catches up with its timetable at the follower's step, and the cars of the street are kept (no re-seed).
 
 Without the bubble (the older lane simulation), a delayed live vehicle is still drawn from its plan, and cars yield to its scheduled position.

@@ -148,7 +148,7 @@ export async function streetTransit({data,baseUrl,scene,model,roads,camera,contr
       const tripTime=reported?liveTime:simulated?vehicleTime:time;
       // A reported trip on the bubble's lanes: its snapshots are at the simulation's time, which runs it late too.
       const state=transitStateWithTraffic(index,trip,tripTime,simulated || traffic?.bubbleLanePaths ? traffic : null,
-        reported?vehicleTime:tripTime);
+        reported?time:tripTime);
       if (!state?.xy) continue;
       const [lon,lat]=state.xy;
       if (lon<west || lon>east || lat<south || lat>north) continue;

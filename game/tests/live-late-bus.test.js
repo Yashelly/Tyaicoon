@@ -5,6 +5,7 @@ import {createTrafficFrames} from '../src/traffic-frames.js';
 import {TRANSIT_FIELDS} from '../src/traffic-drivers.js';
 import {serviceIndex,transitStateWithTraffic,pointAlong} from '../src/transit-service.js';
 import {liveShiftedIndex} from '../src/transit-follow.js';
+import {liveTransit} from '../src/transit-live.js';
 
 // A fictional street (#17, the late bus and the cars around it): four 400 m lanes east, and bus 9 along them at 10 m/s.
 // It leaves A at 10:00:10, stands at B (the end of the second lane) from 10:01:30 to 10:02:00 and ends at C. The feed
@@ -119,4 +120,67 @@ test('liveShiftedIndex: a late trip is active and placed at its live time, other
   assert.equal(shifted.shift('late'), DELAY);
   delays.clear();
   assert.deepEqual(shifted.active(T + 215).map(t => t[0]), []);
+});
+
+// The street's part (transit-street.js): the roster through the live module once per second, and the delays of the
+// reported trips to the lane simulation. Returns where the plan draws the bus and where the simulation has it.
+function liveStreet(feedAt, report = 'trip') {
+  const traffic = street([]), index = serviceIndex(service(), null, models);
+  let t = 0, feed = null;
+  const clock = {live: true, seconds: () => T + t, date: () => date};
+  const live = liveTransit({url: 'x', index, clock, now: () => (T + t) * 1000,
+    fetchImpl: async () => ({ok: true, json: async () => feed})});
+  return {traffic, index, live, async step(to) {
+    t = to;
+    if (to === feedAt) {
+      // A trip prediction, or a vehicle where the trip is a minute late (the plan's place at T + t - 60 s).
+      const [lon, lat] = index.state(index.byId.get('late'), T + t - DELAY)?.xy ?? [0, 0];
+      feed = report === 'trip' ? {version: 1, time: T + t, vehicles: [], trips: [{trip: 'late', delay: DELAY}]}
+        : {version: 1, time: T + t, vehicles: [{id: 'v9', trip: 'late', lat, lon, bearing: 90, speed: 10, time: T + t, delay: DELAY}]};
+      await live.poll();
+    }
+    const roster = index.active(T + t), rows = live.roster(roster, T + t) ?? roster.map(trip => ({trip, time: T + t}));
+    traffic.setLiveDelays(rows.filter(r => r.live).map(r => [r.trip[0], Math.round(T + t - r.time)]));
+    const row = rows.find(r => r.trip[0] === 'late');
+    return {drawn: row && index.state(row.trip, row.time)?.meter, simulated: busAt(traffic, t), delay: row ? T + t - row.time : null,
+      cars: approach(traffic, t)};
+  }};
+}
+
+for (const report of ['trip', 'vehicle']) test(`a first ${report} report for a bus already on screen eases in: neither the drawn bus nor its lane place goes back`, async () => {
+  const s = liveStreet(100, report);
+  let last = null, firstDelay = null;
+  for (let t = 0; t <= 200; t++) {
+    const {drawn, simulated, delay, cars} = await s.step(t);
+    if (t === 100) firstDelay = delay;
+    if (last && drawn != null) assert.ok(drawn >= last.drawn - 1e-6, `the drawn bus goes back at ${t}: ${last.drawn} to ${drawn}`);
+    if (last && simulated != null) assert.ok(simulated >= last.simulated - 1e-6, `the simulated bus goes back at ${t}: ${last.simulated} to ${simulated}`);
+    // The simulation follows the drawn bus within a second of travel.
+    if (drawn != null && simulated != null) assert.ok(Math.abs(drawn - simulated) <= 12, `${drawn} drawn, ${simulated} simulated at ${t}`);
+    if (simulated === 800) for (const car of cars) assert.ok(car.m + car.length / 2 <= 400 - 6 + .5, `a car overlaps the bus at ${t}`);
+    last = {drawn: drawn ?? last?.drawn, simulated: simulated ?? last?.simulated};
+  }
+  assert.ok(firstDelay < 2, `the first report does not jump (${firstDelay} s)`);
+  assert.ok(s.live.shownDelay('late') > 40, 'and the delay builds up toward the report');
+});
+
+test('a bus that starts out late takes the reported delay at once', async () => {
+  const s = liveStreet(-20);
+  // Not drawn on its timetable before the report: it first appears at its live start, a minute late.
+  let first = null;
+  for (let t = -20; t <= 90 && first == null; t++) first = (await s.step(t)).delay != null ? t : null;
+  assert.equal(first, DELAY);
+  assert.equal((await s.step(first + 1)).delay, DELAY);
+});
+
+test('the reported arrival is on the clock, with the scheduled arrival kept', () => {
+  const index = serviceIndex(service(), null, models), trip = index.byId.get('late');
+  // 10:02:20, 60 s late: on the plan it is 10:01:20, approaching B (due 10:01:30).
+  const at = transitStateWithTraffic(index, trip, T + 80, null, T + 140);
+  assert.equal(at.eta, T + 150);
+  assert.equal(at.scheduledEta, T + 90);
+  assert.equal(at.delay, DELAY);
+  assert.equal(at.liveDelay, DELAY);
+  // Without a live offset nothing changes.
+  assert.deepEqual(transitStateWithTraffic(index, trip, T + 80, null), index.state(trip, T + 80));
 });
