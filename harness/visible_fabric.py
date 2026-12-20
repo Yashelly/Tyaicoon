@@ -35,6 +35,7 @@ MANAGED = (
     "variant",
     "label",
     "wall_color",
+    "basis",
     "facts",
 )
 
