@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {createAirfieldNetwork, poseAt, HEADING_WINDOW_M} from '../src/airfield-network.js';
+import {createAirfieldNetwork, poseAt, unpackAirfield, HEADING_WINDOW_M, MIN_TURN_RADIUS_M} from '../src/airfield-network.js';
 
 const vectors = JSON.parse(readFileSync(new URL('../../tests/fixtures/airfield-network-vectors.json', import.meta.url)));
 const networks = Object.fromEntries(vectors.block.airfields.map(f => [f.id, createAirfieldNetwork(vectors.block, {airfield: f.id})]));
@@ -21,6 +21,7 @@ test('the shared vectors give the same routes, lengths, nodes and poses as the h
     assert.ok(route, `${JSON.stringify(q.from)} to ${JSON.stringify(q.to)}: ${net.reason}`);
     assert.ok(Math.abs(route.length - q.length) < 0.011, `${route.length} vs ${q.length}`);
     assert.equal(route.backtrack, q.backtrack);
+    assert.equal(route.crossesRunway, q.crossesRunway);
     assert.deepEqual(Array.from(route.nodes), q.nodes);
     assert.deepEqual(Array.from(route.edges), q.edges);
     q.poses.forEach((expect, k) => {
@@ -57,7 +58,9 @@ test('a route is Float32Array pairs, cached, and a route to itself is empty', ()
   assert.equal(net.route({stand: 'w120'}, {stand: 'w125'}), a);
   const same = net.route('w120', 'w120');
   assert.equal(same.length, 0);
-  assert.equal(same.points.length, 2);
+  assert.equal(same.points.length, 4);                       // a defined route of no length: the node twice
+  assert.deepEqual(Array.from(same.nodes), [net.stand('w120').node]);
+  assert.equal(same.edges.length, 0);
 });
 
 test('exit to stand, stand to stand and stand to hold avoid runways and other stands lead-ins', () => {
@@ -87,7 +90,10 @@ test('a rapid exit is listed for the direction it points only', () => {
 test('a stand reachable only along the runway gets a backtrack route', () => {
   const net = networks.STUB;
   const exit = net.exitsFor('w1', '27').find(x => x.ref === 'T2');
-  const route = net.route({exit}, {stand: net.data.stands[0].id});
+  assert.equal(exit, undefined);                              // T2 leads nowhere: it is not a usable exit
+  const dead = net.exitsFor('w1', '27', {all: true}).find(x => x.ref === 'T2');
+  assert.equal(dead.usable, false);
+  const route = net.route({exit: dead}, {stand: net.data.stands[0].id});
   assert.ok(route);
   assert.equal(route.backtrack, true);
 });
@@ -102,10 +108,16 @@ test('no route returns null with a reason', () => {
   assert.match(net.reason, /unknown runway end/);
   const island = structuredClone(vectors.block);
   const f = island.airfields[0];
-  f.nodes.push([5000, 5000], [5100, 5000]);
-  f.edges.push([f.nodes.length - 2, f.nodes.length - 1, 'taxiway', 'Z', 100, 0, [], 'w999']);
+  const count = f.nodes.length / 2;
+  let x = 0, z = 0;
+  for (let i = 0; i < f.nodes.length; i += 2) { x += f.nodes[i]; z += f.nodes[i + 1]; }
+  f.nodes.push(500000 - x, 500000 - z, 10000, 0);                // two nodes at (5000, 5000) and (5100, 5000), centimetre deltas
+  f.edges.push([count, count + 1, 0, 0, 0]);
   const lone = createAirfieldNetwork(island, {airfield: 'APRN'});
-  assert.equal(lone.route({node: f.nodes.length - 1}, {stand: 'w120'}), null);
+  assert.equal(lone.route({node: count + 1}, {stand: 'w120'}), null);
+  assert.match(lone.reason, /separate parts/);
+  const again = lone.route({node: count + 1}, {stand: 'w120'});       // from the cache: the same answer with the same reason
+  assert.equal(again, null);
   assert.match(lone.reason, /separate parts/);
 });
 
@@ -130,10 +142,7 @@ test('the pose is continuous: the heading never turns faster than 8 degrees per 
 
 test('poseAt: headings run clockwise from north with z south, positions clamp to the route', () => {
   const route = pts => {
-    const points = Float32Array.from(pts.flat());
-    const cum = new Float64Array(pts.length);
-    for (let i = 1; i < pts.length; i++) cum[i] = cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
-    return {points, cum};
+    return {points: Float32Array.from(pts.flat()), flat: Float64Array.from(pts.flat())};
   };
   const near = (a, b) => Math.abs(((a - b + 540) % 360) - 180) < 1e-4;
   assert.ok(near(poseAt(route([[0, 0], [0, -100]]), 50).heading, 0));
@@ -158,4 +167,73 @@ test('nothing but the debug view imports the network: the normal entry loads it 
   const main = read(new URL('main.js', dir), 'utf8');
   assert.ok(!/^import .*airfield-network/m.test(main), 'main.js must not import it statically');
   assert.match(main, /params\.get\('airfieldNetwork'\) === '1'[^\n]*import\('\.\/airfield-network-debug\.js'\)/);
+});
+
+test('poseAt never returns NaN: a NaN distance throws, and a distance beyond the route clamps', () => {
+  const net = networks.APRN;
+  const route = net.route({stand: 'w120'}, {stand: 'w125'});
+  assert.throws(() => poseAt(route, NaN), RangeError);
+  const end = poseAt(route, Infinity);
+  assert.ok(Number.isFinite(end.x) && Number.isFinite(end.z) && Number.isFinite(end.heading));
+  const start = poseAt(route, -Infinity);
+  assert.ok(Number.isFinite(start.x) && Number.isFinite(start.heading));
+  const nowhere = net.route('w120', 'w120');
+  const still = poseAt(nowhere, 5);
+  assert.ok(Number.isFinite(still.x) && Number.isFinite(still.heading));
+});
+
+test('poseAt turns at a bounded rate on a route of short legs (5 m): a corner is rounded, not turned on the spot', () => {
+  const zigzag = [[0, 0], [0, -5], [5, -5], [5, -10], [10, -10], [10, -15], [15, -15]];
+  const route = {points: Float32Array.from(zigzag.flat()), flat: Float64Array.from(zigzag.flat())};
+  const step = 0.25;
+  let last = null, worst = 0;
+  const total = 30;
+  for (let d = 0; d <= total; d += step) {
+    const pose = poseAt(route, d);
+    if (last !== null) worst = Math.max(worst, Math.abs((pose.heading - last + 540) % 360 - 180) / step);
+    last = pose.heading;
+  }
+  assert.ok(worst < 60, `worst heading rate ${worst.toFixed(1)} degrees per metre`);
+  assert.ok(MIN_TURN_RADIUS_M > 0);
+});
+
+test('every edge shape of the fixture turns less than 120 degrees at a vertex', () => {
+  for (const f of vectors.block.airfields.filter(f => !f.id.startsWith('R'))) {
+    const rec = unpackAirfield(f);
+    for (const e of rec.edges) {
+      const pts = [rec.nodes[e[0]], ...Array.from({length: e[6].length / 2}, (_, i) => [e[6][2 * i], e[6][2 * i + 1]]), rec.nodes[e[1]]];
+      for (let i = 1; i < pts.length - 1; i++) {
+        const a = Math.atan2(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]), b = Math.atan2(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+        assert.ok(Math.abs((b - a + 3 * Math.PI) % (2 * Math.PI) - Math.PI) * 180 / Math.PI < 120);
+      }
+    }
+  }
+});
+
+test('the frame: with a frame or a project function every point is in game world metres, converted once at load', () => {
+  // A block whose origin is not the world's: the world is the city frame of another origin minus a centre, as in a tiled scene.
+  const block = vectors.block;
+  const city = ([lon, lat], [lon0, lat0]) => [(lon - lon0) * 111320 * Math.cos(lat0 * Math.PI / 180), (lat0 - lat) * 111132];
+  const origin = [block.origin[0] + 0.01, block.origin[1] + 0.004], centre = [123.4, -56.7];
+  const frame = {project: p => { const [x, z] = city(p, origin); return [x - centre[0], z - centre[1]]; }};
+  const plain = networks.APRN, world = createAirfieldNetwork(block, {airfield: 'APRN', frame});
+  const toWorld = (x, z) => frame.project([block.origin[0] + x / (111320 * Math.cos(block.origin[1] * Math.PI / 180)), block.origin[1] - z / 111132]);
+  const sample = plain.stand('w123');
+  const [wx, wz] = toWorld(...sample.stop);
+  assert.ok(Math.abs(world.stand('w123').stop[0] - wx) < 1e-6 && Math.abs(world.stand('w123').stop[1] - wz) < 1e-6);
+  assert.ok(Math.abs(world.stand('w123').stop[0] - sample.stop[0]) > 100, 'the world frame is not the block frame');
+  const route = world.route({exit: world.exitsFor('w101', '27')[0]}, {stand: 'w125'});
+  const flat = plain.route({exit: plain.exitsFor('w101', '27')[0]}, {stand: 'w125'});
+  assert.equal(route.points.length, flat.points.length);
+  for (let i = 0; i < flat.points.length; i += 2) {
+    const [x, z] = toWorld(flat.points[i], flat.points[i + 1]);
+    assert.ok(Math.hypot(route.points[i] - x, route.points[i + 1] - z) < 0.01, `point ${i / 2}`);
+  }
+  const pose = world.poseAt(route, route.length / 2);
+  const [px, pz] = toWorld(...(([x, z]) => [x, z])([plain.poseAt(flat, flat.length / 2).x, plain.poseAt(flat, flat.length / 2).z]));
+  assert.ok(Math.hypot(pose.x - px, pose.z - pz) < 0.05);
+  assert.ok(Math.abs(route.length - flat.length) < 0.5);             // the lengths agree to the scale of the two frames
+  for (const r of world.runways) for (const end of r.ends) assert.ok(Math.abs(end.threshold[0]) < 5e4 && end.threshold[0] !== plain.runways[0].ends[0].threshold[0]);
+  const viaProject = createAirfieldNetwork(block, {airfield: 'APRN', project: frame.project});
+  assert.deepEqual(Array.from(viaProject.route('w120', 'w121').points), Array.from(world.route('w120', 'w121').points));
 });

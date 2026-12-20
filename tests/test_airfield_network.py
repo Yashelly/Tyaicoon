@@ -14,8 +14,8 @@ from shapely.geometry import LineString, Point, Polygon, box
 
 from harness.airfield import airfield_surfaces
 from harness.airfield_features import Feature
-from harness.airfield_network import (HEADING_WINDOW_M, MAX_TURN_DEG, Network, airfield_network, block_bytes, join_blocks, pose_at,
-                                      validate_block, validate_config)
+from harness.airfield_network import (HEADING_WINDOW_M, MAX_SHAPE_TURN_DEG, MAX_TURN_DEG, Network, shape_cusps, airfield_network, block_bytes, join_blocks, pack_airfield, pose_at,
+                                      unpack_airfield, validate_block, validate_config)
 
 VECTORS = Path(__file__).parent / "fixtures" / "airfield-network-vectors.json"
 
@@ -38,7 +38,7 @@ def hold(identifier, x, y):
 
 def apron_airfield(displaced=250.0):
     """A fictional airfield, y north: runway 09/27 along y=0 (the way's first end displaced by `displaced` m), taxiway A
-    parallel to it at y=-150, connectors B1 and B2 (no shared node with A or the runway), a rapid exit E1 and a taxiway C to an
+    parallel to it at y=-150, connectors B1 and B2 (no shared node with A or the runway), a rapid exit E1 (for landing 09) and a taxiway C to an
     apron with a taxilane and six stands, two of them with a jet bridge."""
     f = [
         line("w101", "runway", [(-900, 0), (900, 0)], aeroway="runway", ref="09/27", width="45", surface="asphalt"),
@@ -46,7 +46,7 @@ def apron_airfield(displaced=250.0):
         line("w103", "taxiway", [(-500, -150), (-500, 0)], aeroway="taxiway", ref="B1", width="23"),
         line("w104", "taxiway", [(500, -150), (500, 0)], aeroway="taxiway", ref="B2", width="23"),
         line("w105", "taxiway", [(0, -150), (0, -190)], aeroway="taxiway", ref="C", width="23"),
-        line("w106", "taxiway", [(100, 0), (370, -150)], aeroway="taxiway", ref="E1", width="23"),
+        line("w106", "taxiway", [(-370, 0), (-100, -150)], aeroway="taxiway", ref="E1", width="23"),
         line("w107", "taxilane", [(0, -190), (0, -260)], aeroway="taxilane"),
         line("w108", "taxilane", [(-245, -260), (245, -260)], aeroway="taxilane"),
         area("w109", "apron", -260, -350, 260, -190, aeroway="apron"),
@@ -168,7 +168,7 @@ class GraphTest(unittest.TestCase):
         self.assertEqual(skipped["taxiway mapped as an area"], 1)
         self.assertEqual(skipped["taxiway mapped as a point"], 1)
         self.assertEqual(skipped["self-crossing way (kept, not split at its own crossing)"], 1)
-        validate_block(dict(version=1, origin=[0, 0], airfields=out))
+        validate_block(dict(version=1, origin=[0, 0], airfields=[pack_airfield(r) for r in out]))
 
     def test_nothing_without_taxi_ways_and_no_error_on_empty_input(self):
         self.assertEqual(airfield_network([], [], {})[0], [])
@@ -320,16 +320,18 @@ class DeterminismTest(unittest.TestCase):
 
     def test_the_block_is_compact_and_valid(self):
         out, _ = build()
-        block = dict(version=1, origin=[-2.0, 39.0], airfields=out)
+        block = dict(version=1, origin=[-2.0, 39.0], airfields=[pack_airfield(r) for r in out])
         validate_block(block)
         raw, packed = block_bytes(block)
-        self.assertLess(raw, 20000)
+        self.assertLess(raw, 9000)
         self.assertLess(packed, raw)
+        self.assertEqual(unpack_airfield(pack_airfield(out[0], with_src=True)), out[0])          # the packing is exact
         bad = copy.deepcopy(block)
         bad["airfields"][0]["edges"][0][1] = 9999
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ValueError) as caught:
             validate_block(bad)
-        self.assertEqual(len(gzip.compress(json.dumps(block).encode())), len(gzip.compress(json.dumps(block).encode())))
+        self.assertIn("edge 0", str(caught.exception))
+        self.assertIn(out[0]["id"], str(caught.exception))
 
 
 class RoutingTest(unittest.TestCase):
@@ -425,7 +427,9 @@ class BacktrackTest(unittest.TestCase):
     def test_a_stand_reachable_only_along_the_runway_gets_a_flagged_route(self):
         field, info = one(self.features(), holds=[], config={})
         net = Network(field)
-        arrive_27 = next(x for x in net.exits_for("w1", "27") if x["ref"] == "T2")
+        arrive_27 = next(x for x in net.exits_for("w1", "27", usable_only=False) if x["ref"] == "T2")
+        self.assertFalse(arrive_27["usable"])                       # T2 leads to a dead end: nothing but the runway reaches a stand
+        self.assertEqual(arrive_27["reach"], 0)
         route = net.route({"exit": arrive_27}, {"stand": field["stands"][0]["id"]})
         self.assertIsNotNone(route, net.reason)
         self.assertTrue(route["backtrack"])
@@ -446,7 +450,7 @@ class JoinTest(unittest.TestCase):
     def window(self, ids, origin=None):
         keep = [f for f in apron_airfield() if f.id in ids]
         out, _ = airfield_network(keep, HOLDS, CONFIG)
-        return dict(version=1, origin=origin or self.ORIGIN, airfields=out)
+        return dict(version=1, origin=origin or self.ORIGIN, airfields=[pack_airfield(r, with_src=True) for r in out])
 
     def test_two_overlapping_windows_join_into_the_network_of_the_whole(self):
         everything = {f.id for f in apron_airfield()}
@@ -455,44 +459,67 @@ class JoinTest(unittest.TestCase):
         whole = join_blocks([self.window(everything)])["airfields"][0]
         joined = join_blocks([self.window(west), self.window(east)])["airfields"][0]
         again = join_blocks([self.window(east), self.window(west)])["airfields"][0]
-        for key in ("nodes", "edges", "stands", "runways", "holds"):
-            self.assertEqual(json.dumps(joined[key], sort_keys=True), json.dumps(whole[key], sort_keys=True), key)
-        self.assertEqual(sorted(x["id"] for x in joined["exits"]), sorted(x["id"] for x in whole["exits"]))
+        self.assertEqual(json.dumps(joined, sort_keys=True), json.dumps(whole, sort_keys=True))     # lossless
         self.assertEqual(json.dumps(joined, sort_keys=True), json.dumps(again, sort_keys=True))
-        nodes = [tuple(n) for n in joined["nodes"]]
+        self.assertNotIn("srcs", joined)
+        field = unpack_airfield(joined)
+        nodes = [tuple(n) for n in field["nodes"]]
         self.assertEqual(len(nodes), len(set(nodes)))                                  # no duplicate node
-        keys = [(e[0], e[1], e[2], e[3], e[7]) for e in joined["edges"]]
+        keys = [(e[0], e[1], e[2], e[3]) for e in field["edges"]]
         self.assertEqual(len(keys), len(set(keys)))                                    # no duplicate edge
+
+    def test_windows_cut_through_a_way_join_into_one_edge_and_keep_the_stand_flags(self):
+        # The west window ends at x=380 and the east one starts at x=300: the taxiway A and the runway are cut in both.
+        config = dict(CONFIG, hold_distance_m=60.0)
+
+        def clip(x0, x1):
+            out = []
+            for f in apron_airfield():
+                g = f.geometry.intersection(box(x0, -1000, x1, 1000))
+                if not g.is_empty:
+                    out.append(Feature(f.id, f.role, f.tags, g))
+            return out
+
+        def win(features):
+            out, _ = airfield_network(features, HOLDS, config)
+            return dict(version=1, origin=self.ORIGIN, airfields=[pack_airfield(r, with_src=True) for r in out])
+
+        whole = join_blocks([win(apron_airfield())])["airfields"][0]
+        parts = [win(clip(-2000, 380)), win(clip(300, 2000))]
+        joined = join_blocks(parts)["airfields"][0]
+        a, b = unpack_airfield(whole), unpack_airfield(joined)
+        self.assertEqual((len(b["nodes"]), len(b["edges"])), (len(a["nodes"]), len(a["edges"])))
+        self.assertEqual([(s["id"], s["size_class"], s["size_status"], s["connected"]) for s in b["stands"]],
+                         [(s["id"], s["size_class"], s["size_status"], s["connected"]) for s in a["stands"]])
+        self.assertEqual(b["runways"], a["runways"])
+        taxi = sorted((e[2], e[3], e[4]) for e in b["edges"])
+        self.assertEqual(taxi, sorted((e[2], e[3], e[4]) for e in a["edges"]))
+        self.assertEqual(json.dumps(join_blocks(parts[::-1])["airfields"][0], sort_keys=True), json.dumps(joined, sort_keys=True))
 
     def test_a_join_across_two_frames_lands_within_a_centimetre(self):
         everything = {f.id for f in apron_airfield()}
         a = self.window(everything)
         origin = [-2.0 + 0.004, 39.0 - 0.002]
         kx_a, kx_b = 111320 * math.cos(math.radians(39.0)), 111320 * math.cos(math.radians(origin[1]))
-        shifted = copy.deepcopy(a)
-        shifted["origin"] = origin
-        for field in shifted["airfields"]:
-            for n in field["nodes"]:
-                lon = self.ORIGIN[0] + n[0] / kx_a
-                lat = self.ORIGIN[1] - n[1] / 111132
-                n[0], n[1] = round((lon - origin[0]) * kx_b, 2), round((origin[1] - lat) * 111132, 2)
-            for e in field["edges"]:
-                for i in range(0, len(e[6]), 2):
-                    lon = self.ORIGIN[0] + e[6][i] / kx_a
-                    lat = self.ORIGIN[1] - e[6][i + 1] / 111132
-                    e[6][i], e[6][i + 1] = round((lon - origin[0]) * kx_b, 2), round((origin[1] - lat) * 111132, 2)
-            for s in field["stands"]:
-                lon = self.ORIGIN[0] + s["stop"][0] / kx_a
-                lat = self.ORIGIN[1] - s["stop"][1] / 111132
-                s["stop"] = [round((lon - origin[0]) * kx_b, 2), round((origin[1] - lat) * 111132, 2)]
-            for r in field["runways"]:
-                for e in r["ends"]:
-                    for key in ("threshold", "end"):
-                        lon = self.ORIGIN[0] + e[key][0] / kx_a
-                        lat = self.ORIGIN[1] - e[key][1] / 111132
-                        e[key] = [round((lon - origin[0]) * kx_b, 2), round((origin[1] - lat) * 111132, 2)]
-        joined = join_blocks([a, shifted], self.ORIGIN)["airfields"][0]
-        whole = a["airfields"][0]
+
+        def move(x, z):
+            lon = self.ORIGIN[0] + x / kx_a
+            lat = self.ORIGIN[1] - z / 111132
+            return round((lon - origin[0]) * kx_b, 2), round((origin[1] - lat) * 111132, 2)
+
+        field = unpack_airfield(a["airfields"][0])
+        field["nodes"] = [list(move(*n)) for n in field["nodes"]]
+        for e in field["edges"]:
+            e[6] = [v for i in range(0, len(e[6]), 2) for v in move(e[6][i], e[6][i + 1])]
+        for st in field["stands"]:
+            st["stop"] = list(move(*st["stop"]))
+        for r in field["runways"]:
+            for end in r["ends"]:
+                for key in ("threshold", "end"):
+                    end[key] = list(move(*end[key]))
+        shifted = dict(version=1, origin=origin, airfields=[pack_airfield(field, with_src=True)])
+        joined = unpack_airfield(join_blocks([a, shifted], self.ORIGIN)["airfields"][0])
+        whole = unpack_airfield(a["airfields"][0])
         self.assertEqual(len(joined["nodes"]), len(whole["nodes"]))
         self.assertEqual(len(joined["edges"]), len(whole["edges"]))
         for p, q in zip(joined["nodes"], whole["nodes"]):
@@ -528,14 +555,359 @@ class PoseTest(unittest.TestCase):
         self.assertAlmostEqual(pose_at([(0, 0), (-100, 0)], 50)[2], 270.0, places=6)
 
 
+def cusps(field):
+    """How many vertices of the edge shapes of a record turn more than MAX_SHAPE_TURN_DEG."""
+    total = 0
+    for e in field["edges"]:
+        pts = [field["nodes"][e[0]]] + [(e[6][k], e[6][k + 1]) for k in range(0, len(e[6]), 2)] + [field["nodes"][e[1]]]
+        total += shape_cusps(pts)
+    return total
+
+
+def small_field(*extra):
+    """A runway 09/27 along y=0 with a taxiway T1 to a taxilane at y=-100, and what `extra` adds (y north)."""
+    return [line("w1", "runway", [(0, 0), (800, 0)], aeroway="runway", ref="09/27", width="30"),
+            line("w2", "taxiway", [(100, 0), (100, -100)], aeroway="taxiway", ref="T1", width="15"),
+            line("w3", "taxilane", [(100, -100), (300, -100)], aeroway="taxilane")] + list(extra)
+
+
+class ReviewTest(unittest.TestCase):
+    """Regression tests of the findings of the review of the first version (one test or more per finding)."""
+
+    # 1. `connected` and the router agree
+    def test_a_stand_whose_lead_in_leaves_the_lane_at_a_sharp_angle_is_connected_and_routable(self):
+        features = small_field(line("w4", "stand", [(200, -100), (160, -114)], aeroway="parking_position", ref="1"))
+        field, info = one(features, holds=[], config={})
+        self.assertEqual(info["stands"]["connected"], 1)
+        net = Network(field)
+        sharp = next(e for e in field["edges"] if e[2] == "lead_in")
+        self.assertIsNotNone(sharp)
+        route = net.route({"exit": next(x for x in field["exits"] if x["end"] == "09")}, {"stand": field["stands"][0]["id"]})
+        self.assertIsNotNone(route, net.reason)
+        self.assertFalse(route["backtrack"])
+        turn = abs((route["points"][-1][0] - route["points"][-2][0]))
+        self.assertGreater(turn, 0)
+
+    def test_a_stand_behind_a_hairpin_is_not_connected_and_the_flag_agrees_with_the_router(self):
+        features = [
+            line("w1", "runway", [(0, 0), (800, 0)], aeroway="runway", ref="09/27", width="30"),
+            line("w5", "taxiway", [(300, 0), (300, -100)], aeroway="taxiway", ref="H", width="15"),
+            line("w6", "taxiway", [(300, -100), (270, -60)], aeroway="taxiway", ref="U", width="15"),     # turns back 143 degrees
+            line("w7", "stand", [(270, -60), (240, -45)], aeroway="parking_position", ref="1")]
+        field, info = one(features, holds=[], config={})
+        stand = field["stands"][0]
+        self.assertFalse(stand["connected"])
+        self.assertIn("turns more than the limit", info["stands"]["unreachable"][0]["reason"])
+        net = Network(field)
+        for x in field["exits"]:
+            self.assertIsNone(net.route({"exit": x}, {"stand": stand["id"]}))
+        self.assertIn("turn limit", net.reason)
+
+    # 3. exits that point away from the apron, or lie across the runway from it, are not usable
+    def test_a_rapid_exit_pointing_away_from_the_apron_is_listed_but_not_usable(self):
+        features = [Feature(f.id, f.role, f.tags, LineString([(100, 0), (370, -150)])) if f.id == "w106" else f for f in apron_airfield()]
+        field, info = one(features)
+        e1 = next(x for x in field["exits"] if x["ref"] == "E1" and x["end"] == "09")
+        self.assertEqual(e1["kind"], "rapid")
+        self.assertEqual(e1["reach"], 0)
+        self.assertFalse(e1["usable"])
+        self.assertTrue(next(x for x in field["exits"] if x["ref"] == "B1" and x["end"] == "09")["usable"])
+        net = Network(field)
+        route = net.route({"exit": e1}, {"stand": "w125"})
+        self.assertTrue(route is None or route["backtrack"])
+
+    def test_an_exit_across_the_runway_from_the_apron_is_not_usable_and_its_routes_say_they_cross(self):
+        north = [line("w150", "taxiway", [(-300, 0), (-300, 150)], aeroway="taxiway", ref="Q", width="23"),
+                 line("w151", "taxiway", [(-700, 150), (700, 150)], aeroway="taxiway", ref="W", width="23"),
+                 line("w152", "taxiway", [(0, 150), (0, -150)], aeroway="taxiway", ref="X", width="23")]
+        field, _ = one(apron_airfield() + north)
+        net = Network(field)
+        q = next(x for x in field["exits"] if x["ref"] == "Q" and x["end"] == "09")
+        self.assertEqual((q["clear"], q["usable"]), (0, False))
+        self.assertGreater(q["reach"], 0)
+        route = net.route({"exit": q}, {"stand": "w123"})
+        self.assertIsNotNone(route, net.reason)
+        self.assertTrue(route["crosses_runway"])
+        self.assertFalse(route["backtrack"])
+        south = net.route({"exit": next(x for x in field["exits"] if x["ref"] == "B1" and x["end"] == "09")}, {"stand": "w123"})
+        self.assertFalse(south["crosses_runway"])
+        self.assertTrue(next(x for x in field["exits"] if x["ref"] == "B1" and x["end"] == "09")["usable"])
+
+    # 2. the departure hold is the full-length one
+    def test_hold_for_defaults_to_the_full_length_hold_and_an_intersection_departure_is_asked_for(self):
+        holds = HOLDS + [hold("n9", -298.3, -40)]                  # a hold on E1, further down the runway than B1's
+        field, _ = one(None, holds=holds)
+        net = Network(field)
+        mapped = {h["ref"]: h for h in field["holds"] if h["status"] == "Observed"}
+        self.assertEqual(set(mapped), {"B1", "E1"})
+        self.assertLess(mapped["B1"]["distance_m"], mapped["E1"]["distance_m"])
+        self.assertEqual(net.hold_for("w101", "09")["ref"], "B1")
+        self.assertEqual(net.hold_for("w101", "09", "w120")["ref"], "B1")                          # the default is not the shortest route
+        self.assertEqual(net.hold_for("w101", "09", "w120", intersection=True)["ref"], "E1")       # unless an intersection departure is asked for
+        self.assertTrue(mapped["B1"]["full_length"] or mapped["B1"]["distance_m"] > 150)
+        net.route({"stand": "w120"}, {"hold": 0})
+        self.assertIsNone(net.hold_for("w101", "09", "nope"))
+
+    # 4. no cusps; a pose turns at a bounded rate
+    def test_a_lead_in_that_begins_beyond_the_lane_has_no_cusp(self):
+        features = small_field(line("w4", "stand", [(200, -90), (200, -112)], aeroway="parking_position", ref="1"))
+        field, info = one(features, holds=[], config={})
+        self.assertEqual(cusps(field), 0)
+        self.assertEqual(info["cusps"], 0)
+        self.assertEqual(info["stands"]["connected"], 1)
+        lead = next(e for e in field["edges"] if e[2] == "lead_in")
+        self.assertAlmostEqual(lead[4], 12.0, delta=0.2)           # lane to stop point, not out to the way's first vertex and back
+
+    def test_no_edge_shape_of_the_fictional_airfield_turns_more_than_the_stated_angle(self):
+        field, info = one()
+        self.assertEqual(cusps(field), 0)
+        self.assertEqual(info["cusps"], 0)
+        self.assertEqual(MAX_SHAPE_TURN_DEG, 120.0)
+
+    def test_the_pose_turns_at_a_bounded_rate_on_a_route_of_short_legs(self):
+        zigzag = [(0, 0), (0, -5), (5, -5), (5, -10), (10, -10), (10, -15), (15, -15)]
+        last, worst = None, 0.0
+        step = 0.25
+        d = 0.0
+        while d <= 30.0:
+            heading = pose_at(zigzag, d)[2]
+            if last is not None:
+                worst = max(worst, abs((heading - last + 180) % 360 - 180) / step)
+            last = heading
+            d += step
+        self.assertLess(worst, 60.0)
+
+    # 5. closed ways
+    def test_a_closed_way_attached_at_one_node_keeps_all_its_length(self):
+        features = [line("w1", "taxiway", [(-100, 0), (100, 0)], aeroway="taxiway", ref="A", width="23"),
+                    line("w2", "taxiway", [(50, 0), (50, -60), (80, -60), (80, -10), (50, 0)], aeroway="taxiway", ref="L", width="23")]
+        field, info = one(features, holds=[], config={})
+        on_loop = sum(e[4] for e in field["edges"] if "L" in e[3].split("/"))
+        self.assertGreater(on_loop, 160.0)                              # the ring is 171.6 m; the arcs at its foot are shorter than the corners
+        self.assertEqual(info["components"]["count"], 1)
+
+    def test_an_isolated_closed_way_is_kept_and_a_tiny_loop_is_counted_not_silently_dropped(self):
+        features = [line("w1", "taxiway", [(-100, 0), (100, 0)], aeroway="taxiway", ref="A", width="23"),
+                    line("w2", "taxiway", [(300, 0), (300, -60), (360, -60), (360, 0), (300, 0)], aeroway="taxiway", ref="R", width="23"),
+                    line("w3", "taxiway", [(500, 0), (500, -0.4), (500.4, -0.4), (500, 0)], aeroway="taxiway", ref="S", width="23")]
+        field, info = one(features, holds=[], config={})
+        self.assertEqual(len([e for e in field["edges"] if e[3] == "R"]), 2)                # split at its middle: two edges between two nodes
+        self.assertAlmostEqual(sum(e[4] for e in field["edges"] if e[3] == "R"), 240.0, delta=1.0)
+        self.assertEqual(info["edgesSkipped"]["closed way split at its middle"], 1)
+        self.assertEqual(info["edgesSkipped"]["loop shorter than 2 m"], 1)
+
+    # 6. levels
+    def test_ways_on_different_levels_share_no_node_and_get_no_turn_arc(self):
+        features = [line("w1", "taxiway", [(-100, 0), (100, 0)], aeroway="taxiway", ref="A", width="23"),
+                    line("w2", "taxiway", [(0, -100), (0, 100)], aeroway="taxiway", ref="B", width="23", bridge="yes", layer="1")]
+        field, info = one(features, holds=[], config={})
+        self.assertIsNone(node_at(field, 0, 0))
+        self.assertEqual(info["components"]["count"], 2)
+        flat = [line("w1", "taxiway", [(-100, 0), (100, 0)], aeroway="taxiway", ref="A", width="23"),
+                line("w2", "taxiway", [(0, -100), (0, 100)], aeroway="taxiway", ref="B", width="23")]
+        joined, ji = one(flat, holds=[], config={})
+        self.assertIsNotNone(node_at(joined, 0, 0))
+        tunnel = [line("w1", "taxiway", [(-100, 0), (100, 0)], aeroway="taxiway", ref="A", width="23"),
+                  line("w2", "taxiway", [(0, -100), (0, 100)], aeroway="taxiway", ref="B", width="23", tunnel="yes")]
+        field, info = one(tunnel, holds=[], config={})
+        self.assertIsNone(node_at(field, 0, 0))
+
+    # 7. push-back
+    def test_pushback_uses_the_lead_in_of_the_stand_itself_not_a_neighbours_at_its_node(self):
+        field, _ = one()
+        net0 = Network(field)
+        stand = field["stands"][2]                       # w122
+        own = field["edges"][stand["lead"]]
+        # A neighbour's lead-in is listed before the stand's own at the stand's node: an edge to a new node 20 m away.
+        spare = copy.deepcopy(field)
+        spare["nodes"].append([stand["stop"][0] + 20.0, stand["stop"][1] + 5.0])
+        spare["edges"].insert(0, [stand["node"], len(spare["nodes"]) - 1, "lead_in", "N", 20.62, 0, [], "neighbour"])
+        for s in spare["stands"]:
+            if s["lead"] is not None:
+                s["lead"] += 1
+        net = Network(spare)
+        push = net.pushback(stand["id"])
+        base = net0.pushback(stand["id"])
+        self.assertEqual(push["points"], base["points"])
+        self.assertEqual(push["points"][0], tuple(stand["stop"]))
+        self.assertAlmostEqual(push["length"], own[4], places=2)
+
+    # 8. stand heading against the approach
+    def test_a_stand_whose_approach_runs_against_its_heading_is_reported_not_hidden(self):
+        field, info = one()
+        self.assertEqual(info["headingMismatch"]["count"], 0)
+        self.assertTrue(all(s["heading_ok"] for s in field["stands"]))
+        net = Network(field)
+        spun = copy.deepcopy(field)
+        spun["stands"][0]["heading_deg"] = (spun["stands"][0]["heading_deg"] + 180.0) % 360.0
+        from harness.airfield_network import finalize
+        counts = finalize(spun)
+        self.assertEqual(counts["headingMismatch"]["count"], 1)
+        self.assertFalse(spun["stands"][0]["heading_ok"])
+        self.assertEqual(counts["headingMismatch"]["stands"][0]["delta"], 180)
+        for s in field["stands"]:
+            arrives = net.arrival_heading(s)
+            self.assertLess(abs((arrives - s["heading_deg"] + 180) % 360 - 180), 20.0, s["ref"])
+
+    # 9. duplicates
+    def test_two_ways_mapped_over_one_another_are_one_edge(self):
+        features = apron_airfield() + [line("w200", "taxiway", [(-700, -150), (700, -150)], aeroway="taxiway", ref="A", width="23"),
+                                       line("w201", "taxilane", [(0, -260), (0, -190)], aeroway="taxilane")]
+        single, _ = one()
+        field, info = one(features)
+        self.assertEqual(len(field["edges"]), len(single["edges"]))
+        self.assertEqual(json.dumps(field["nodes"]), json.dumps(single["nodes"]))
+        out, summary = build(features)
+        self.assertEqual(summary["skipped"]["duplicate way (same geometry as another of the same level)"], 2)
+
+    # 10. validation messages
+    def test_validate_block_names_the_airfield_the_row_and_the_fault(self):
+        out, _ = build()
+        good = dict(version=1, origin=[-2.0, 39.0], airfields=[pack_airfield(r) for r in out])
+        validate_block(good)
+
+        def broken(change):
+            bad = copy.deepcopy(good)
+            change(bad["airfields"][0])
+            with self.assertRaises(ValueError) as caught:
+                validate_block(bad)
+            return str(caught.exception)
+
+        field = good["airfields"][0]["id"]
+        self.assertIn(f"airfield_network {field!r}", broken(lambda f: f.pop("names")))
+        self.assertIn("edge 3", broken(lambda f: f["edges"][3].__setitem__(0, "a")))
+        self.assertIn("edge 2 joins nodes", broken(lambda f: f["edges"][2].__setitem__(1, f["edges"][2][0])))
+        self.assertIn("stand row 1", broken(lambda f: f["stands"]["rows"][1].__setitem__(f["stands"]["cols"].index("status"), 9)))
+        self.assertIn("exit", broken(lambda f: f["exits"]["rows"][0].__setitem__(f["exits"]["cols"].index("angle_deg"), "wide")))
+        self.assertIn("elevation_m", broken(lambda f: f["runways"][0]["ends"][0].__setitem__("elevation_m", "high")))
+        self.assertIn("same position", broken(lambda f: f["nodes"].__setitem__(slice(2, 4), [0, 0])))
+        self.assertIn("duplicate stand", broken(lambda f: f["stands"]["rows"][1].__setitem__(0, f["stands"]["rows"][0][0])))
+        self.assertIn("hold", broken(lambda f: f["holds"]["rows"][0].__setitem__(f["holds"]["cols"].index("node"), 10 ** 6)))
+        with self.assertRaises(ValueError):
+            validate_block(dict(good, version=2))
+        with self.assertRaises(ValueError) as caught:
+            validate_block(dict(good, airfields=[dict(good["airfields"][0], id=None)]))
+        self.assertIn("missing or duplicate airfield id", str(caught.exception))
+
+    # 13. defined answers at the edges
+    def test_a_route_from_a_node_to_itself_is_a_zero_length_route_and_a_cached_failure_keeps_its_reason(self):
+        field, _ = one()
+        net = Network(field)
+        same = net.route({"node": 5}, {"node": 5})
+        self.assertEqual((same["length"], same["edges"], same["nodes"], same["backtrack"]), (0.0, [], [5], False))
+        self.assertEqual(len(same["points"]), 2)
+        island = copy.deepcopy(field)
+        island["nodes"] += [[5000.0, 5000.0], [5100.0, 5000.0]]
+        island["edges"].append([len(island["nodes"]) - 2, len(island["nodes"]) - 1, "taxiway", "Z", 100.0, 0, [], "w999"])
+        net = Network(island)
+        spec = ({"node": len(island["nodes"]) - 1}, {"stand": "w120"})
+        self.assertIsNone(net.route(*spec))
+        first = net.reason
+        self.assertIsNone(net.route(*spec))
+        self.assertEqual(net.reason, first)
+        self.assertIn("separate parts", net.reason)
+
+    def test_pose_at_never_returns_nan(self):
+        route = [(0, 0), (0, -50), (40, -50)]
+        with self.assertRaises(ValueError):
+            pose_at(route, float("nan"))
+        for d in (-5.0, 0.0, 1e9, float("inf"), -float("inf")):
+            pose = pose_at(route, d)
+            self.assertTrue(all(math.isfinite(v) for v in pose), (d, pose))
+        self.assertTrue(all(math.isfinite(v) for v in pose_at([(3, 3), (3, 3)], 5.0)))
+
+    # 16. the router against a brute-force search on random graphs
+    def test_the_router_finds_the_cheapest_walk_that_an_exhaustive_search_finds(self):
+        from harness.airfield_network import (CROSSING_PENALTY_M, LEAD_IN_PENALTY_M, RUNWAY_PENALTY_M, _angle, _bearing, _chord_heading)
+        rng = random.Random(5)
+        checked = 0
+        for _ in range(60):
+            field = random_graph(rng)
+            net = Network(field)
+            arcs = net.arcs
+            on_runway = net.on_runway
+
+            def cost(a, source, goal, last):
+                arc = arcs[a]
+                c = arc[4] + (RUNWAY_PENALTY_M if arc[5] == "runway" else 0)
+                if arc[5] == "lead_in" and not ({arc[2], arc[3]} & {source, goal}):
+                    c += LEAD_IN_PENALTY_M
+                if last is not None and arc[5] != "runway" and on_runway[arcs[last][3]] and arcs[last][5] != "runway":
+                    c += CROSSING_PENALTY_M
+                return c
+
+            def best_walk(source, goal):
+                best = [math.inf]
+
+                def walk(last, total, used):
+                    if total >= best[0]:
+                        return
+                    if arcs[last][3] == goal:
+                        best[0] = total
+                        return
+                    for b in range(len(arcs)):
+                        if arcs[b][2] != arcs[last][3] or b in used:
+                            continue
+                        if arcs[b][0] == arcs[last][0] and arcs[b][1] == 1 - arcs[last][1]:
+                            continue
+                        if not net._turn_ok(last, b):
+                            continue
+                        used.add(b)
+                        walk(b, total + cost(b, source, goal, last), used)
+                        used.discard(b)
+
+                for a in range(len(arcs)):
+                    if arcs[a][2] == source:
+                        walk(a, cost(a, source, goal, None), {a})
+                return best[0]
+
+            for _ in range(5):
+                source, goal = rng.sample(range(len(field["nodes"])), 2)
+                expect = best_walk(source, goal)
+                got = net.route({"node": source}, {"node": goal})
+                checked += 1
+                if got is None:
+                    self.assertEqual(expect, math.inf, (source, goal))
+                    continue
+                self.assertTrue(expect < math.inf)
+                chain, total, last = [], 0.0, None
+                at = source
+                for i, e in enumerate(got["edges"]):
+                    a = next(a for a in range(len(arcs)) if arcs[a][0] == e and arcs[a][2] == at and (got["nodes"][i + 1] == arcs[a][3]))
+                    total += cost(a, source, goal, last)
+                    last, at = a, arcs[a][3]
+                self.assertAlmostEqual(total, expect, places=4, msg=(source, goal))
+        self.assertGreaterEqual(checked, 300)
+
+
+def random_graph(rng, count=None, packed=False):
+    """A random taxi graph of 4 to 8 nodes (a record for `Network`), edges of the four kinds, a few one-way, shapes on the 0.1 m grid."""
+    n = count or rng.randint(4, 8)
+    nodes = [[round(rng.uniform(0, 200), 2), round(rng.uniform(0, 200), 2)] for _ in range(n)]
+    edges = []
+    for _ in range(rng.randint(n, 2 * n)):
+        a, b = rng.sample(range(n), 2)
+        shape = []
+        if rng.random() < 0.4:
+            for _ in range(rng.randint(1, 3)):
+                shape += [round(nodes[a][0] + rng.randint(-600, 600) / 10, 2), round(nodes[a][1] + rng.randint(-600, 600) / 10, 2)]
+        pts = [tuple(nodes[a])] + [(shape[i], shape[i + 1]) for i in range(0, len(shape), 2)] + [tuple(nodes[b])]
+        length = round(sum(math.sqrt((q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2) for p, q in zip(pts, pts[1:])), 2)
+        edges.append([a, b, rng.choice(["taxiway", "taxiway", "taxilane", "lead_in", "runway"]), "", length, 1 if rng.random() < 0.2 else 0, shape, ""])
+    return dict(id="RND", id_source="Estimated", runways=[], stands=[], holds=[], exits=[], nodes=nodes, edges=edges)
+
+
 def build_vectors():
     """The shared test vectors: two fictional airfields and the queries both implementations must answer alike."""
     field_a, _ = one()
     field_b, _ = one(BacktrackTest().features(), holds=[], config={})
-    block = dict(version=1, origin=[-2.0, 39.0], airfields=[dict(field_a, id="APRN"), dict(field_b, id="STUB")])
+    rng = random.Random(11)
+    randoms = [dict(random_graph(rng), id=f"R{k}") for k in range(6)]
+    block = dict(version=1, origin=[-2.0, 39.0], airfields=[pack_airfield(dict(field_a, id="APRN")), pack_airfield(dict(field_b, id="STUB"))]
+                 + [pack_airfield(r) for r in randoms])
     net = {f["id"]: Network(f) for f in block["airfields"]}
+    a, b = (unpack_airfield(f) for f in block["airfields"][:2])
     exit_id = lambda f, end, ref: next(x["id"] for x in f["exits"] if x["end"] == end and x["ref"] == ref)             # noqa: E731
-    a, b = block["airfields"]
     queries = [
         ("APRN", {"exit": exit_id(a, "27", "B2")}, {"stand": "w125"}),
         ("APRN", {"exit": exit_id(a, "27", "B2")}, {"stand": "w120"}),
@@ -553,6 +925,10 @@ def build_vectors():
         ("STUB", {"exit": exit_id(b, "27", "T2")}, {"stand": b["stands"][0]["id"]}),
         ("STUB", {"stand": b["stands"][0]["id"]}, {"exit": exit_id(b, "27", "T2")}),
     ]
+    for r in randoms:                                      # random graphs: every query of the router, answered the same by both
+        for _ in range(8):
+            source, goal = rng.sample(range(len(r["nodes"])), 2)
+            queries.append((r["id"], {"node": source}, {"node": goal}))
     out = []
     for airfield, frm, to in queries:
         route = net[airfield].route(frm, to)
@@ -561,7 +937,7 @@ def build_vectors():
             continue
         poses = [list(pose_at(route["points"], route["length"] * k / 4)) for k in range(5)]
         out.append(dict(airfield=airfield, **{"from": frm, "to": to}, ok=True, length=route["length"], backtrack=route["backtrack"],
-                        nodes=route["nodes"], edges=route["edges"], poses=[[round(v, 2) for v in p] for p in poses]))
+                        crossesRunway=route["crosses_runway"], nodes=route["nodes"], edges=route["edges"], poses=[[round(v, 2) for v in p] for p in poses]))
     extras = dict(
         holdFor=[dict(airfield="APRN", runway="w101", end="09", stand="w120", id=net["APRN"].hold_for("w101", "09", "w120")["id"]),
                  dict(airfield="APRN", runway="w101", end="27", stand=None, id=net["APRN"].hold_for("w101", "27")["id"])],

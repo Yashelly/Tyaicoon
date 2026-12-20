@@ -49,6 +49,10 @@ CLUSTER_M = 1500.0            # ways within this chain of one another are one ai
 STAND_REACH_M = 1500.0        # a stand further than this from every airfield is not listed
 APRON_REACH_M = 40.0          # a stand outside every apron polygon belongs to one within this
 AERODROME_REACH_M = 800.0     # an aerodrome feature names the airfield whose pavement is within this of it
+SPIKE_TURN_DEG = 120.0         # a vertex that turns back by more than this, with a short arm, is a spike of the map
+SPIKE_ARM_M = 5.0
+TIP_TURN_DEG = 150.0           # a lead-in that turns back by more than this at a vertex doubles back: the tip is dropped
+MAX_SHAPE_TURN_DEG = 120.0     # no vertex of an edge shape turns more than this (checked at build time, counted as `cusps`)
 SIMPLIFY_M = 0.1              # Douglas-Peucker tolerance of an edge's shape
 DIGITS = 2                    # positions are rounded to 0.01 m
 OBLIQUE_DEG = 45.0            # a taxiway meeting a runway at less than this gets no synthetic holding position (it is an exit)
@@ -58,7 +62,11 @@ EXIT_USABLE_MAX_DEG = TURN_MAX_DEFLECTION_DEG    # a turn off the runway of more
 # replaces it.
 HOLD_DISTANCE_TABLE = ((1800.0, 75.0), (1200.0, 60.0), (800.0, 40.0), (0.0, 30.0))
 HOLD_STEP_M = 0.5
+EXIT_REACH_SHARE = 0.2        # an exit is usable when its taxi routes reach at least this share of the connected stands (Estimated rule)
+STAND_HEADING_TOLERANCE_DEG = 20.0   # a stand's arriving heading may differ from its heading by this much (checked, not forced)
+FULL_LENGTH_HOLD_M = 150.0    # a hold this near the threshold of its end is a full-length departure (Estimated rule)
 DEAD_END_SAMPLE = 8
+DUPLICATE_M = 0.3              # two edges between the same nodes within this of each other are one
 MERGE_M = 0.5                 # nodes of two windows closer than this are one node
 ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}")
 _ONEWAY = {"yes": 1, "true": 1, "1": 1, "-1": -1, "reverse": -1}
@@ -66,10 +74,16 @@ _ONEWAY = {"yes": 1, "true": 1, "1": 1, "-1": -1, "reverse": -1}
 # Routing (shared with game/src/airfield-network.js; the shared vectors in tests/fixtures keep the two equal).
 RUNWAY_PENALTY_M = 100000.0   # using a runway as a taxi route costs this much per edge: only when nothing else connects
 LEAD_STOP_GAP_M = 10.0         # a lead-in that stops this near the stand's stop point is run on to it
+LOOP_MIN_M = 2.0               # a closed way shorter than this is no edge
 LEAD_IN_PENALTY_M = 10000.0   # passing through another stand's lead-in
 MAX_TURN_DEG = 135.0          # a sharper turn at a node is not driven (a turn-back at a Y junction)
 TURN_CHORD_M = 3.0            # the heading of an edge at a node is read over this length
-HEADING_WINDOW_M = 10.0       # the heading of a pose is the chord from this far behind to this far ahead
+HEADING_WINDOW_M = 2.0        # the heading of a pose is the chord from this far behind to this far ahead (of the rounded path)
+MIN_TURN_RADIUS_M = 10.0      # poseAt rounds a corner with an arc of this radius (less where the legs are short)
+FILLET_MIN_DEG = 20.0         # a corner of the path turning less than this is left as it is
+FILLET_MAX_DEG = 170.0        # a turn of more than this (a hairpin) cannot be rounded and is left as a corner
+FILLET_STEP_DEG = 10.0
+CROSSING_PENALTY_M = 3000.0   # crossing a runway on taxiways costs this much more: a route stays on its side when it can
 PUSHBACK_EXTRA_M = 0.0
 
 
@@ -164,10 +178,53 @@ def _segments(features, config, skipped):
                 line, oneway = LineString(list(line.coords)[::-1]), 1
             out.append(dict(id=feature.id if len(parts) == 1 else f"{feature.id}#{n}", key=_raw_key(feature.id), kind=kind,
                             name=str(tags.get("ref") or tags.get("name") or ""), width=float(width), line=line, tags=tags,
-                            oneway=oneway, stand=None))
+                            oneway=oneway, stand=None, level=_level(tags)))
             if not line.is_simple:
                 skipped["self-crossing way (kept, not split at its own crossing)"] += 1
-    return out, displaced
+    return _without_duplicates(out, skipped), displaced
+
+
+def _level(tags):
+    """The level of a way for the purpose of junctions: `layer`, with a bridge at least 1 and a tunnel at most -1. Ways on
+    different levels never share a node or a turn arc."""
+    try:
+        layer = int(float(str(tags.get("layer", "0")).split(";")[0]))
+    except ValueError:
+        layer = 0
+    if str(tags.get("bridge", "no")).lower() not in ("no", "false", "0", ""):
+        layer = max(layer, 1)
+    if str(tags.get("tunnel", "no")).lower() not in ("no", "false", "0", ""):
+        layer = min(layer, -1)
+    return layer
+
+
+def _same_line(a, b, tolerance=0.05):
+    """Whether two lines have the same vertices, in either direction, within `tolerance` metres."""
+    ca, cb = list(a.coords), list(b.coords)
+    if len(ca) != len(cb):
+        return False
+    for other in (cb, cb[::-1]):
+        if all(math.hypot(p[0] - q[0], p[1] - q[1]) <= tolerance for p, q in zip(ca, other)):
+            return True
+    return False
+
+
+def _without_duplicates(segs, skipped):
+    """The segments without a way that repeats the geometry of another of the same level (the first by id stays, and takes
+    over a name it lacks). Counted in `skipped`."""
+    kept, seen = [], {}
+    for seg in sorted(segs, key=lambda s: s["id"]):
+        coords = list(seg["line"].coords)
+        key = (seg["level"], round(min(coords[0], coords[-1])[0], 0), round(min(coords[0], coords[-1])[1], 0), len(coords))
+        twin = next((k for k in seen.get(key, ()) if _same_line(k["line"], seg["line"])), None)
+        if twin is not None:
+            if not twin["name"] and seg["name"]:
+                twin["name"] = seg["name"]
+            skipped["duplicate way (same geometry as another of the same level)"] += 1
+            continue
+        seen.setdefault(key, []).append(seg)
+        kept.append(seg)
+    return kept
 
 
 # --------------------------------------------------------------------------------------------------------- runways
@@ -254,21 +311,64 @@ def _clip_polyline(coords, s0, s1):
     return out
 
 
+def _turn(p, q, r):
+    """The turn in degrees (0 straight on, 180 back on itself) at q of the path p, q, r."""
+    a, b = (q[0] - p[0], q[1] - p[1]), (r[0] - q[0], r[1] - q[1])
+    if not (a[0] or a[1]) or not (b[0] or b[1]):
+        return 0.0
+    return abs(math.degrees(math.atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1])))
+
+
+def _without_spikes(points):
+    """The polyline without the tips of spikes: a vertex where the path turns back on itself (more than SPIKE_TURN_DEG) with
+    an arm of at most SPIKE_ARM_M is a stray vertex of the map, not a hairpin, and is dropped. Repeated to a fixed point."""
+    pts = list(points)
+    changed = True
+    while changed and len(pts) > 2:
+        changed = False
+        for i in range(1, len(pts) - 1):
+            arm = min(math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]), math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]))
+            if arm <= SPIKE_ARM_M and _turn(pts[i - 1], pts[i], pts[i + 1]) > SPIKE_TURN_DEG:
+                del pts[i]
+                changed = True
+                break
+    return pts
+
+
 def _simplify(points):
+    """The edge shape without spikes, simplified to SIMPLIFY_M (the end points are kept)."""
+    points = _without_spikes(points)
     if len(points) <= 2:
         return list(points)
     out = list(LineString(points).simplify(SIMPLIFY_M, preserve_topology=False).coords)
     return out if len(out) >= 2 else [points[0], points[-1]]
 
 
+def shape_cusps(points):
+    """How many vertices of the polyline turn by more than MAX_SHAPE_TURN_DEG (a cusp: the invariant of an edge shape)."""
+    return sum(1 for p, q, r in zip(points, points[1:], points[2:]) if _turn(p, q, r) > MAX_SHAPE_TURN_DEG)
+
+
+def _junctions_by_level(lines):
+    """`airfield._junctions` run on the lines of each level apart (a bridge, a tunnel, a `layer`): ways on different levels meet
+    no node and get no turn arc."""
+    groups = defaultdict(list)
+    for line in lines:
+        groups[line["level"]].append(line)
+    out = []
+    for level in sorted(groups):
+        out.extend(_junctions(groups[level]))
+    return out
+
+
 def _topology(segs, runways, config, summary):
     """Junctions, arcs and the extended lines of one airfield (see the module docstring). Returns a dict: junctions
     ([(point, branches)]), arcs_at ({junction index: [(branch a, branch b, arc points, deflection, tangent m)]}), ext
     ({segment id: coords, line, offset}), events ({segment id: [(arc length on ext, position, tag)]})."""
-    lines_all = [dict(line=s["line"], key=s["id"], width=s["width"], kind=s["kind"], cover="asphalt") for s in segs]
+    lines_all = [dict(line=s["line"], key=s["id"], width=s["width"], kind=s["kind"], cover="asphalt", level=s.get("level", 0)) for s in segs]
     stop_ends = {s["id"] for s in segs if s["kind"] == "lead_in"}
     junctions = []
-    for point, branches in _junctions(lines_all):
+    for point, branches in _junctions_by_level(lines_all):
         # A lead-in line joins the taxi network by its start; the stand end of it never joins anything (a stand near a taxi
         # line would otherwise be joined to it at its nose).
         kept = [b for b in branches if not (b["key"] in stop_ends and (b["sign"] == -1 or b["s"] > b["line"].length - 1.0)
@@ -277,9 +377,9 @@ def _topology(segs, runways, config, summary):
             junctions.append((point, kept))
     # The arcs of the paint stage, from its own inputs: the taxiway and runway centre lines as it makes them (a runway's
     # mapped way, without the displaced way that continues it).
-    paint_lines = [dict(line=s["line"], key=s["id"], width=s["width"], kind=s["kind"], cover="asphalt") for s in segs
+    paint_lines = [dict(line=s["line"], key=s["id"], width=s["width"], kind=s["kind"], cover="asphalt", level=s.get("level", 0)) for s in segs
                    if s["kind"] in ("taxiway", "runway")]
-    paint_junctions = _junctions(paint_lines) if any(l["kind"] == "taxiway" for l in paint_lines) else []
+    paint_junctions = _junctions_by_level(paint_lines) if any(l["kind"] == "taxiway" for l in paint_lines) else []
     arcs = _turn_arcs(paint_junctions, config)
     arcs_at = defaultdict(list)
     summary["arcs"] = dict(paint=len(arcs), matched=0)
@@ -304,8 +404,19 @@ def _topology(segs, runways, config, summary):
         offset = 0.0
         if (s["id"], "start") in connectors:
             start = connectors[(s["id"], "start")]
-            offset = math.hypot(coords[0][0] - start[0], coords[0][1] - start[1])
-            coords = [start] + coords
+            ahead = s["line"].project(Point(start)) if s["kind"] == "lead_in" else 0.0
+            if s["kind"] == "lead_in" and ahead >= s["line"].length - 1.0:
+                # The taxi line the lead-in's start reaches lies beyond the stand's stop point, not behind the start: the stand is
+                # joined at its nose by a straight connector, and the lead-in's own body (which would be driven and then doubled
+                # back) is dropped.
+                coords = [start, coords[-1]]
+            elif s["kind"] == "lead_in" and ahead > 0.5:
+                # The taxi line crosses the lead-in some way along it: the part before the crossing is a stub on the far side,
+                # not a way to drive; the lead-in begins at the crossing.
+                coords = [start] + _clip_polyline(coords, ahead, s["line"].length)[1:]
+            else:
+                offset = math.hypot(coords[0][0] - start[0], coords[0][1] - start[1])
+                coords = [start] + coords
         if (s["id"], "end") in connectors:
             coords = coords + [connectors[(s["id"], "end")]]
         ext[s["id"]] = dict(coords=coords, line=LineString(coords), offset=offset)
@@ -411,7 +522,7 @@ def _plan_holds(topo, runways, segs, mapped_holds, config, synthetic, summary):
     return holds
 
 
-def _edges(topo, segs, nodes):
+def _edges(topo, segs, nodes, summary_skips):
     """The edges of the graph from the events: dicts a, b (node indexes), kind, name, src, points, oneway."""
     seg_by_id = {s["id"]: s for s in segs}
     edges = []
@@ -427,12 +538,26 @@ def _edges(topo, segs, nodes):
         events.sort(key=lambda e: (e[0], e[1]))
         for e0, e1 in zip(events, events[1:]):
             a, b = nodes.get(*e0[1]), nodes.get(*e1[1])
-            if a == b or e1[0] - e0[0] < 1e-9:
+            if e1[0] - e0[0] < 1e-9:
                 continue
-            pts = _clip_polyline(info["coords"], e0[0], e1[0])
-            pts[0], pts[-1] = nodes.xy[a], nodes.xy[b]
-            edges.append(dict(a=a, b=b, kind=seg["kind"], name=seg["name"], src=seg["stand"] or seg["key"], points=pts,
-                              oneway=bool(seg["oneway"])))
+            spans = [(e0, e1)]
+            if a == b:
+                # A closed way attached at one node (or none): a loop would be an edge from a node to itself, so it is split at
+                # its middle into two edges between the node and a node there.
+                if e1[0] - e0[0] < LOOP_MIN_M:
+                    summary_skips["loop shorter than 2 m"] += 1
+                    continue
+                middle = (e0[0] + e1[0]) / 2
+                point = info["line"].interpolate(middle)
+                mid = (middle, (point.x, point.y), "middle")
+                spans = [(e0, mid), (mid, e1)]
+                summary_skips["closed way split at its middle"] += 1
+            for f0, f1 in spans:
+                a, b = nodes.get(*f0[1]), nodes.get(*f1[1])
+                pts = _clip_polyline(info["coords"], f0[0], f1[0])
+                pts[0], pts[-1] = nodes.xy[a], nodes.xy[b]
+                edges.append(dict(a=a, b=b, kind=seg["kind"], name=seg["name"], src=seg["stand"] or seg["key"], points=pts,
+                                  oneway=bool(seg["oneway"])))
     for ji, listed in sorted(topo["arcs_at"].items()):
         branches = topo["junctions"][ji][1]
         for ia, ib, pts, _, _ in listed:
@@ -566,6 +691,37 @@ def airfield_network(features, holds=(), config=None):
     return out, summary
 
 
+def _without_tips(line):
+    """The lead-in line without the tip of an out-and-back (a vertex where it turns back by more than TIP_TURN_DEG): the stand
+    model draws a lead-in from the taxi line to the stop through the way as mapped, and a way that begins beyond the taxi line
+    doubles back at its first vertex."""
+    pts = list(line.coords)
+    while len(pts) > 2:
+        turns = [(_turn(pts[i - 1], pts[i], pts[i + 1]), i) for i in range(1, len(pts) - 1)]
+        worst, at = max(turns)
+        if worst < TIP_TURN_DEG:
+            break
+        del pts[at]
+    return _clean(LineString(pts)) or line
+
+
+def _lead_to_stop(line, xy):
+    """The lead-in line ending exactly at the stand's stop point. A mapped lead-in may stop a metre short of the stand's own
+    node or run a metre past it: in the first case the line runs on to the stop point, in the second it is cut at the stop
+    point (a spur that doubles back would be a cusp). Further than LEAD_STOP_GAP_M from the line the stand is not joined
+    to it: the line is left as it is."""
+    line = _without_tips(line)
+    point = Point(xy)
+    if line.distance(point) > LEAD_STOP_GAP_M:
+        return line
+    s = line.project(point)
+    coords = _clip_polyline(list(line.coords), 0.0, s) if s < line.length - 0.01 else list(line.coords)
+    end = coords[-1]
+    if math.hypot(end[0] - xy[0], end[1] - xy[1]) > 0.01:
+        coords.append((float(xy[0]), float(xy[1])))
+    return _clean(LineString(coords)) or line
+
+
 def _one_airfield(members, stands, holds, displaced, aerodromes, aprons, contact, config):
     """(record, summary) of one cluster of segments in metres."""
     summary = {}
@@ -576,20 +732,16 @@ def _one_airfield(members, stands, holds, displaced, aerodromes, aprons, contact
     for stand in stands:
         line = _clean(stand.lead)
         if line is not None:
-            # A mapped lead-in may stop a metre short of the stand's own node: the line runs on to the stop point, so the
-            # stand node (at the stop point) is on its edge. Further than LEAD_STOP_GAP_M the stand is not joined: the lead-in
-            # then belongs to another place.
-            end = line.coords[-1]
-            gap = math.hypot(end[0] - stand.xy[0], end[1] - stand.xy[1])
-            if 0.01 < gap <= LEAD_STOP_GAP_M:
-                line = LineString(list(line.coords) + [tuple(stand.xy)])
+            line = _lead_to_stop(line, stand.xy)
             segs.append(dict(id=f"lead-{stand.id}", key=stand.id, kind="lead_in", name=stand.ref, width=stand.lead_width or lane_w, line=line,
-                             tags={}, oneway=0, stand=stand.id))
+                             tags={}, oneway=0, stand=stand.id, level=0))
     segs.sort(key=lambda s: s["id"])
     topo = _topology(segs, runways, config, summary)
     plan = _plan_holds(topo, runways, segs, holds, config, config.get("synthetic_holds", True), summary)
     nodes = _Nodes()
-    edges = _edges(topo, segs, nodes)
+    skips = Counter()
+    edges = _edges(topo, segs, nodes, skips)
+    summary["edgesSkipped"] = dict(sorted(skips.items()))
     # The stand nodes exist even where a lead-in was degenerate.
     stand_node = {}
     for stand in stands:
@@ -649,6 +801,68 @@ def _exits(topo, runways, segs, nodes, junction_node):
     return out
 
 
+def _quantise(points, start):
+    """The points of an edge shape on the 0.1 m grid anchored at the edge's first node `start` (the shipped resolution); points
+    that fall on the previous one are dropped."""
+    out = []
+    last = (0, 0)
+    for x, z in points:
+        k = (round((x - start[0]) * 10), round((z - start[1]) * 10))
+        if k == last or k == (0, 0):
+            continue
+        out.append((round(start[0] + k[0] / 10, 2) + 0.0, round(start[1] + k[1] / 10, 2) + 0.0))
+        last = k
+    return out
+
+
+def edge_length(points):
+    """The length of an edge shape as the contract defines it: the sum of the segment lengths (sqrt of the squares), rounded to
+    0.01 m. The packed block does not hold it: both loaders recompute it with this rule."""
+    return round(sum(math.sqrt((q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2) for p, q in zip(points, points[1:])), DIGITS)
+
+
+def _row_points(rounded, row):
+    flat = row[6]
+    return [tuple(rounded[row[0]])] + [(flat[i], flat[i + 1]) for i in range(0, len(flat), 2)] + [tuple(rounded[row[1]])]
+
+
+def _same_path(p, q, tolerance=DUPLICATE_M):
+    a, b = LineString(p), LineString(q)
+    return all(b.distance(Point(v)) <= tolerance for v in p) and all(a.distance(Point(v)) <= tolerance for v in q)
+
+
+def _dedupe_rows(rows, rounded, skipped):
+    """The edge rows without an edge that repeats the path of another between the same two nodes (two ways drawn over one
+    another). The first by name (named first), kind and source stays and takes over a name it lacks; it is one-way only if
+    all of them are one-way the same way. Counted in `skipped`."""
+    groups = defaultdict(list)
+    for r in rows:
+        groups[(min(r[0], r[1]), max(r[0], r[1]))].append(r)
+    out = []
+    for key in sorted(groups):
+        kept = []
+        for r in sorted(groups[key], key=lambda r: (r[3] == "", KINDS.index(r[2]), r[3], r[7], r[6])):
+            pts = _row_points(rounded, r)
+            twin = None
+            for k in kept:
+                same_dir = k[0] == r[0]
+                other = pts if same_dir else pts[::-1]
+                if (k[2] == r[2] or {k[2], r[2]} <= {"taxiway", "taxilane"}) and _same_path(_row_points(rounded, k), other):
+                    twin = (k, same_dir)
+                    break
+            if twin is None:
+                kept.append(list(r))
+                continue
+            k, same_dir = twin
+            if not k[3] and r[3]:
+                k[3] = r[3]
+            if k[5] and not (r[5] and same_dir):
+                k[5] = 0
+            skipped["duplicate edge (same path as another)"] = skipped.get("duplicate edge (same path as another)", 0) + 1
+        out.extend(kept)
+    return out
+
+
 def _record(members, segs, runways, stands, plan, exits, edges, positions, relabel, nodes, stand_node, aerodromes, aprons, contact, config, summary):
     """The airfield record in the scene frame, and its summary."""
     flip = lambda p: (p[0], -p[1])                                                    # noqa: E731  x east, y north -> x east, z south
@@ -659,15 +873,17 @@ def _record(members, segs, runways, stands, plan, exits, edges, positions, relab
         if near[0] <= AERODROME_REACH_M:
             aerodrome = next(g for g in aerodromes if g.id == near[1])
     ident, id_source, name = _airfield_id(config, aerodrome, members)
-    rows = []
+    rows, cusps = [], 0
     for e in edges:
         pts = _simplify(e["points"])
         a, b = rounded[e["a"]], rounded[e["b"]]
-        inner = [(round(p[0], DIGITS) + 0.0, round(-p[1], DIGITS) + 0.0) for p in pts[1:-1]]
+        inner = _quantise([(p[0], -p[1]) for p in pts[1:-1]], a)
         full = [a] + inner + [b]
-        length = round(sum(math.hypot(q[0] - p[0], q[1] - p[1]) for p, q in zip(full, full[1:])), DIGITS)
+        cusps += shape_cusps(full)
         flat = [v for p in inner for v in p]
-        rows.append([e["a"], e["b"], e["kind"], e["name"], length, 1 if e["oneway"] else 0, flat, e["src"]])
+        rows.append([e["a"], e["b"], e["kind"], e["name"], edge_length(full), 1 if e["oneway"] else 0, flat, e["src"]])
+    summary["cusps"] = cusps
+    rows = _dedupe_rows(rows, rounded, summary.setdefault("edgesSkipped", {}))
     rows.sort(key=lambda r: (r[0], r[1], r[2], r[3], r[4], r[7], r[6]))
     # Runways.
     out_runways = []
@@ -684,11 +900,13 @@ def _record(members, segs, runways, stands, plan, exits, edges, positions, relab
     out_stands = []
     for stand in sorted(stands, key=lambda s: s.id):
         apron = _apron_of(Point(stand.xy), aprons)
+        node = relabel[stand_node[stand.id]]
+        lead = next((i for i, r in enumerate(rows) if r[2] == "lead_in" and r[7] == stand.id and node in (r[0], r[1])), None)
         out_stands.append(dict(id=stand.id, ref=stand.ref, stop=[round(stand.xy[0], DIGITS) + 0.0, round(-stand.xy[1], DIGITS) + 0.0],
                                heading_deg=round(stand.bearing, 1), size_class=stand.cls, bridge=stand.id in contact, apron=apron,
-                               node=relabel[stand_node[stand.id]], status="Observed" if stand.source in ("way", "node") else "Derived",
-                               heading_status=stand.heading_status, size_status=stand.size_status, lead_status=stand.lead_status,
-                               connected=False))
+                               status="Observed" if stand.source in ("way", "node") else "Derived", node=node, lead=lead,
+                               connected=False, heading_status=stand.heading_status, size_status=stand.size_status,
+                               lead_status=stand.lead_status))
     # Holds and exits.
     out_holds = []
     by_id = {r["id"]: r for r in runways}
@@ -699,7 +917,8 @@ def _record(members, segs, runways, stands, plan, exits, edges, positions, relab
         distance = s - runway["shifts"][0] if end == 0 else (runway["length"] - runway["shifts"][1]) - s
         seg = next(x for x in segs if x["id"] == h["seg"])
         out_holds.append(dict(id=h["id"], node=relabel[nodes.get(*h["pos"])], runway=runway["id"], end=runway["ends"][end]["designator"],
-                              ref=seg["name"], distance_m=round(distance, 1), status=h["status"]))
+                              ref=seg["name"], distance_m=round(distance, 1), status=h["status"],
+                              full_length=distance <= FULL_LENGTH_HOLD_M))
     out_holds.sort(key=lambda h: h["id"])
     out_exits = []
     for x in exits:
@@ -707,7 +926,7 @@ def _record(members, segs, runways, stands, plan, exits, edges, positions, relab
         designator = runway["ends"][x["end"]]["designator"]
         out_exits.append(dict(id=f"x-{runway['id']}-{designator}-{x['ref'] or '_'}-{round(x['distance'])}{x['side']}", node=relabel[x["node"]],
                               runway=runway["id"], end=designator, ref=x["ref"], distance_m=round(x["distance"], 1), kind=x["kind"],
-                              usable=bool(x["usable"]), angle_deg=round(x["angle"], 1)))
+                              usable=bool(x["usable"]), angle_deg=round(x["angle"], 1), reach=0, clear=0))
     out_exits.sort(key=lambda x: (x["runway"], x["end"], x["distance_m"], x["id"]))
     block = dict(id=ident, name=name, id_source=id_source, runways=out_runways, stands=out_stands,
                  nodes=[list(p) for p in rounded], edges=rows, holds=out_holds, exits=out_exits)
@@ -732,21 +951,83 @@ def _record(members, segs, runways, stands, plan, exits, edges, positions, relab
 
 
 def finalize(rec):
-    """Sets `connected` on the stands of an airfield record (its lead-in is in a taxi network that has a runway) and returns
-    the counts of the build summary: nodes, edges, length, edges by kind, components, stands connected and unreachable
-    (with the reason), exits per runway end and dead ends. Used for one window and again for a join."""
+    """Sets, on an airfield record (expanded, see `unpack_airfield`), what only routing can tell, and returns the counts of the
+    build summary.
+
+    - `connected` of each stand: an aircraft landing on a runway can taxi to it under the router's rules (the turn limit
+      included), found by routing from every runway node (so the flag and `Network.route` cannot disagree).
+    - `heading_ok` of each stand: it arrives along its own lead-in with the nose within STAND_HEADING_TOLERANCE_DEG of its
+      `heading_deg`. A stand that fails is listed in the summary (`headingMismatch`), not hidden.
+    - `reach` and `clear` of each exit: how many connected stands a taxi route from the exit reaches without driving on a
+      runway, and how many of those also without crossing a runway; `usable` of each exit: the turn off the runway is no
+      turn-back and (where the airfield has stands) the exit's `clear` count, else its `reach` count, is at least
+      EXIT_REACH_SHARE of the connected stands: an exit that points away from the apron, or lies across the runway from it,
+      is listed but not usable. If no exit of a runway end qualifies, the exits keep their geometric `usable` (at a small
+      field the taxi back along the runway is real) and the summary says so (`exitsBacktrackOnly`).
+
+    Used for one window and again for a join."""
     nodes, edges = rec["nodes"], rec["edges"]
     comp = _components(len(nodes), [(r[0], r[1]) for r in edges])
     with_runway = {comp[n] for r in edges if r[2] == "runway" for n in (r[0], r[1])}
     sizes = Counter(comp)
-    unreachable = []
+    net = Network(rec)
+    runway_nodes = sorted({n for r in edges if r[2] == "runway" for n in (r[0], r[1])})
+    best, flags, _, _ = net.settle(runway_nodes)
+    unreachable, mismatch = [], []
     for stand in rec["stands"]:
-        stand["connected"] = comp[stand["node"]] in with_runway
+        arrived = net.arrival(best, flags, stand["node"])
+        stand["connected"] = arrived is not None or stand["node"] in runway_nodes
+        stand["heading_ok"] = True
         if not stand["connected"]:
             size = sizes[comp[stand["node"]]]
-            reason = ("its lead-in line meets no taxi line" if size <= 2 else
-                      f"it is joined to a taxi network of {size} nodes that has no runway")
+            if comp[stand["node"]] in with_runway:
+                reason = "every approach from the runways turns more than the limit of the router"
+            else:
+                reason = ("its lead-in line meets no taxi line" if size <= 2 else f"it is joined to a taxi network of {size} nodes that has no runway")
             unreachable.append(dict(id=stand["id"], ref=stand["ref"], reason=reason))
+            continue
+        heading = net.arrival_heading(stand)
+        if heading is not None:
+            delta = _angle(heading, stand["heading_deg"])
+            if delta > STAND_HEADING_TOLERANCE_DEG:
+                stand["heading_ok"] = False
+                mismatch.append(dict(id=stand["id"], ref=stand["ref"], arrives=round(heading), heading=stand["heading_deg"], delta=round(delta)))
+    # Exits.
+    connected_nodes = [s["node"] for s in rec["stands"] if s["connected"]]
+    for x in rec["exits"]:
+        x["reach"] = x["clear"] = 0
+        if not connected_nodes:
+            continue
+        b, f, _, _ = net.settle([x["node"]])
+        for n in connected_nodes:
+            got = net.arrival(b, f, n)
+            if got is not None and not got[1] & _BACKTRACK:
+                x["reach"] += 1
+                if not got[1] & _CROSSES:
+                    x["clear"] += 1
+    exits, backtrack_only = {}, []
+    need = max(1, math.ceil(EXIT_REACH_SHARE * len(connected_nodes)))
+    for r in rec["runways"]:
+        for e in r["ends"]:
+            mine = [x for x in rec["exits"] if x["runway"] == r["id"] and x["end"] == e["designator"]]
+            geometric = [x for x in mine if x["angle_deg"] <= EXIT_USABLE_MAX_DEG]
+            # Three tiers, the first that has an exit: it reaches the apron without using a runway and without crossing one; it
+            # reaches the apron without using a runway; the turn off the runway is no turn-back.
+            chosen = geometric
+            if connected_nodes:
+                for key in ("clear", "reach"):
+                    tier = [x for x in geometric if x[key] >= need]
+                    if tier:
+                        chosen = tier
+                        break
+                else:
+                    if geometric:
+                        backtrack_only.append(f"{r['id']} {e['designator']}")
+            for x in mine:
+                x["usable"] = x in chosen
+            exits[f"{r['id']} {e['designator']}"] = dict(listed=len(mine), usable=sum(1 for x in mine if x["usable"]),
+                                                          rapid=sum(1 for x in mine if x["usable"] and x["kind"] == "rapid"),
+                                                          clear=sum(1 for x in mine if x["usable"] and x["clear"] >= need))
     degree = Counter()
     for r in edges:
         degree[r[0]] += 1
@@ -755,17 +1036,12 @@ def finalize(rec):
     runway_ends = [e["end"] for r in rec["runways"] for e in r["ends"]]
     dead = [[round(nodes[n][0], 1), round(nodes[n][1], 1)] for n, count in sorted(degree.items())
             if count == 1 and n not in stand_nodes and not any(math.hypot(nodes[n][0] - ex, nodes[n][1] - ez) < 1.0 for ex, ez in runway_ends)]
-    exits = {}
-    for r in rec["runways"]:
-        for e in r["ends"]:
-            mine = [x for x in rec["exits"] if x["runway"] == r["id"] and x["end"] == e["designator"]]
-            exits[f"{r['id']} {e['designator']}"] = dict(listed=len(mine), usable=sum(1 for x in mine if x["usable"]),
-                                                          rapid=sum(1 for x in mine if x["usable"] and x["kind"] == "rapid"))
     return dict(nodes=len(nodes), edges=len(edges), lengthM=round(sum(r[4] for r in edges), 1),
                 byKind={k: sum(1 for r in edges if r[2] == k) for k in KINDS if any(r[2] == k for r in edges)},
                 components=dict(count=len(sizes), withRunway=len(with_runway), sizes=sorted(sizes.values(), reverse=True)[:12]),
                 stands=dict(count=len(rec["stands"]), connected=sum(1 for s in rec["stands"] if s["connected"]), unreachable=unreachable),
-                exits=exits, deadEnds=dict(count=len(dead), sample=dead[:DEAD_END_SAMPLE]))
+                headingMismatch=dict(count=len(mismatch), stands=mismatch[:DEAD_END_SAMPLE]),
+                exits=exits, exitsBacktrackOnly=backtrack_only, deadEnds=dict(count=len(dead), sample=dead[:DEAD_END_SAMPLE]))
 
 
 # ------------------------------------------------------------------------------------------------------ the layer
@@ -773,7 +1049,9 @@ def finalize(rec):
 
 def network_layer(context, document, to_metric, origin):
     """The `airfield_network` scene block of an area, or None without an `airfield` block (or with `network` false, or with no
-    taxi way): {version, origin, airfields, summary}. `origin` is the [lon, lat] of the scene frame the coordinates are in."""
+    taxi way): {version, origin, airfields, summary}. `origin` is the [lon, lat] of the scene frame the coordinates are in.
+    A window keeps the source way of each edge (`srcs`) so that the join of overlapping windows can merge the halves of a way
+    that the window's edge cut; the joined block drops them."""
     from .airfield import holding_positions
     from .airfield_features import from_extract
 
@@ -787,67 +1065,237 @@ def network_layer(context, document, to_metric, origin):
     airfields, summary = airfield_network(features, holds, config)
     if not airfields:
         return None
-    return dict(version=VERSION, origin=list(origin), airfields=airfields, summary=summary)
+    return dict(version=VERSION, origin=list(origin), airfields=[pack_airfield(r, with_src=True) for r in airfields], summary=summary)
+
+
+# ------------------------------------------------------------------------------------------------- the shipped encoding
+# The block as the scene file holds it is packed: `pack_airfield` and `unpack_airfield` are exact inverses (positions are
+# multiples of 0.01 m, edge shapes of 0.1 m from the edge's first node). game/src/airfield-network.js unpacks the same way.
+
+ENCODING = "p1"
+STAND_COLUMNS = ("id", "ref", "x", "z", "heading_deg", "size_class", "bridge", "apron", "status", "node", "lead", "connected", "heading_ok",
+                 "heading_status", "size_status", "lead_status")
+HOLD_COLUMNS = ("id", "node", "runway", "end", "ref", "distance_m", "status", "full_length")
+EXIT_COLUMNS = ("id", "node", "runway", "end", "ref", "distance_m", "kind", "usable", "angle_deg", "reach", "clear")
+
+
+def is_packed(airfield):
+    return isinstance(airfield, dict) and airfield.get("enc") == ENCODING
+
+
+def pack_airfield(rec, with_src=False):
+    """The shipped form of an expanded airfield record. `with_src` keeps the source way of each edge (`srcs`, `edge_src`) that
+    the join of overlapping windows needs; the joined block has none."""
+    nodes = rec["nodes"]
+    flat, px, pz = [], 0, 0
+    for x, z in nodes:
+        cx, cz = round(x * 100), round(z * 100)
+        flat += [cx - px, cz - pz]
+        px, pz = cx, cz
+    names = sorted({e[3] for e in rec["edges"]})
+    nidx = {n: i for i, n in enumerate(names)}
+    edges = []
+    for e in rec["edges"]:
+        row = [e[0], e[1], KINDS.index(e[2]), nidx[e[3]], int(e[5])]
+        a = nodes[e[0]]
+        px = pz = 0
+        for i in range(0, len(e[6]), 2):
+            kx, kz = round((e[6][i] - a[0]) * 10), round((e[6][i + 1] - a[1]) * 10)
+            row += [kx - px, kz - pz]
+            px, pz = kx, kz
+        edges.append(row)
+    aprons = sorted({s["apron"] for s in rec["stands"] if s["apron"]})
+    aidx = {a: i for i, a in enumerate(aprons)}
+    stands = [[s["id"], s["ref"], s["stop"][0], s["stop"][1], s["heading_deg"], s["size_class"], int(s["bridge"]), aidx.get(s["apron"], -1),
+               STATUSES.index(s["status"]), s["node"], -1 if s.get("lead") is None else s["lead"], int(s["connected"]), int(s.get("heading_ok", True)),
+               STATUSES.index(s["heading_status"]), STATUSES.index(s["size_status"]), STATUSES.index(s["lead_status"])] for s in rec["stands"]]
+    holds = [[h["id"], h["node"], h["runway"], h["end"], h["ref"], h["distance_m"], STATUSES.index(h["status"]), int(h["full_length"])] for h in rec["holds"]]
+    exits = [[x["id"], x["node"], x["runway"], x["end"], x["ref"], x["distance_m"], x["kind"], int(x["usable"]), x["angle_deg"], x["reach"], x["clear"]]
+             for x in rec["exits"]]
+    out = dict(enc=ENCODING, id=rec["id"], id_source=rec["id_source"])
+    if rec.get("name"):
+        out["name"] = rec["name"]
+    out.update(runways=rec["runways"], aprons=aprons, names=names, nodes=flat, edges=edges,
+               stands=dict(cols=list(STAND_COLUMNS), rows=stands), holds=dict(cols=list(HOLD_COLUMNS), rows=holds),
+               exits=dict(cols=list(EXIT_COLUMNS), rows=exits))
+    if with_src:
+        srcs = sorted({e[7] for e in rec["edges"]})
+        sidx = {v: i for i, v in enumerate(srcs)}
+        out.update(srcs=srcs, edge_src=[sidx[e[7]] for e in rec["edges"]])
+    return out
+
+
+def _table(packed, key, where):
+    table = packed.get(key)
+    if not (isinstance(table, dict) and isinstance(table.get("cols"), list) and isinstance(table.get("rows"), list)):
+        raise ValueError(f"{where}: {key} must be {{cols, rows}}")
+    cols = table["cols"]
+    for n, row in enumerate(table["rows"]):
+        if not isinstance(row, list) or len(row) < len(cols):
+            raise ValueError(f"{where}: {key} row {n} has {len(row) if isinstance(row, list) else 'no'} values for {len(cols)} columns")
+    return cols, table["rows"]
+
+
+def unpack_airfield(packed):
+    """The expanded record of a packed airfield: nodes [[x, z]], edges [a, b, kind, name, length_m, oneway, flat inner shape, src]
+    (length recomputed from the shape, 0.01 m), stands, holds and exits as dicts. Raises ValueError (naming the airfield and the
+    row) on a block that is not well formed."""
+    name = packed.get("id") if isinstance(packed, dict) else None
+    where = f"airfield_network {name!r}"
+    if not is_packed(packed):
+        raise ValueError(f"{where}: not a packed airfield (enc {ENCODING!r} expected)")
+    for key in ("runways", "names", "nodes", "edges"):
+        if not isinstance(packed.get(key), list):
+            raise ValueError(f"{where}: {key} must be a list")
+    flat = packed["nodes"]
+    if len(flat) % 2 or not all(isinstance(v, int) and not isinstance(v, bool) for v in flat):
+        raise ValueError(f"{where}: nodes must be a flat list of integer centimetre deltas, two per node")
+    nodes, px, pz = [], 0, 0
+    for i in range(0, len(flat), 2):
+        px, pz = px + flat[i], pz + flat[i + 1]
+        nodes.append([px / 100, pz / 100])
+    names, srcs, edge_src = packed["names"], packed.get("srcs"), packed.get("edge_src")
+    if srcs is not None and (not isinstance(edge_src, list) or len(edge_src) != len(packed["edges"])):
+        raise ValueError(f"{where}: edge_src must have one entry per edge")
+    edges = []
+    for n, row in enumerate(packed["edges"]):
+        if not isinstance(row, list) or len(row) < 5 or (len(row) - 5) % 2 or not all(isinstance(v, int) and not isinstance(v, bool) for v in row):
+            raise ValueError(f"{where}: edge {n} is not [a, b, kind, name, oneway, dx, dz, ...] of integers")
+        a, b, kind, nm, oneway = row[:5]
+        if not (0 <= a < len(nodes) and 0 <= b < len(nodes)) or a == b:
+            raise ValueError(f"{where}: edge {n} joins nodes {a} and {b} of {len(nodes)}")
+        if not 0 <= kind < len(KINDS) or not 0 <= nm < len(names) or oneway not in (0, 1):
+            raise ValueError(f"{where}: edge {n} has kind {kind}, name {nm} or oneway {oneway} out of range")
+        inner, kx, kz = [], 0, 0
+        for i in range(5, len(row), 2):
+            kx, kz = kx + row[i], kz + row[i + 1]
+            inner += [round(nodes[a][0] + kx / 10, 2) + 0.0, round(nodes[a][1] + kz / 10, 2) + 0.0]
+        pts = [tuple(nodes[a])] + [(inner[i], inner[i + 1]) for i in range(0, len(inner), 2)] + [tuple(nodes[b])]
+        length = round(sum(math.sqrt((q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2) for p, q in zip(pts, pts[1:])), DIGITS)
+        src = ""
+        if srcs is not None:
+            if not 0 <= edge_src[n] < len(srcs):
+                raise ValueError(f"{where}: edge {n} has source {edge_src[n]} of {len(srcs)}")
+            src = srcs[edge_src[n]]
+        edges.append([a, b, KINDS[kind], names[nm], length, oneway, inner, src])
+    aprons = packed.get("aprons", [])
+    stands = []
+    cols, rows = _table(packed, "stands", where)
+    for n, row in enumerate(rows):
+        d = dict(zip(cols, row))
+        for need in ("id", "ref", "x", "z", "heading_deg", "size_class", "node"):
+            if need not in d:
+                raise ValueError(f"{where}: stands lack the column {need!r}")
+        try:
+            apron = aprons[d["apron"]] if d.get("apron", -1) >= 0 else None
+            stands.append(dict(id=d["id"], ref=d["ref"], stop=[d["x"], d["z"]], heading_deg=d["heading_deg"], size_class=d["size_class"],
+                               bridge=bool(d.get("bridge", 0)), apron=apron, status=STATUSES[d.get("status", 3)], node=d["node"],
+                               lead=None if d.get("lead", -1) < 0 else d["lead"], connected=bool(d.get("connected", 0)),
+                               heading_ok=bool(d.get("heading_ok", 1)), heading_status=STATUSES[d.get("heading_status", 3)],
+                               size_status=STATUSES[d.get("size_status", 3)], lead_status=STATUSES[d.get("lead_status", 3)]))
+        except (IndexError, TypeError) as err:
+            raise ValueError(f"{where}: stand row {n} ({d.get('id')!r}) is malformed: {err}") from None
+    holds = []
+    cols, rows = _table(packed, "holds", where)
+    for n, row in enumerate(rows):
+        d = dict(zip(cols, row))
+        try:
+            holds.append(dict(id=d["id"], node=d["node"], runway=d["runway"], end=d["end"], ref=d["ref"], distance_m=d["distance_m"],
+                              status=STATUSES[d["status"]], full_length=bool(d.get("full_length", 0))))
+        except (IndexError, KeyError, TypeError) as err:
+            raise ValueError(f"{where}: hold row {n} ({d.get('id')!r}) is malformed: {err!r}") from None
+    exits = []
+    cols, rows = _table(packed, "exits", where)
+    for n, row in enumerate(rows):
+        d = dict(zip(cols, row))
+        try:
+            exits.append(dict(id=d["id"], node=d["node"], runway=d["runway"], end=d["end"], ref=d["ref"], distance_m=d["distance_m"],
+                              kind=d["kind"], usable=bool(d["usable"]), angle_deg=d["angle_deg"], reach=d.get("reach", 0), clear=d.get("clear", 0)))
+        except (KeyError, TypeError) as err:
+            raise ValueError(f"{where}: exit row {n} ({d.get('id')!r}) is malformed: {err!r}") from None
+    rec = dict(id=packed["id"], id_source=packed.get("id_source"), runways=packed["runways"], stands=stands, nodes=nodes, edges=edges,
+               holds=holds, exits=exits)
+    if packed.get("name"):
+        rec["name"] = packed["name"]
+    return rec
 
 
 def validate_block(block):
-    """Raises ValueError naming the first thing wrong with an `airfield_network` block (see docs/SCENES.md)."""
+    """Raises ValueError naming the airfield, the row and what is wrong with the first problem of an `airfield_network` block
+    (the shipped, packed form; see docs/SCENES.md)."""
     def finite(*values):
         return all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in values)
 
     if not isinstance(block, dict) or block.get("version") != VERSION:
-        raise ValueError("airfield_network: expected version 1")
+        raise ValueError(f"airfield_network: expected version {VERSION}")
     origin = block.get("origin")
     if not (isinstance(origin, list) and len(origin) == 2 and finite(*origin)):
         raise ValueError("airfield_network: origin must be [lon, lat]")
+    if not isinstance(block.get("airfields"), list):
+        raise ValueError("airfield_network: airfields must be a list")
     seen = set()
-    for field in block.get("airfields", ()):
-        name = field.get("id")
-        if not isinstance(name, str) or not name or name in seen:
-            raise ValueError(f"airfield_network: missing or duplicate airfield id {name!r}")
-        seen.add(name)
+    for packed in block["airfields"]:
+        ident = packed.get("id") if isinstance(packed, dict) else None
+        if not isinstance(ident, str) or not ident or ident in seen:
+            raise ValueError(f"airfield_network: missing or duplicate airfield id {ident!r}")
+        seen.add(ident)
+        name = f"airfield_network {ident}"
+        field = unpack_airfield(packed)
         count = len(field["nodes"])
-        for n in field["nodes"]:
-            if not (isinstance(n, list) and len(n) == 2 and finite(*n)):
-                raise ValueError(f"airfield_network {name}: a node is not [x, z]")
-        for e in field["edges"]:
-            if not (isinstance(e, list) and len(e) == 8 and isinstance(e[0], int) and isinstance(e[1], int) and 0 <= e[0] < count
-                    and 0 <= e[1] < count and e[0] != e[1] and e[2] in KINDS and isinstance(e[3], str) and finite(e[4]) and e[4] >= 0
-                    and e[5] in (0, 1) and isinstance(e[6], list) and len(e[6]) % 2 == 0 and finite(*e[6]) and isinstance(e[7], str)):
-                raise ValueError(f"airfield_network {name}: malformed edge {e!r:.120}")
+        for n, node in enumerate(field["nodes"]):
+            if not finite(*node):
+                raise ValueError(f"{name}: node {n} is not finite")
+        if len({tuple(n) for n in field["nodes"]}) != count:
+            raise ValueError(f"{name}: two nodes sit at the same position")
         ends = {}
         ids = set()
         for r in field["runways"]:
-            if r["id"] in ids or len(r["ends"]) != 2 or not finite(r["width_m"], r["length_m"]):
-                raise ValueError(f"airfield_network {name}: malformed or duplicate runway {r.get('id')!r}")
+            if not isinstance(r, dict) or r.get("id") in ids or not isinstance(r.get("ends"), list) or len(r["ends"]) != 2 or not finite(r.get("width_m"), r.get("length_m")):
+                raise ValueError(f"{name}: malformed or duplicate runway {r.get('id') if isinstance(r, dict) else r!r}")
             ids.add(r["id"])
             for end in r["ends"]:
-                if not (isinstance(end["designator"], str) and len(end["threshold"]) == 2 and finite(*end["threshold"], end["heading_deg"], end["displaced_m"])):
-                    raise ValueError(f"airfield_network {name}: malformed end of runway {r['id']}")
+                if not (isinstance(end.get("designator"), str) and isinstance(end.get("threshold"), list) and len(end["threshold"]) == 2
+                        and finite(*end["threshold"], end.get("heading_deg"), end.get("displaced_m"))):
+                    raise ValueError(f"{name}: malformed end of runway {r['id']}")
+                if end.get("elevation_m") is not None and not finite(end["elevation_m"]):
+                    raise ValueError(f"{name}: runway {r['id']} end {end['designator']} has elevation_m {end['elevation_m']!r}: a number or null")
             ends[r["id"]] = {e["designator"] for e in r["ends"]}
         ids = set()
         for s in field["stands"]:
-            if (s["id"] in ids or not 0 <= s["node"] < count or not finite(*s["stop"], s["heading_deg"]) or s["size_class"] not in "ABCDEF"
-                    or s["status"] not in STATUSES or not isinstance(s["bridge"], bool) or not isinstance(s["connected"], bool)):
-                raise ValueError(f"airfield_network {name}: malformed or duplicate stand {s.get('id')!r}")
+            if s["id"] in ids:
+                raise ValueError(f"{name}: duplicate stand {s['id']!r}")
             ids.add(s["id"])
-        for key in ("holds", "exits"):
+            if not 0 <= s["node"] < count:
+                raise ValueError(f"{name}: stand {s['id']!r} has node {s['node']} of {count}")
+            if not finite(*s["stop"], s["heading_deg"]) or not 0.0 <= s["heading_deg"] < 360.0:
+                raise ValueError(f"{name}: stand {s['id']!r} has a bad stop point or heading")
+            if s["size_class"] not in tuple("ABCDEF"):
+                raise ValueError(f"{name}: stand {s['id']!r} has size class {s['size_class']!r}")
+            if s["lead"] is not None and not (0 <= s["lead"] < len(field["edges"])
+                                              and s["node"] in (field["edges"][s["lead"]][0], field["edges"][s["lead"]][1])):
+                raise ValueError(f"{name}: stand {s['id']!r} names lead-in edge {s['lead']}, which does not end at its node")
+        for key, rows in (("hold", field["holds"]), ("exit", field["exits"])):
             ids = set()
-            for h in field[key]:
-                if (h["id"] in ids or not 0 <= h["node"] < count or h["runway"] not in ends or h["end"] not in ends[h["runway"]]
-                        or not finite(h["distance_m"])):
-                    raise ValueError(f"airfield_network {name}: malformed or duplicate {key[:-1]} {h.get('id')!r}")
+            for h in rows:
+                if h["id"] in ids:
+                    raise ValueError(f"{name}: duplicate {key} {h['id']!r}")
                 ids.add(h["id"])
-                if key == "holds" and h["status"] not in STATUSES:
-                    raise ValueError(f"airfield_network {name}: hold {h['id']} has status {h['status']!r}")
-                if key == "exits" and (h["kind"] not in ("rapid", "normal") or not isinstance(h["usable"], bool)):
-                    raise ValueError(f"airfield_network {name}: exit {h['id']} is malformed")
+                if not 0 <= h["node"] < count:
+                    raise ValueError(f"{name}: {key} {h['id']!r} has node {h['node']} of {count}")
+                if h["runway"] not in ends or h["end"] not in ends[h["runway"]]:
+                    raise ValueError(f"{name}: {key} {h['id']!r} names runway {h['runway']!r} end {h['end']!r}, which does not exist")
+                if not finite(h["distance_m"]):
+                    raise ValueError(f"{name}: {key} {h['id']!r} has distance_m {h['distance_m']!r}")
+                if key == "exit":
+                    if h["kind"] not in ("rapid", "normal"):
+                        raise ValueError(f"{name}: exit {h['id']!r} has kind {h['kind']!r}")
+                    if not finite(h["angle_deg"]):
+                        raise ValueError(f"{name}: exit {h['id']!r} has angle_deg {h['angle_deg']!r}: a number")
 
 
 def block_bytes(block):
     """(bytes, gzip bytes) of the block as the scene writes it (compact JSON, keys in order)."""
     import gzip
-    import json
 
     raw = json.dumps(block, separators=(",", ":"), ensure_ascii=False).encode()
     return len(raw), len(gzip.compress(raw, 9, mtime=0))
@@ -1018,18 +1466,19 @@ def join_airfields(records):
             continue
         seen[key].append(length)
         kept.append(e)
-    positions = sorted({e["points"][0] for e in kept} | {e["points"][-1] for e in kept}
-                       | {where[(w, s["node"])] for w, rec in enumerate(moved) for s in rec["stands"]}
-                       | {where[(w, h["node"])] for w, rec in enumerate(moved) for h in rec["holds"]}
-                       | {where[(w, x["node"])] for w, rec in enumerate(moved) for x in rec["exits"]}, key=lambda p: (p[0], -p[1]))
+    protected = ({where[(w, s["node"])] for w, rec in enumerate(moved) for s in rec["stands"]}
+                 | {where[(w, h["node"])] for w, rec in enumerate(moved) for h in rec["holds"]}
+                 | {where[(w, x["node"])] for w, rec in enumerate(moved) for x in rec["exits"]})
+    kept = _merge_clipped(kept, protected)
+    positions = sorted({e["points"][0] for e in kept} | {e["points"][-1] for e in kept} | protected, key=lambda p: (p[0], -p[1]))
     index = {p: i for i, p in enumerate(positions)}
     rows = []
     for e in kept:
         a, b, pts = e["points"][0], e["points"][-1], e["points"]
         if not e["oneway"] and index[a] > index[b]:
             a, b, pts = b, a, pts[::-1]
-        inner = [v for p in pts[1:-1] for v in p]
-        rows.append([index[a], index[b], e["kind"], e["name"], round(_length(pts), DIGITS), e["oneway"], inner, e["src"]])
+        inner = _quantise(pts[1:-1], a)
+        rows.append([index[a], index[b], e["kind"], e["name"], edge_length([a] + inner + [b]), e["oneway"], [v for p in inner for v in p], e["src"]])
     rows.sort(key=lambda r: (r[0], r[1], r[2], r[3], r[4], r[7], r[6]))
     # Runways, stands, holds, exits: by id; the first of the sorted candidates wins (equal in a clean overlap).
     def merge(items, key, pick):
@@ -1038,10 +1487,9 @@ def join_airfields(records):
             best.setdefault(item[key], []).append((w, item))
         return {k: pick(v) for k, v in best.items()}
 
-    runways = merge([(w, r) for w, rec in enumerate(moved) for r in rec["runways"]], "id",
-                    lambda v: min(v, key=lambda t: (-t[1]["length_m"], _canonical(t[1])))[1])
+    runways = merge([(w, r) for w, rec in enumerate(moved) for r in rec["runways"]], "id", lambda v: _merge_runways([t[1] for t in v]))
     stands = merge([(w, s) for w, rec in enumerate(moved) for s in rec["stands"]], "id",
-                   lambda v: min(v, key=lambda t: _canonical({k: x for k, x in t[1].items() if k not in ("node", "connected")}))[1])
+                   lambda v: min(v, key=lambda t: _canonical({k: x for k, x in t[1].items() if k not in ("node", "connected", "lead", "heading_ok")}))[1])
     stand_nodes = {}
     for w, rec in enumerate(moved):
         for s in rec["stands"]:
@@ -1050,6 +1498,7 @@ def join_airfields(records):
     for k in sorted(stands):
         s = dict(stands[k])
         s["node"] = stand_nodes[k]
+        s["lead"] = next((i for i, r in enumerate(rows) if r[2] == "lead_in" and r[7] == k and s["node"] in (r[0], r[1])), None)
         out_stands.append(s)
     holds_pool = {}
     for w, rec in enumerate(moved):
@@ -1073,6 +1522,64 @@ def join_airfields(records):
     if names:
         joined["name"] = sorted(names)[0]
     return joined
+
+
+def _merge_runways(candidates):
+    """One runway record from the records of the windows that hold the runway. A window may hold only a part of the way, so
+    each end is taken from the candidate whose way reaches furthest at that end (the end of the way is where the runway ends);
+    the length is that between the two physical ends. With one candidate, or equal ones, the first by content."""
+    ordered = sorted(candidates, key=lambda r: (-r["length_m"], _canonical(r)))
+    best = ordered[0]
+    if len(ordered) == 1:
+        return best
+    a, b = best["ends"][0]["end"], best["ends"][1]["end"]
+    ux, uz = b[0] - a[0], b[1] - a[1]
+    norm = math.hypot(ux, uz) or 1.0
+    ux, uz = ux / norm, uz / norm
+    along = lambda p: (p[0] - a[0]) * ux + (p[1] - a[1]) * uz                                  # noqa: E731
+    ends = []
+    for i, pick in ((0, min), (1, max)):
+        same = [r for r in ordered if r["ends"][0]["designator"] == best["ends"][0]["designator"]
+                and r["ends"][1]["designator"] == best["ends"][1]["designator"]] or ordered
+        ends.append(pick(same, key=lambda r: (along(r["ends"][i]["end"]), _canonical(r)) if pick is min else (along(r["ends"][i]["end"]), _canonical(r)))["ends"][i])
+    length = math.hypot(ends[1]["end"][0] - ends[0]["end"][0], ends[1]["end"][1] - ends[0]["end"][1])
+    return dict(best, ends=ends, length_m=round(max(length, best["length_m"]), 1))
+
+
+def _merge_clipped(edges, protected):
+    """The edges with the halves of one way that a window's edge cut in two made one again: two edges of the same source way,
+    kind and name that meet at a node nothing else uses (no third edge, no stand, hold or exit). The graph of the join is
+    then the graph of the whole. A way split at its own middle (a closed way) is not merged back into a loop."""
+    edges = list(edges)
+    while True:
+        at = defaultdict(list)
+        for i, e in enumerate(edges):
+            at[e["points"][0]].append(i)
+            at[e["points"][-1]].append(i)
+        for p in sorted(at):
+            ids = at[p]
+            if p in protected or len(ids) != 2 or ids[0] == ids[1]:
+                continue
+            e, f = edges[ids[0]], edges[ids[1]]
+            if e["src"] in ("", "arc") or e["src"] != f["src"] or e["kind"] != f["kind"] or e["name"] != f["name"] or e["oneway"] != f["oneway"]:
+                continue
+            joined = None
+            for first, second in ((e, f), (f, e)):
+                one, two = first["points"], second["points"]
+                if one[-1] != p and (first["oneway"] or one[0] != p):
+                    continue
+                if two[0] != p and (second["oneway"] or two[-1] != p):
+                    continue
+                one = one if one[-1] == p else one[::-1]
+                two = two if two[0] == p else two[::-1]
+                joined = dict(first, points=one + two[1:])
+                break
+            if joined is None or joined["points"][0] == joined["points"][-1]:
+                continue
+            edges = [x for i, x in enumerate(edges) if i not in (ids[0], ids[1])] + [joined]
+            break
+        else:
+            return edges
 
 
 def _between(points, s0, s1):
@@ -1108,12 +1615,12 @@ def _moved(rec, source, target):
 def join_blocks(blocks, origin=None):
     """One block from the blocks of windows [{version, origin, airfields}] in the frame `origin` (the first block's by
     default): airfields that share an id, a runway or a stand are joined (`join_airfields`). The block of an area without an
-    airfield has none and does not appear."""
+    airfield has none and does not appear. The result has no source ways (`srcs`)."""
     blocks = [b for b in blocks if b and b.get("airfields")]
     if not blocks:
         return None
     origin = list(origin if origin is not None else blocks[0]["origin"])
-    items = [(b["origin"], rec) for b in blocks for rec in b["airfields"]]
+    items = [(b["origin"], unpack_airfield(rec)) for b in blocks for rec in b["airfields"]]
     out = []
     for group in _union_airfields(items):
         members = [items[i] for i in group]
@@ -1122,7 +1629,7 @@ def join_blocks(blocks, origin=None):
         else:
             rec = join_airfields([(origin, _moved(r, o, origin)) for o, r in members])
         finalize(rec)
-        out.append(rec)
+        out.append(pack_airfield(rec))
     out.sort(key=lambda r: r["id"])
     return dict(version=VERSION, origin=origin, airfields=out)
 
@@ -1131,17 +1638,11 @@ def join_blocks(blocks, origin=None):
 # The same rules as game/src/airfield-network.js; tests/fixtures/airfield-network-vectors.json is read by both test suites.
 
 
-def _polyline(record, edge):
-    return _shape_points(record, edge)
-
-
 def _chord_heading(points, at_start):
     """Heading of a polyline at its start or its end, read over TURN_CHORD_M."""
-    if at_start:
-        pts = points
-    else:
-        pts = points[::-1]
+    pts = points if at_start else points[::-1]
     run, origin = 0.0, pts[0]
+    tip = pts[-1]
     for p, q in zip(pts, pts[1:]):
         step = math.hypot(q[0] - p[0], q[1] - p[1])
         if run + step >= TURN_CHORD_M and step > 0:
@@ -1149,43 +1650,59 @@ def _chord_heading(points, at_start):
             tip = (p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t)
             break
         run += step
-    else:
-        tip = pts[-1]
     dx, dz = tip[0] - origin[0], tip[1] - origin[1]
     if not at_start:
         dx, dz = -dx, -dz
     return _bearing(dx, -dz) if (dx or dz) else 0.0
 
 
+_RUNWAY, _LEAD_IN = 1, 2
+_BACKTRACK, _CROSSES = 1, 2
+
+
 class Network:
-    """One airfield record (a member of the scene block's `airfields`) ready for routing. `route`, `stand`, `exits_for`,
-    `hold_for`, `pushback` and `pose_at` are the Python twins of game/src/airfield-network.js; points are [x, z] in the scene frame
-    and headings degrees clockwise from north. A route that fails returns None and leaves its reason in `reason`."""
+    """One airfield record (a member of the scene block's `airfields`, packed or expanded) ready for routing. `route`,
+    `stand`, `exits_for`, `hold_for`, `pushback` and `pose_at` are the Python twins of game/src/airfield-network.js; points
+    are [x, z] in the frame of the block (x east, z south) and headings degrees clockwise from north. A route that fails
+    returns None and leaves its reason in `reason`."""
 
     def __init__(self, airfield):
-        self.data = airfield
-        self.nodes = airfield["nodes"]
-        self.edges = airfield["edges"]
+        rec = unpack_airfield(airfield) if is_packed(airfield) else airfield
+        self.data = rec
+        self.nodes = rec["nodes"]
+        self.edges = rec["edges"]
         self.reason = ""
-        self.stands = {s["id"]: s for s in airfield["stands"]}
-        self.by_ref = defaultdict(list)
-        for s in airfield["stands"]:
-            self.by_ref[s["ref"]].append(s)
-        self.arcs = []           # directed arcs: (edge index, direction, from, to, length, cost class, h_start, h_end)
+        self.stands = {s["id"]: s for s in rec["stands"]}
+        self.arcs = []           # directed arcs: (edge index, direction, from, to, length, kind, heading at start, heading at end)
         self.out = defaultdict(list)
+        self.into = defaultdict(list)
+        self.on_runway = [False] * len(self.nodes)
         for i, e in enumerate(self.edges):
-            pts = _polyline(airfield, e)
+            pts = _shape_points(rec, e)
+            if e[2] == "runway":
+                self.on_runway[e[0]] = self.on_runway[e[1]] = True
             for direction in ((0, 1) if not e[5] else (0,)):
                 p = pts if direction == 0 else pts[::-1]
                 a, b = (e[0], e[1]) if direction == 0 else (e[1], e[0])
                 self.arcs.append((i, direction, a, b, e[4], e[2], _chord_heading(p, True), _chord_heading(p, False)))
                 self.out[a].append(len(self.arcs) - 1)
+                self.into[b].append(len(self.arcs) - 1)
         self.comp = _components(len(self.nodes), [(e[0], e[1]) for e in self.edges])
         self.cache = {}
 
-    # --- resolving the ends of a query
     def stand(self, stand_id):
         return self.stands.get(stand_id)
+
+    def arrival_heading(self, stand):
+        """The heading an aircraft has on reaching `stand` along its own lead-in (read over TURN_CHORD_M), or along any edge into
+        its node when the stand names none; None where nothing leads to it."""
+        lead = stand.get("lead")
+        arcs = [a for a in self.into.get(stand["node"], ()) if lead is None or self.arcs[a][0] == lead]
+        if not arcs:
+            arcs = list(self.into.get(stand["node"], ()))
+        if not arcs:
+            return None
+        return self.arcs[min(arcs, key=lambda a: (self.arcs[a][5] != "lead_in", a))][7]
 
     def _node_of(self, spec):
         """(node, None) or (None, reason) for a stand id, a number (a node) or {stand|hold|exit|node: value}."""
@@ -1204,26 +1721,92 @@ class Network:
             if key in spec:
                 value = spec[key]
                 if isinstance(value, dict):
-                    value = value.get("node")
-                    if value is None:
+                    if value.get("node") is None:
                         return None, f"{key} has no node"
-                    return value, None
+                    return value["node"], None
                 if isinstance(value, str):
                     found = next((r for r in rows if r["id"] == value), None)
                     if found is None:
                         return None, f"unknown {key} {json.dumps(value)}"
                     return found["node"], None
-                if not isinstance(value, int) or not 0 <= value < len(rows):
+                if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value < len(rows):
                     return None, f"unknown {key} {json.dumps(value)}"
                 return rows[value]["node"], None
         if "node" in spec:
             n = spec["node"]
-            if not isinstance(n, int) or not 0 <= n < len(self.nodes):
+            if not isinstance(n, int) or isinstance(n, bool) or not 0 <= n < len(self.nodes):
                 return None, f"unknown node {json.dumps(n)}"
             return n, None
         return None, f"cannot read {json.dumps(spec)} as a stand, hold, exit or node"
 
-    # --- shortest path
+    # --- the search
+    def _cost(self, a, source, goal):
+        arc = self.arcs[a]
+        cost = arc[4]
+        if arc[5] == "runway":
+            cost += RUNWAY_PENALTY_M
+        elif arc[5] == "lead_in" and arc[2] != source and arc[2] != goal and arc[3] != source and arc[3] != goal:
+            cost += LEAD_IN_PENALTY_M
+        return cost
+
+    def _turn_ok(self, a, b):
+        """Whether an aircraft that has driven arc `a` may drive arc `b` next. A turn of more than MAX_TURN_DEG is not driven,
+        except onto or off a stand's lead-in: an aircraft does turn sharply onto a stand, whichever way it comes."""
+        x, y = self.arcs[a], self.arcs[b]
+        if x[5] == "lead_in" or y[5] == "lead_in":
+            return True
+        return _angle(x[7], y[6]) <= MAX_TURN_DEG
+
+    def settle(self, sources, goal=None, source=None):
+        """Dijkstra over the arcs leaving the nodes `sources`. Returns (best cost per arc, flags per arc, predecessor per arc,
+        the arc that reached `goal` or None); flags are the bits _BACKTRACK (a runway edge is used) and _CROSSES (a runway is
+        crossed on taxiways). With `goal` the search stops when it is reached."""
+        count = len(self.arcs)
+        best, flags, prev = [math.inf] * count, [0] * count, [-2] * count
+        heap = []
+        for n in sources:
+            for a in self.out.get(n, ()):
+                c = self._cost(a, source, goal)
+                if c < best[a]:
+                    best[a], prev[a] = c, -1
+                    flags[a] = _BACKTRACK if self.arcs[a][5] == "runway" else 0
+                    heapq.heappush(heap, (c, a))
+        found = None
+        while heap:
+            cost, a = heapq.heappop(heap)
+            if cost > best[a]:
+                continue
+            arc = self.arcs[a]
+            if goal is not None and arc[3] == goal:
+                found = a
+                break
+            at = arc[3]
+            for b in self.out.get(at, ()):
+                nxt = self.arcs[b]
+                if nxt[0] == arc[0] and nxt[1] == 1 - arc[1]:
+                    continue
+                if not self._turn_ok(a, b):
+                    continue
+                total = cost + self._cost(b, source, goal)
+                f = flags[a]
+                if nxt[5] == "runway":
+                    f |= _BACKTRACK
+                elif self.on_runway[at] and arc[5] != "runway":
+                    total += CROSSING_PENALTY_M
+                    f |= _CROSSES
+                if total < best[b]:
+                    best[b], prev[b], flags[b] = total, a, f
+                    heapq.heappush(heap, (total, b))
+        return best, flags, prev, found
+
+    def arrival(self, best, flags, node):
+        """(cost, flags) of the best settled arc into `node`, or None."""
+        pick = None
+        for a in self.into.get(node, ()):
+            if best[a] < math.inf and (pick is None or best[a] < best[pick]):
+                pick = a
+        return None if pick is None else (best[pick], flags[pick])
+
     def route(self, frm, to):
         source, why = self._node_of(frm)
         if why:
@@ -1234,122 +1817,93 @@ class Network:
             self.reason = why
             return None
         key = (source, goal)
-        if key in self.cache:
-            result = self.cache[key]
-            self.reason = "" if result else "no path"
-            return result
-        result = self._search(source, goal)
-        if len(self.cache) > 2048:
-            self.cache.clear()
-        self.cache[key] = result
+        if key not in self.cache:
+            result = self._search(source, goal)
+            if len(self.cache) > 2048:
+                self.cache.clear()
+            self.cache[key] = (result, self.reason)
+        result, self.reason = self.cache[key]
         return result
 
     def _search(self, source, goal):
+        self.reason = ""
         if source == goal:
-            self.reason = ""
             x, z = self.nodes[source]
-            return dict(points=[(x, z)], length=0.0, edges=[], nodes=[source], backtrack=False)
+            return dict(points=[(x, z), (x, z)], length=0.0, edges=[], nodes=[source], backtrack=False, crosses_runway=False)
         if self.comp[source] != self.comp[goal]:
             self.reason = f"no route: node {source} and node {goal} are in separate parts of the network"
             return None
-        arcs = self.arcs
-        best, prev, heap = {}, {}, []
-        for a in self.out.get(source, ()):
-            cost = self._cost(arcs[a], source, goal)
-            best[a] = cost
-            prev[a] = -1
-            heapq.heappush(heap, (cost, a))
-        found = None
-        while heap:
-            cost, a = heapq.heappop(heap)
-            if cost > best.get(a, math.inf):
-                continue
-            arc = arcs[a]
-            if arc[3] == goal:
-                found = a
-                break
-            for b in self.out.get(arc[3], ()):
-                nxt = arcs[b]
-                if nxt[1] == 1 - arc[1] and nxt[0] == arc[0]:
-                    continue
-                if _angle(arc[7], nxt[6]) > MAX_TURN_DEG:
-                    continue
-                total = cost + self._cost(nxt, source, goal)
-                if total < best.get(b, math.inf):
-                    best[b], prev[b] = total, a
-                    heapq.heappush(heap, (total, b))
+        best, flags, prev, found = self.settle([source], goal, source)
         if found is None:
             self.reason = f"no route: node {goal} cannot be reached from node {source} within the turn limit of {MAX_TURN_DEG:g} degrees"
             return None
+        return self._route_of(found, prev, flags, source)
+
+    def _route_of(self, found, prev, flags, source):
         chain = []
         a = found
         while a != -1:
             chain.append(a)
             a = prev[a]
         chain.reverse()
-        self.reason = ""
-        points, length, nodes, edge_list, backtrack = [], 0.0, [source], [], False
+        points, length, nodes, edges = [], 0.0, [source], []
         for a in chain:
-            i, direction, _, to_node, _, kind, _, _ = arcs[a]
-            pts = _polyline(self.data, self.edges[i])
+            i, direction, _, to_node, _, kind, _, _ = self.arcs[a]
+            pts = _shape_points(self.data, self.edges[i])
             pts = pts if direction == 0 else pts[::-1]
             points.extend(pts if not points else pts[1:])
             length += self.edges[i][4]
             nodes.append(to_node)
-            edge_list.append(i)
-            backtrack = backtrack or kind == "runway"
-        return dict(points=[tuple(p) for p in points], length=round(length, DIGITS), edges=edge_list, nodes=nodes, backtrack=backtrack)
-
-    def _cost(self, arc, source, goal):
-        cost = arc[4]
-        if arc[5] == "runway":
-            cost += RUNWAY_PENALTY_M
-        elif arc[5] == "lead_in" and not ({arc[2], arc[3]} & {source, goal}):
-            cost += LEAD_IN_PENALTY_M
-        return cost
+            edges.append(i)
+        return dict(points=[tuple(p) for p in points], length=round(length, DIGITS), edges=edges, nodes=nodes,
+                    backtrack=bool(flags[found] & _BACKTRACK), crosses_runway=bool(flags[found] & _CROSSES))
 
     # --- runway ends, exits, holds
-    def _end_index(self, runway_id, end):
+    def _end_designator(self, runway_id, end):
         runway = next((r for r in self.data["runways"] if r["id"] == runway_id), None)
         if runway is None:
-            return None, None
+            return None
         for i, e in enumerate(runway["ends"]):
-            if end == i and isinstance(end, int) or end == e["designator"]:
-                return runway, e["designator"]
-        return runway, None
+            if (isinstance(end, int) and not isinstance(end, bool) and end == i) or end == e["designator"]:
+                return e["designator"]
+        return None
 
     def exits_for(self, runway_id, end, usable_only=True):
         """The exits of a landing on `end` (a designator or 0, 1) of the runway, nearest the threshold first."""
-        runway, designator = self._end_index(runway_id, end)
+        designator = self._end_designator(runway_id, end)
         if designator is None:
             return []
         return [x for x in self.data["exits"] if x["runway"] == runway_id and x["end"] == designator and (x["usable"] or not usable_only)]
 
-    def hold_for(self, runway_id, end, from_stand=None):
-        """The holding position for a departure from `end`: of those that protect that end, the one with the shortest route from
-        the stand (or the nearest the threshold when no stand is given). None, with a reason, when there is none."""
-        runway, designator = self._end_index(runway_id, end)
+    def hold_for(self, runway_id, end, from_stand=None, intersection=False):
+        """The holding position for a departure from `end`: the routable hold (from `from_stand`, when one is given: it only
+        checks that a route exists) with the lowest `distance_m`, the full-length departure. With `intersection` true, the
+        hold with the shortest route from the stand instead (an intersection departure). None, with a reason, when there is none."""
+        designator = self._end_designator(runway_id, end)
         if designator is None:
             self.reason = f"unknown runway end {json.dumps(runway_id)} {json.dumps(end)}"
             return None
-        holds = [h for h in self.data["holds"] if h["runway"] == runway_id and h["end"] == designator]
+        holds = sorted((h for h in self.data["holds"] if h["runway"] == runway_id and h["end"] == designator),
+                       key=lambda h: (h["distance_m"], h["id"]))
         if not holds:
             self.reason = f"no holding position for runway {designator} ({runway_id})"
             return None
-        if from_stand is not None:
-            routed = []
-            for h in holds:
-                r = self.route({"stand": from_stand}, {"hold": h})
-                if r is not None:
-                    routed.append((r["length"], h["distance_m"], h["id"], h))
-            if routed:
-                return min(routed, key=lambda t: t[:3])[3]
-        return min(holds, key=lambda h: (h["distance_m"], h["id"]))
+        if from_stand is None:
+            return holds[0]
+        routed = []
+        for h in holds:
+            r = self.route({"stand": from_stand}, {"hold": h})
+            if r is not None:
+                routed.append((r["length"] if intersection else 0, h["distance_m"], h["id"], h))
+        if not routed:
+            self.reason = f"no route from stand {json.dumps(from_stand)} to a holding position of runway {designator}"
+            return None
+        return min(routed, key=lambda t: t[:3])[3]
 
     def pushback(self, stand_id, to=None):
-        """The push-back of a stand: the straight reverse path from its stop point along its lead-in to the taxi line, the nose
-        heading kept, then the heading toward the first leg of the route to `to` (a hold, exit or node spec). Synthetic: the
-        map has no push-back. Light aircraft (size class A) taxi out under their own power: None with a reason."""
+        """The push-back of a stand: the straight reverse path from its stop point along its own lead-in to the taxi line, the
+        nose heading kept, then the heading toward the first leg of the route to `to`. Synthetic: the map has no push-back.
+        Light aircraft (size class A) taxi out under their own power: None with a reason."""
         stand = self.stands.get(stand_id)
         if stand is None:
             self.reason = f"unknown stand {json.dumps(stand_id)}"
@@ -1357,19 +1911,21 @@ class Network:
         if stand["size_class"] == "A":
             self.reason = "light aircraft taxi out under their own power"
             return None
-        leads = [a for a in self.out.get(stand["node"], ()) if self.arcs[a][5] == "lead_in"]
-        if not leads:
+        lead = stand.get("lead")
+        arc = None
+        if lead is not None:
+            arc = next((a for a in self.out.get(stand["node"], ()) if self.arcs[a][0] == lead), None)
+        if arc is None:
             self.reason = f"stand {json.dumps(stand['ref'])} has no lead-in edge"
             return None
-        arc = self.arcs[leads[0]]
-        pts = _polyline(self.data, self.edges[arc[0]])
+        arc = self.arcs[arc]
+        pts = _shape_points(self.data, self.edges[arc[0]])
         pts = pts if arc[1] == 0 else pts[::-1]
         node = arc[3]
         taxi = self.route({"node": node}, to) if to is not None else None
         if to is not None and taxi is None:
             return None
-        heading_after = (_chord_heading(taxi["points"], True) if taxi and taxi["length"] > 0 else
-                         (stand["heading_deg"] + 180.0) % 360.0)
+        heading_after = (_chord_heading(taxi["points"], True) if taxi and taxi["length"] > 0 else (stand["heading_deg"] + 180.0) % 360.0)
         return dict(points=[tuple(p) for p in pts], length=self.edges[arc[0]][4], heading_start=stand["heading_deg"],
                     heading_after=round(heading_after, 1), node=node, status="Synthetic", route=taxi)
 
@@ -1379,26 +1935,88 @@ def route(airfield, frm, to):
     return Network(airfield).route(frm, to)
 
 
-def pose_at(points, distance):
-    """(x, z, heading_deg) at `distance` metres along a route's points: the position on the polyline and the heading of the
-    chord from HEADING_WINDOW_M behind to HEADING_WINDOW_M ahead (one-sided at the ends), so it turns smoothly through a
-    corner. Distances outside the route clamp to its ends."""
+# --- the pose along a route
+
+def _fillets(points):
+    """The polyline with each corner of more than FILLET_MIN_DEG rounded by an arc of radius MIN_TURN_RADIUS_M, or less where
+    the legs are short (a fillet takes at most half of each leg beside it): an aircraft does not turn on the spot. A turn of
+    more than FILLET_MAX_DEG (a hairpin) is left as a corner."""
+    pts = [points[0]]
+    for q in points[1:]:
+        if math.hypot(q[0] - pts[-1][0], q[1] - pts[-1][1]) > 1e-9:
+            pts.append(q)
+    if len(pts) < 3:
+        return pts
+    legs = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:])]
+    out = [pts[0]]
+    for i in range(1, len(pts) - 1):
+        a, b, c = pts[i - 1], pts[i], pts[i + 1]
+        u = ((b[0] - a[0]) / legs[i - 1], (b[1] - a[1]) / legs[i - 1])
+        v = ((c[0] - b[0]) / legs[i], (c[1] - b[1]) / legs[i])
+        cross = u[0] * v[1] - u[1] * v[0]
+        theta = math.atan2(abs(cross), u[0] * v[0] + u[1] * v[1])
+        deg = math.degrees(theta)
+        if deg < FILLET_MIN_DEG or deg > FILLET_MAX_DEG:
+            out.append(b)
+            continue
+        tangent = math.tan(theta / 2)
+        radius = min(MIN_TURN_RADIUS_M, 0.5 * min(legs[i - 1], legs[i]) / tangent)
+        t = radius * tangent
+        p1 = (b[0] - u[0] * t, b[1] - u[1] * t)
+        sign = 1.0 if cross > 0 else -1.0
+        centre = (p1[0] - u[1] * radius * sign, p1[1] + u[0] * radius * sign)
+        start = math.atan2(p1[1] - centre[1], p1[0] - centre[0])
+        steps = max(2, math.ceil(deg / FILLET_STEP_DEG))
+        for k in range(steps + 1):
+            ang = start + sign * theta * k / steps
+            out.append((centre[0] + radius * math.cos(ang), centre[1] + radius * math.sin(ang)))
+    out.append(pts[-1])
+    return out
+
+
+def _cumulative(points):
     cum = [0.0]
     for p, q in zip(points, points[1:]):
         cum.append(cum[-1] + math.hypot(q[0] - p[0], q[1] - p[1]))
+    return cum
+
+
+def _at(points, cum, d):
+    d = min(max(d, 0.0), cum[-1])
+    lo, hi = 1, len(points) - 1
+    if hi < 1:
+        return points[0]
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if cum[mid] >= d:
+            hi = mid
+        else:
+            lo = mid + 1
+    span = cum[lo] - cum[lo - 1]
+    t = 0.0 if span == 0 else (d - cum[lo - 1]) / span
+    return (points[lo - 1][0] + (points[lo][0] - points[lo - 1][0]) * t, points[lo - 1][1] + (points[lo][1] - points[lo - 1][1]) * t)
+
+
+def pose_at(route_or_points, distance):
+    """(x, z, heading_deg) at `distance` metres along a route (a route dict or its points). The pose follows the route with its
+    corners rounded (`_fillets`, minimum turn radius MIN_TURN_RADIUS_M): the distance is scaled onto the rounded path, which is a
+    little shorter, so 0 and the route length are its ends. The heading is that of the chord of 2 x HEADING_WINDOW_M around the
+    point. A distance outside the route is clamped to its ends; NaN raises ValueError."""
+    if distance != distance:
+        raise ValueError("pose_at: the distance is NaN")
+    if isinstance(route_or_points, dict):
+        cached = route_or_points.get("_pose")
+        if cached is None:
+            sm = _fillets(route_or_points["points"])
+            cached = route_or_points["_pose"] = (sm, _cumulative(sm), sum(math.hypot(q[0] - p[0], q[1] - p[1]) for p, q in zip(route_or_points["points"], route_or_points["points"][1:])))
+        sm, cum, raw = cached
+    else:
+        sm = _fillets(list(route_or_points))
+        cum = _cumulative(sm)
+        raw = sum(math.hypot(q[0] - p[0], q[1] - p[1]) for p, q in zip(route_or_points, route_or_points[1:]))
     total = cum[-1]
-
-    def at(d):
-        d = min(max(d, 0.0), total)
-        for i in range(1, len(points)):
-            if cum[i] >= d:
-                span = cum[i] - cum[i - 1]
-                t = 0.0 if span == 0 else (d - cum[i - 1]) / span
-                return (points[i - 1][0] + (points[i][0] - points[i - 1][0]) * t, points[i - 1][1] + (points[i][1] - points[i - 1][1]) * t)
-        return points[-1]
-
-    d = min(max(distance, 0.0), total)
-    x, z = at(d)
-    a, b = at(d - HEADING_WINDOW_M), at(d + HEADING_WINDOW_M)
+    d = min(max(distance, 0.0), raw) * (total / raw if raw > 0 else 0.0)
+    x, z = _at(sm, cum, d)
+    a, b = _at(sm, cum, d - HEADING_WINDOW_M), _at(sm, cum, d + HEADING_WINDOW_M)
     dx, dz = b[0] - a[0], b[1] - a[1]
     return x, z, (_bearing(dx, -dz) if (dx or dz) else 0.0)
