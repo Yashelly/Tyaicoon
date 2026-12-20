@@ -237,6 +237,10 @@ The render tile carries the finish and `fabric.wall_color`. A mapped `finish.wal
 
 If both end walls have a distinct paint, set `fabric.gable_color` to a six-digit hex colour such as `"#ad6247"`. At near and medium detail this tints only blank exterior end panels. Windows, stairs and balcony fronts keep their original colours. The tint reuses the main wall texture and adds no texture layers. A mapped `finish.wall_color` overrides both colours. Stepped plans without identifiable ends and distant shells retain the main wall colour.
 
+If a colour repeats across the building, `fabric.balcony_color` paints the opaque balcony fronts at near and medium detail. `fabric.entrance_color` paints the surround behind the door at street level. Both accept six-digit hex colours and yield to mapped wall paint. Separately painted fronts split the wall at sill height to keep the glass clear. They use the existing texture and draw batch. Renovated blocks retain their uniform glazing and integrated panels.
+
+The viewer places windows and balconies along whole straight walls even when a survey divides them into short edges. At street level the building ID and bay determine the glazing pattern, including fully enclosed stacks and stacks with one or two open balconies. These details are estimates.
+
 For example, a fictional survey in Lindenmere found projecting balconies on five-storey slabs from 1962–1969. A rule in the profile's `rules` array can use that local finding. Placing it after `wall-brick` gives the built-in renovation rules priority. Missing dates and conflicting storey counts leave this rule unmatched.
 
 ```json

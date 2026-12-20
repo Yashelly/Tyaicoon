@@ -62,6 +62,8 @@ RENDER_ALLOWLIST = {
         # What a city variant or the city defaults chose for the look: building-fabric.js reads them in the detailed view.
         "fabric.wall_color",
         "fabric.gable_color",
+        "fabric.balcony_color",
+        "fabric.entrance_color",
         "fabric.wall_finish",
         "fabric.roof_finish",
         "fabric.chimney",

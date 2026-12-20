@@ -52,10 +52,14 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
   const isPanelBlock = Object.hasOwn(panelBays, family);
   const mappedWall = mappedColor(finish.wall_color);
   const wallColor = mappedWall ? finish.wall_color : mappedColor(fabric.wall_color) ?? finish.wall_color;
-  const gableColor = isPanelBlock && !roofGrid && !mappedWall && typeof fabric.gable_color === 'string'
-    && /^#[0-9a-f]{6}$/i.test(fabric.gable_color) ? fabric.gable_color : null;
+  const panelPaint = value => isPanelBlock && !roofGrid && !mappedWall && typeof value === 'string'
+    && /^#[0-9a-f]{6}$/i.test(value) ? value : null;
+  const gableColor = panelPaint(fabric.gable_color);
+  const balconyColor = family !== 'panel-renovated' && panelPaint(fabric.balcony_color);
   const tones = rendered ? renderedTones(wallOf(family, seed, wallColor)) : null;
-  const texel = rendered || gableColor ? new THREE.Color(wallOf(family, seed, wallColor)) : null;
+  const texel = rendered || gableColor || balconyColor ? new THREE.Color(wallOf(family, seed, wallColor)) : null;
+  // Blank ends and balcony fronts sample the wall layer. Paint lighter than
+  // that base may need a multiplier above one in a linear colour channel.
   const seen = (tone, limit = 1) => {
     const c = new THREE.Color(tone);
     return c.setRGB(Math.min(limit, c.r / Math.max(texel.r, .02)), Math.min(limit, c.g / Math.max(texel.g, .02)), Math.min(limit, c.b / Math.max(texel.b, .02)));
@@ -64,9 +68,6 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
   const plinth = tones ? seen(tones.plinth) : new THREE.Color('#968f83');
   const parapetFace = tones ? trim.clone().multiplyScalar(.85) : plinth;
   const white = new THREE.Color(dormantFacadeTint(feature.properties));
-  // Blank end panels sample the existing wall layer. A lighter paint can
-  // require a multiplier above one in one or more linear colour channels.
-  const gableTint = gableColor ? seen(gableColor, Infinity).multiply(white) : white;
   const cap = Math.min(rendered ? 0.3 : 0.25, height * 0.06);
   const plastered = isPanelBlock && family !== 'panel-renovated' && fabric.wall_finish === 'plaster';
   const plant = !plan && flat && clearance > 3 && height > 7 && (isPanelBlock || ['office', 'panel', 'hall', 'rendered'].includes(family));
@@ -91,7 +92,11 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
     vertex(a, lowA, 0, from, color); vertex(b, highB, repeat, rows, color); vertex(a, highA, 0, rows, color);
   }
   const spans = [], upper = [];
-  const panels = isPanelBlock && !roofGrid ? panelBlock(rings[0], family, levels, sill, wallTop, seed, white, dropBelow, vertex, gableTint) : null;
+  const panels = isPanelBlock && !roofGrid ? panelBlock(rings[0], family, levels, sill, wallTop, seed, white, dropBelow, vertex, {
+    gableTint: gableColor ? seen(gableColor, Infinity).multiply(white) : white,
+    balconyTint: balconyColor ? seen(balconyColor, Infinity).multiply(white) : null,
+    entranceColor: panelPaint(fabric.entrance_color),
+  }) : null;
   for (const ring of rings) {
     ring.forEach((a, i) => {
       const b = ring[(i + 1) % ring.length], length = a.distanceTo(b);

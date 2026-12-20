@@ -14,13 +14,14 @@ const survey = Array.from({length:9}, (_,i) => i * 7.25);
 const splitRectangle = [...survey.map(x => [x,0]), ...survey.map(x => [58-x,12])];
 const families = Object.keys(panelBays);
 const originalDesigns = families.filter(family => family !== 'panel-renovated');
-function build(family, coords = rectangle, {gable_color, finish, vacant_treatment, ...options} = {}, floors = 5, holes = [], wall_color = '#c4c0b9') {
+function build(family, coords = rectangle, {gable_color, balcony_color, entrance_color, finish, vacant_treatment, id = 'slab-1', ...options} = {}, floors = 5, holes = [], wall_color = '#c4c0b9') {
   const ring = data => data.map(p => new THREE.Vector2(...p));
   const footprint = new THREE.Shape(ring(coords));
   for (const hole of holes) footprint.holes.push(new THREE.Path(ring(hole)));
-  const properties = {height_m: floors * 2.85, floors, finish, vacant_treatment, fabric: {family, wall_color, gable_color, roof: 'flat'}};
+  const properties = {height_m: floors * 2.85, floors, finish, vacant_treatment,
+    fabric: {family, wall_color, gable_color, balcony_color, entrance_color, roof: 'flat'}};
   const out = {positions: [], uvs: [], colors: []};
-  const part = appendOrdinaryBuilding({id:'slab-1', properties}, footprint, 0, () => 0, out, [0,0], options);
+  const part = appendOrdinaryBuilding({id, properties}, footprint, 0, () => 0, out, [0,0], options);
   const walls = [];
   for (let i = 0; i < part.wallEnd; i++) walls.push(out.positions.slice(i * 3, i * 3 + 3));
   return {...out, part, walls};
@@ -75,7 +76,7 @@ test('window cells stay independent and the same footprint rebuilds identically'
   }
 });
 
-test('balcony fronts never tint concrete and frames at near or medium detail', () => {
+test('ordinary glazing variations never tint concrete or frames at near or medium detail', () => {
   for (const family of families) for (const dropBelow of [0, .5]) {
     const {part, uvs, colors} = build(family, rectangle, {dropBelow});
     let fronts = 0;
@@ -86,6 +87,72 @@ test('balcony fronts never tint concrete and frames at near or medium detail', (
     }
     assert.ok(fronts > 0);
   }
+});
+
+test('balcony stacks mix closed glass and open floors without holes, overlaps or a new light cell', () => {
+  const counts = new Set(), widths = new Set(), paints = new Set();
+  for (let n = 0; n < 8; n++) {
+    const row = build('panel-balcony', rectangle, {id:'row-' + n});
+    const {uvs, part} = row;
+    const stacks = new Map();
+    for (let i = 0; i < part.wallEnd * 2; i += 12) {
+      const cell = Math.floor(uvs[i] * 3);
+      if (cell % 3 !== 1) continue;
+      const ranges = stacks.get(cell) ?? [];
+      ranges.push([uvs[i+1], uvs[i+5]]);
+      stacks.set(cell, ranges);
+      widths.add(Math.round((uvs[i+2] - uvs[i]) * 384));
+    }
+    for (const ranges of stacks.values()) {
+      let next = 1, open = 0;
+      for (const [low, high] of ranges) {
+        assert.equal(low, next);
+        assert.ok(high > low);
+        if (!Number.isInteger(high)) {
+          assert.equal(high, low + .365);
+          open++;
+        }
+        next = Math.ceil(high);
+      }
+      assert.equal(next, 5);
+      counts.add(open);
+    }
+    paints.add(doors(row)[0].slice(2).join(','));
+  }
+  assert.deepEqual(counts, new Set([0,1,2]));
+  assert.equal(widths.size, 2);
+  assert.ok(paints.size > 1);
+});
+
+test('balcony paint stays below the glass and entrance paint stays behind the door', () => {
+  const paint = {balcony_color:'#e5ddc8', entrance_color:'#cda654'};
+  for (const family of originalDesigns) for (const dropBelow of [0,.5]) {
+    const plain = build(family, rectangle, {dropBelow});
+    const row = build(family, rectangle, {dropBelow, ...paint});
+    const {part, uvs, colors} = row;
+    const wall = new THREE.Color(part.wallColor);
+    let fronts = 0, surrounds = 0;
+    for (let i = 0; i < part.wallEnd; i += 6) {
+      const rgb = new THREE.Color(...colors.slice(i*3,i*3+3));
+      if (Math.floor(uvs[2*i] * 3) % 3 !== 1) continue;
+      if (Number.isInteger(uvs[2*i+1])) {
+        assert.equal(uvs[2*i+5], uvs[2*i+1] + .365);
+        assert.equal('#' + rgb.multiply(wall).getHexString(), paint.balcony_color);
+        fronts++;
+      } else assert.equal(rgb.getHexString(), 'ffffff');
+    }
+    for (let i = part.wallEnd; i < part.surfaceStart; i += 6) {
+      if ('#' + new THREE.Color(...colors.slice(i*3,i*3+3)).getHexString() === paint.entrance_color) surrounds++;
+    }
+    assert.ok(fronts > 0);
+    assert.equal(surrounds, dropBelow ? 0 : doors(plain).length);
+    assert.deepEqual(doors(row), doors(plain));
+  }
+  for (const options of [{roofGrid:4, dropBelow:1}, {finish:{wall_color:'ivory'}}]) {
+    assert.deepEqual(build('panel-loggia', rectangle, {...options,...paint}), build('panel-loggia', rectangle, options));
+  }
+  assert.deepEqual(build('panel-balcony', rectangle, {entrance_color:5, balcony_color:'blue'}), build('panel-balcony'));
+  assert.deepEqual(build('panel-renovated', rectangle, {balcony_color:'#df3020'}), build('panel-renovated'));
 });
 
 test('the plain far shell keeps the selected family colour even without a city override', () => {
@@ -284,11 +351,12 @@ function cells({part, uvs}) {
 }
 
 function doors({part, positions, colors}) {
-  const door = new THREE.Color('#50372e').toArray(), points = [];
-  for (let i = part.wallEnd * 3; i < part.surfaceStart * 3; i += 3) {
-    if (door.every((channel,k) => colors[i+k] === channel)) {
-      points.push([positions[i], positions[i+2]].map(n => Math.round(n * 1e6)));
-    }
+  const points = [];
+  // Identify the 1.57 m door quad independently of its paint.
+  for (let i = part.wallEnd * 3; i < part.surfaceStart * 3; i += 18) {
+    const width = Math.hypot(positions[i+3] - positions[i], positions[i+5] - positions[i+2]);
+    if (Math.abs(width - 1.57) > 1e-6 || positions[i+7] <= positions[i+1]) continue;
+    points.push([positions[i], positions[i+2], ...colors.slice(i,i+3)].map(n => Math.round(n * 1e6)));
   }
   return points;
 }

@@ -387,7 +387,7 @@ class VariantLook(unittest.TestCase):
 
     def test_panel_finishes_reach_the_renderer_without_changing_the_structural_fact(self):
         fabric = dict(family="panel-loggia", roof="flat", wall_finish="plaster",
-                      wall_color="#e6ddcc", gable_color="#ad6247")
+                      wall_color="#e6ddcc", gable_color="#ad6247", balcony_color="#e5ddc8", entrance_color="#d2a856")
         facts = dict(wall=dict(value="panel"), finish=dict(value="plaster"))
         feature = dict(type="Feature", id="way/2", geometry=dict(type="Point", coordinates=[0, 0]),
                        properties=dict(fabric=dict(fabric, facts=facts), finish=dict(wall_color="white")))

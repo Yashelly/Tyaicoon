@@ -10,6 +10,9 @@ export const panelBays = {
 // 128 px light cell, including the two narrower pieces in the last cell.
 const windowBay = [2, 126], balcony = [130, 254], screen = [258, 329], landing = [333, 381];
 const concrete = [5, 17], reversedWindow = [windowBay[1], windowBay[0]];
+// Crop at a mullion to get wider panes without a second texture or light cell.
+const widePanes = [134, 221], wideEarlyPanes = [134, 204];
+const doorPaint = ['#513b32', '#474c4e', '#495858', '#59433a', '#41494b'];
 function concreteJoints(rect, wall) {
   let noise = new THREE.Color(wall).getHex();
   // Fine aggregate, seam sealant and a slightly dirty drip edge.
@@ -203,7 +206,8 @@ function clipCell(cell, start, end) {
 
 // Compute in footprint space while the tile is built. Only the walls use texture
 // coordinates. Horizontal surfaces and entrance canopies share the roof batch.
-export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, vertex, gableTint = tint) {
+export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, vertex,
+                           {gableTint = tint, balconyTint, entranceColor} = {}) {
   const early = family === 'panel-balcony', loggia = family === 'panel-loggia';
   const tower = family === 'panel-tower', renovated = family === 'panel-renovated';
   const highTower = tower && levels === 12;
@@ -232,6 +236,15 @@ export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, ve
     const y = sill + low * storey, z = sill + high * storey;
     vertex(a, y, u, low, color); vertex(b, y, v, low, color); vertex(b, z, v, high, color);
     vertex(a, y, u, low, color); vertex(b, z, v, high, color); vertex(a, z, u, high, color);
+  }
+  // Only a separately painted parapet needs a cut between the glass and the
+  // opaque part of each storey. Keep ordinary runs of glazing in one quad.
+  function glazed(a, b, low, high, cell, key) {
+    if (!balconyTint) return face(a, b, low, high, cell, key);
+    for (let floor = low; floor < high; floor++) {
+      face(a, b, floor, floor + .365, cell, key, balconyTint);
+      face(a, b, floor + .365, floor + 1, cell, key);
+    }
   }
   function wall(a, b, spanLength, edge, exterior) {
     const span = exterior ? fronts?.spans[edge] : null;
@@ -291,45 +304,59 @@ export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, ve
         if (left && storey > 2.1 && levels > 1 && drop < 1) {
           doors.push([p, right ? q : p.clone().addScaledVector(along, length / columns), out]);
         }
-      } else if (!deck || !detailed && !projects) {
-        const accent = renovated && !solid && !deck && distance === 1 && entrySide;
-        const cell = flank || accent ? landing : solid ? concrete : deck ? balcony : hash & 256 ? reversedWindow : windowBay;
+      } else if (!deck) {
+        const accent = renovated && !solid && distance === 1 && entrySide;
+        const cell = flank || accent ? landing : solid ? concrete : hash & 256 ? reversedWindow : windowBay;
         const color = exterior && gable && cell === concrete ? gableTint : tint;
         face(p, q, 0, levels, clipCell(cell, start, end), key, color);
       } else {
+        const wide = early ? wideEarlyPanes : widePanes;
+        const glazing = clipCell(!renovated && (hash & 128) ? wide : balcony, start, end);
+        if (!detailed && !projects) {
+          glazed(p, q, 0, levels, glazing, key);
+          previousDeck = true;
+          continue;
+        }
         // Later blocks already have their projecting sections in the outline.
         // Keep their panels inside it, including on shared end walls.
         const delta = out.clone().multiplyScalar(recess);
         const l = p.clone().add(delta), r = q.clone().add(delta);
         const bottom = projects ? 1 : 0;
-        const glazing = clipCell(balcony, start, end), opening = clipCell(windowBay, start, end);
+        const opening = clipCell(windowBay, start, end);
         if (bottom) face(p, q, 0, bottom, opening, key);
         if (!previousDeck && left) face(p, l, bottom, levels, concrete, key, shade);
         if (right) face(r, q, bottom, levels, concrete, key, shade);
         // Keep the projecting silhouette and ground-floor windows at L1.
-        // The individual open floor is only visible at close range.
+        // Individual openings are only visible at close range.
         if (!detailed || renovated) {
-          face(l, r, bottom, levels, glazing, key);
+          glazed(l, r, bottom, levels, glazing, key);
           caps.push([p, q, r, l, bottom]);
           if (projects) caps.push([p, q, r, l, levels]);
           previousDeck = true;
           continue;
         }
-        // Keep stretches of closed glazing in one quad. One open floor per
-        // stack exposes the back wall and undersides at street level.
-        const opened = bottom + ((hash >>> 12) % (levels - bottom));
+        // Some stacks are fully glazed. Others have one or two open floors.
+        // Derive both choices from the complete bay, including across survey cuts.
+        const count = levels - bottom;
+        const pattern = hash >>> 29;
+        const first = bottom + (hash >>> 12) % count;
+        const second = count > 1 && pattern === 7 ? bottom + (first - bottom + Math.ceil(count / 2)) % count : -1;
         const frontL = projects ? l : p.clone().addScaledVector(out, -.2);
         const frontR = projects ? r : q.clone().addScaledVector(out, -.2);
         const backL = projects ? p : l, backR = projects ? q : r;
-        // Only the glass varies in the texture. A vertex tint here also dyes
-        // the frames and concrete and disappears when the stack simplifies.
-        if (opened > bottom) face(frontL, frontR, bottom, opened, glazing, key);
-        if (opened + 1 < levels) face(frontL, frontR, opened + 1, levels, glazing, key);
-        face(frontL, frontR, opened, opened + .365, glazing, key);
-        face(backL, backR, opened, opened + 1, opening, key, shade);
-        caps.push([frontL, frontR, backR, backL, opened]);
-        if (opened + 1 < levels) caps.push([frontL, frontR, backR, backL, opened + 1]);
-        if (projects && opened !== bottom) caps.push([p, q, r, l, bottom]);
+        let closed = bottom;
+        const sealed = pattern < 3;
+        for (let floor = bottom; !sealed && floor < levels; floor++) {
+          if (floor !== first && floor !== second) continue;
+          if (floor > closed) glazed(frontL, frontR, closed, floor, glazing, key);
+          face(frontL, frontR, floor, floor + .365, glazing, key, balconyTint ?? tint);
+          face(backL, backR, floor, floor + 1, opening, key, shade);
+          if (floor === bottom || floor !== closed) caps.push([frontL, frontR, backR, backL, floor]);
+          if (floor + 1 < levels) caps.push([frontL, frontR, backR, backL, floor + 1]);
+          closed = floor + 1;
+        }
+        if (closed < levels) glazed(frontL, frontR, closed, levels, glazing, key);
+        if (projects && (sealed || first !== bottom && second !== bottom)) caps.push([p, q, r, l, bottom]);
         if (projects) caps.push([p, q, r, l, levels]);
         else caps.push([p, q, frontR, frontL, bottom]);
       }
@@ -337,7 +364,9 @@ export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, ve
     }
   }
   function fittings(quad, elevation, spans) {
-    const slab = new THREE.Color('#aeaca2'), jamb = new THREE.Color('#69665b'), door = new THREE.Color('#50372e');
+    const slab = new THREE.Color('#aeaca2'), jamb = new THREE.Color('#69665b');
+    const surround = entranceColor ? new THREE.Color(entranceColor) : jamb;
+    const door = new THREE.Color(doorPaint[(seed >>> 9) % doorPaint.length]);
     function flat(a, b, c, d, y, color) {
       for (const p of [a, b, c, a, c, d]) vertex(p, y, 0, 0, color);
     }
@@ -366,7 +395,7 @@ export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, ve
         quad(p, q, y, y, z, z, color);
         return [p, q];
       }
-      if (detailed) strip(1.95, .04, base, head, jamb);
+      if (detailed) strip(1.95, .04, base, head, surround);
       strip(1.57, .09, base, head - .12, door);
       if (detailed) strip(.08, .11, base, head - .12, jamb);
       const width = Math.min(3.3, a.distanceTo(b));
