@@ -112,6 +112,21 @@ HOLD_LINE_M, HOLD_DASH_M, HOLD_RUNWAY_RANGE_M = .3, 1.5, 400.0
 # swings between 30 and 80 percent coverage from texel to texel and breaks into dots (measured: 0.6 m peaks 0.29 to
 # 0.80, 1.25 m never under 0.85). The straight line and the arcs share the width, so they read as one line.
 YELLOW_LINE_M = 1.25
+# The game rasterises one scene at min(1.6, 2048 / extent) px/m (game/src/tile-build.js tileInfo), so a standalone scene
+# wider than 1,280 m has a coarser texel, and the 1.25 m line is then barely more than one texel and beads again. The
+# line takes two texels of the density the game will use for the area's bbox (a merged city bundle uses 1.6 px/m, for
+# which this is never wider than the constant); `airfield.raster_px_per_m` overrides the density.
+RASTER_MAX_PX_PER_M, RASTER_MAX_PX = 1.6, 2048
+
+
+def yellow_line_width(context, to_metric, config):
+    """Width in metres of the yellow centre line and its arcs: two texels of the game's parcel raster, at least YELLOW_LINE_M."""
+    density = config.get("raster_px_per_m")
+    bbox = getattr(context, "bbox", None)
+    if density is None and bbox:
+        (x0, y0), (x1, y1) = to_metric(bbox[0], bbox[1]), to_metric(bbox[2], bbox[3])
+        density = min(RASTER_MAX_PX_PER_M, RASTER_MAX_PX / max(abs(x1 - x0), abs(y1 - y0), 1.0))
+    return max(YELLOW_LINE_M, 2.0 / density) if density else YELLOW_LINE_M
 ARC_SAGITTA_M = .03        # how far a chord of a drawn arc may lie inside the true circle
 
 def _line(element, nodes, to_metric):
@@ -597,6 +612,7 @@ def airfield_surfaces(context, document, to_metric, holding=None):
     if not config:
         return []
     nodes, ways, relations = document
+    yellow_width = yellow_line_width(context, to_metric, config)
     out, runway_shapes, taxiway_lines, taxiway_cover = [], [], [], {}
     for key, way in sorted(ways.items()):
         tags = _tags(way)
@@ -773,10 +789,10 @@ def airfield_surfaces(context, document, to_metric, holding=None):
                     cuts.setdefault(b["key"], []).append(union_all(runway_polys).intersection(Point(point).buffer(other["width"])))
                     # The arc replaces the straight line from the junction to its tangent point on the taxiway.
                     reach = LineString([point, (point[0] + b["d"][0] * tangent, point[1] + b["d"][1] * tangent)])
-                    cuts[b["key"]].append(reach.buffer(YELLOW_LINE_M, cap_style="flat"))
+                    cuts[b["key"]].append(reach.buffer(yellow_width, cap_style="flat"))
         yellow = []
         for key, line, _ in taxiway_lines:
-            stripe = line.buffer(YELLOW_LINE_M / 2, cap_style="flat")
+            stripe = line.buffer(yellow_width / 2, cap_style="flat")
             yellow.append(stripe.difference(union_all(cuts[key])) if key in cuts else stripe)
         if yellow:
             out.append(("airfield-taxiway-markings", dict(cover="marking_yellow", materialStatus=status, geometryStatus=status,
@@ -784,7 +800,7 @@ def airfield_surfaces(context, document, to_metric, holding=None):
                         union_all(yellow).difference(white), PRIORITY["marking_yellow"]))
         if arcs:
             on_pavement = union_all([row[2] for row in out if row[1].get("cover") in ("asphalt", "concrete")]).buffer(.05)
-            drawn = union_all([arc.buffer(YELLOW_LINE_M / 2, cap_style="flat") for arc, *_ in arcs]).intersection(on_pavement).difference(white)
+            drawn = union_all([arc.buffer(yellow_width / 2, cap_style="flat") for arc, *_ in arcs]).intersection(on_pavement).difference(white)
             note = ("Derived (tangent turn arcs of the yellow centre line at junctions where the map draws none: radius "
                     + (f"{config['turn_radius_m']:g} m from airfield.turn_radius_m" if "turn_radius_m" in config else
                        f"{TURN_FACTOR:g} x the taxiway width, shortened to half the straight length")

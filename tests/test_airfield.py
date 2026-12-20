@@ -8,7 +8,7 @@ from shapely import union_all
 from shapely.affinity import rotate, translate
 from shapely.geometry import LineString, Point, Polygon, box
 
-from harness.airfield import (AIMING_POINT_TABLE, YELLOW_LINE_M, GLYPHS, _designation, _glyph, airfield_surfaces, designators)
+from harness.airfield import (AIMING_POINT_TABLE, YELLOW_LINE_M, yellow_line_width, GLYPHS, _designation, _glyph, airfield_surfaces, designators)
 from harness.land_cover import disjoint_cover
 
 
@@ -585,3 +585,11 @@ class JunctionTest(SceneHelpers):
         # The faint seam the game showed along the end caps came from antialiasing the parcels' shared edges
         # (game/src/land-cover.js AIRFIELD_BLEED_PX), not from a gap: the parcels are disjoint and cover the union.
         self.assertAlmostEqual(sum(v.area for v in visible), merged.area, delta=.05)
+
+    def test_yellow_line_is_two_texels_of_the_raster_the_game_will_use(self):
+        ident = lambda x, y: (x, y)
+        wide = SimpleNamespace(bbox=(0, 0, 2200, 800))             # one scene, 2,200 m: min(1.6, 2048 / 2200) = 0.93 px/m
+        self.assertAlmostEqual(yellow_line_width(wide, ident, {}), 2 * 2200 / 2048, places=6)
+        self.assertEqual(yellow_line_width(SimpleNamespace(bbox=(0, 0, 900, 700)), ident, {}), YELLOW_LINE_M)   # 1.6 px/m: 1.25 m
+        self.assertEqual(yellow_line_width(SimpleNamespace(), ident, {}), YELLOW_LINE_M)                        # no bbox
+        self.assertAlmostEqual(yellow_line_width(wide, ident, {"raster_px_per_m": 0.5}), 4.0)

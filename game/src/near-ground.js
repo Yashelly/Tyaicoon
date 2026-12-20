@@ -172,7 +172,8 @@ const SHADER_COLOUR = `
         float prodChroma = max(prodColour.r, max(prodColour.g, prodColour.b)) - min(prodColour.r, min(prodColour.g, prodColour.b));
         float nearChroma = max(colour.r, max(colour.g, colour.b)) - min(colour.r, min(colour.g, colour.b));
         float paintLift = max(dot(prodColour - colour, vec3(0.2126, 0.7152, 0.0722)), prodChroma - nearChroma - 0.03);
-        w *= 1.0 - groundPaint * smoothstep(-0.02, 0.02, paintLift);
+        // A ramp, not a step: a texel the line half covers blends half and half instead of flipping between the two.
+        w *= 1.0 - groundPaint * smoothstep(-0.02, 0.14, paintLift);
         diffuseColor.rgb = mix(diffuseColor.rgb, colour, w);
         nearWeight = w; nearRough = rough; nearSlopeXZ = slope;
         ${NEAR_DEBUG === 1 ? 'nearDebugColour = colour;' : NEAR_DEBUG === 2 ? 'nearDebugColour = ratio * 0.5;' : NEAR_DEBUG === 3 ? 'nearDebugColour = vec3(w, total, 0.0);' : NEAR_DEBUG === 6 ? 'nearDebugColour = vec3(slope * 0.5 + 0.5, 0.0);' : NEAR_DEBUG === 7 ? 'if (w > 0.5) nearClassId = float(dominant);' : ''}
