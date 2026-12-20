@@ -306,6 +306,8 @@ class AirfieldLightRows(unittest.TestCase):
             verify(directory, scene)                                   # the round trip, rows included
             self.assertNotIn("rows", manifest["airfield_lights"])
             self.assertEqual(manifest["airfield_lights"]["count"], 7)
+            self.assertEqual(manifest["airfield_lights"]["unplaced"], 1)
+            self.assertIn("1 outside every tile", tiles.summary(manifest))
             self.assertEqual(manifest["airfield_lights"]["columns"], self.COLUMNS)
             self.assertEqual(manifest["totals"]["airfield_lights"], 7)
             self.assertIn("airfield_lights", manifest["layers"]["tiled"])
@@ -332,6 +334,9 @@ class AirfieldLightRows(unittest.TestCase):
             self.assertNotIn("airfield_lights", manifest["totals"])
             self.assertTrue(all("airfield_lights" not in e["counts"] for e in manifest["tiles"]))
             self.assertEqual(tiles.reassemble_rows(directory), {})
+            self.assertNotIn("airfield_lights", manifest["layers"]["tiled"])     # the layer index names only layers the bundle has
+            self.assertNotIn("airfield_lights", json.dumps(manifest))
+            self.assertNotIn("airfield lights", tiles.summary(manifest))
 
     def test_a_changed_row_is_caught_by_the_round_trip_check(self):
         from harness.validation import verify

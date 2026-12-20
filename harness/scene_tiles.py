@@ -1628,7 +1628,8 @@ def export(
     if hydro:
         manifest["hydrography"] = hydro
     if light_meta:
-        manifest["airfield_lights"] = dict(light_meta, count=len(light_rows))
+        manifest["airfield_lights"] = dict(light_meta, count=len(light_rows),
+                                           unplaced=len(unplaced["airfield_lights"]))
     if city_fountains is not None:
         manifest["fountains"] = city_fountains
         manifest["fountain_views"] = city_fountain_views or []
@@ -1841,7 +1842,9 @@ def layer_index(manifest):
             bytes=len(encode(manifest[key])) - 1,
             reason=GLOBAL_REASONS.get(key, "passed through from the version 1 scene unchanged"),
         )
-    return {"tiled": TILED_LAYERS, "global": global_layers}
+    # The light rows are described only where the bundle has them: an area without lights builds as it always did.
+    tiled = {k: v for k, v in TILED_LAYERS.items() if k != "airfield_lights" or "airfield_lights" in manifest}
+    return {"tiled": tiled, "global": global_layers}
 
 
 def merged_manifest(sources):
@@ -2225,7 +2228,9 @@ def summary(manifest, out=None):
     ]
     if lights := manifest.get("airfield_lights"):
         owners = sum(1 for t in tiles if t["counts"].get("airfield_lights"))
-        lines.append(f"airfield lights: {lights['count']} rows in {owners} tiles")
+        lost = lights.get("unplaced")
+        lines.append(f"airfield lights: {lights['count']} rows in {owners} tiles"
+                     + (f", {lost} outside every tile (not drawn by the game)" if lost else ""))
     return "\n".join(lines)
 
 

@@ -93,7 +93,7 @@ export function lightArrays(rows, columns, project, ground) {
   const c = columnIndex(columns);
   const n = rows.length;
   const out = {count: n, position: new Float32Array(3 * n), axis: new Float32Array(4 * n), spec: new Float32Array(2 * n),
-    tier: new Uint8Array(n), ids: new Array(n)};
+    tier: new Uint8Array(n), along: new Float32Array(n), row: new Array(n), ids: new Array(n)};
   rows.forEach((row, i) => {
     const kind = row[c.kind];
     const [x, z] = project([row[c.lon], row[c.lat]]);
@@ -102,43 +102,73 @@ export function lightArrays(rows, columns, project, ground) {
     out.axis.set([Math.sin(bearing), -Math.cos(bearing), row[c.fwd], row[c.back]], 4 * i);   // z points south
     out.spec.set([kind, row[c.angle] ?? 0], 2 * i);
     out.tier[i] = TIER_OF[kind];
+    const ax = Math.sin(bearing), az = -Math.cos(bearing);
+    out.along[i] = x * ax + z * az;
+    out.row[i] = `${kind}|${Math.round(row[c.bearing] / ROW_BEARING_DEG) % (360 / ROW_BEARING_DEG)}|${Math.floor((-x * az + z * ax) / ROW_STRIP_M)}`;
     out.ids[i] = row[c.id];
   });
   return out;
 }
 
-// Which lights a device with room for `cap` keeps: every light of a tier, tiers in order, until one does not fit;
-// that tier is thinned evenly (every k-th light) and the later ones go. `counts` is the number of lights per tier.
-// Returns the stride per tier: 1 keeps all, k keeps every k-th, 0 drops the tier.
-export function thinning(counts, cap) {
-  const strides = counts.map(() => 0);
+// Thinning a tier that does not fit the device: the lights of a tier are grouped into rows (one kind, one axis
+// direction to 5 degrees, one lateral strip of 20 m across it: the two edges of a runway and of a taxiway are two
+// rows, the three lights of a touchdown barrette three), each row ordered along its axis, and every k-th light of each
+// row stays, the last one too. Both sides of a runway thin alike and the gaps stay even. `rows` is the number of
+// lights per row; `keptAt` the lights k keeps of a row of n; `strideFor` the smallest k that fits `room`.
+export const ROW_BEARING_DEG = 5, ROW_STRIP_M = 20;
+export const keptAt = (n, k) => (n ? Math.ceil(n / k) + ((n - 1) % k ? 1 : 0) : 0);
+export function strideFor(rows, room) {
+  const total = rows.reduce((sum, n) => sum + n, 0);
+  if (total <= room) return 1;
+  if (room <= 0) return 0;
+  for (let k = Math.max(2, Math.floor(total / room)); k <= total; k++) {
+    if (rows.reduce((sum, n) => sum + keptAt(n, k), 0) <= room) return k;
+  }
+  return 0;
+}
+
+// Which lights of `tiles` a device with room for `cap` keeps: every light of a tier, tiers in order (TIERS), until one
+// does not fit; that tier is thinned by rows (above) and the later tiers go. Returns one Uint8Array of 0/1 per tile.
+export function selectLights(tiles, cap) {
+  const keep = tiles.map(tile => new Uint8Array(tile.count));
+  const counts = TIERS.map(() => 0);
+  for (const tile of tiles) for (let i = 0; i < tile.count; i++) counts[tile.tier[i]]++;
   let room = cap;
-  for (let tier = 0; tier < counts.length; tier++) {
-    if (!counts[tier]) { strides[tier] = 1; continue; }
-    if (counts[tier] <= room) { strides[tier] = 1; room -= counts[tier]; continue; }
-    if (room > 0) {
-      const stride = Math.ceil(counts[tier] / room);
-      strides[tier] = stride;
-      room -= Math.ceil(counts[tier] / stride);
+  for (let tier = 0; tier < TIERS.length; tier++) {
+    if (!counts[tier]) continue;
+    if (counts[tier] <= room) {
+      tiles.forEach((tile, t) => { for (let i = 0; i < tile.count; i++) if (tile.tier[i] === tier) keep[t][i] = 1; });
+      room -= counts[tier];
+      continue;
+    }
+    const rows = new Map();
+    tiles.forEach((tile, t) => {
+      for (let i = 0; i < tile.count; i++) {
+        if (tile.tier[i] !== tier) continue;
+        const row = rows.get(tile.row[i]) ?? rows.set(tile.row[i], []).get(tile.row[i]);
+        row.push([tile.along[i], t, i]);
+      }
+    });
+    const stride = strideFor([...rows.values()].map(row => row.length), room);
+    if (!stride) break;
+    for (const row of rows.values()) {
+      row.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
+      row.forEach(([, t, i], index) => { if (index % stride === 0 || index === row.length - 1) keep[t][i] = 1; });
     }
     break;
   }
-  return strides;
+  return keep;
 }
 
 // All loaded tiles (arrays of lightArrays, in a fixed order) into the buffers of a Points geometry. Returns the
 // number of lights written. `into`: {position, axis, spec} typed arrays of at least `cap` lights.
 export function mergeLights(tiles, cap, into) {
-  const counts = TIERS.map(() => 0);
-  for (const tile of tiles) for (let i = 0; i < tile.count; i++) counts[tile.tier[i]]++;
-  const strides = thinning(counts, cap);
-  const seen = TIERS.map(() => 0);
+  const keep = selectLights(tiles, cap);
   let n = 0;
-  for (const tile of tiles) {
+  for (let t = 0; t < tiles.length; t++) {
+    const tile = tiles[t];
     for (let i = 0; i < tile.count; i++) {
-      const tier = tile.tier[i];
-      const stride = strides[tier];
-      if (!stride || seen[tier]++ % stride) continue;
+      if (!keep[t][i]) continue;
       if (n >= cap) return n;
       into.position.set(tile.position.subarray(3 * i, 3 * i + 3), 3 * n);
       into.axis.set(tile.axis.subarray(4 * i, 4 * i + 4), 4 * n);
@@ -149,10 +179,12 @@ export function mergeLights(tiles, cap, into) {
   return n;
 }
 
-// The device's budget: `profile.airfieldLights` lights, `?airfieldLights=N` overrides (0 turns the layer off).
+// The device's budget: `profile.airfieldLights` lights, `?airfieldLights=N` overrides (0 turns the layer off), at
+// most MAX_BUDGET: the buffers are allocated for the budget.
+export const MAX_BUDGET = 50000;
 export function lightBudget(search = globalThis.location?.search ?? '', profile = null) {
   const value = new URLSearchParams(search).get('airfieldLights');
-  if (value !== null && /^\d+$/.test(value)) return Number(value);
+  if (value !== null && /^\d+$/.test(value)) return Math.min(Number(value), MAX_BUDGET);
   return profile?.airfieldLights ?? 12000;
 }
 
@@ -253,12 +285,19 @@ export function createAirfieldLights({scene, manifest, project, render = () => {
   points.onBeforeRender = renderer => {
     const target = renderer.getRenderTarget();
     uniforms.viewportHeight.value = target ? target.height : renderer.getDrawingBufferSize(size).y;
-    if (dirty) rebuild();
   };
   scene.add(points);
-  let night = 0, dirty = false, drawn = 0, total = 0;     // `drawn` is what the last rebuild wrote
+  let night = 0, pending = false, drawn = 0, total = 0;     // `drawn` is what the last rebuild wrote
+  // Tiles arrive in bursts: one rebuild after them, before the next frame (three.js uploads the attributes when it
+  // collects the frame's objects, before onBeforeRender, so a rebuild there would show a frame late, or never in a
+  // viewer that renders on demand), and then the frame is asked for.
+  function schedule() {
+    refresh();
+    if (pending) return;
+    pending = true;
+    queueMicrotask(() => { pending = false; rebuild(); render(); });
+  }
   function rebuild() {
-    dirty = false;
     const ordered = [...tiles.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, tile]) => tile);
     drawn = mergeLights(ordered, cap, buffers);
     geometry.setDrawRange(0, drawn);
@@ -276,23 +315,19 @@ export function createAirfieldLights({scene, manifest, project, render = () => {
       if (record.entry?.parent || tiles.has(record.key)) return;
       const rows = rowsOf(record);
       if (!rows?.length) return;
-      const {group, elevation} = record.result ?? {};
-      const ground = (x, z) => (elevation && group ? elevation(x - group.position.x, z - group.position.z) : 0);
+      const {elevation} = record.result ?? {};
+      const ground = (x, z) => (elevation ? elevation(x, z) : 0);       // scene coordinates, like the tile's own elevation
       const arrays = lightArrays(rows, legend.columns, project, ground);
       tiles.set(record.key, arrays);
       total += arrays.count;
-      dirty = true;
-      refresh();
-      render();
+      schedule();
     },
     remove(record) {
       const gone = tiles.get(record.key);
       if (!gone) return;
       tiles.delete(record.key);
       total -= gone.count;
-      dirty = true;
-      refresh();
-      render();
+      schedule();
     },
     // The city clock's night factor, 0 by day to 1 at night.
     setNight(value) {

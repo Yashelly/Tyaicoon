@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {
   GLOW_M, KIND_ORDER, MAX_PX, MIN_PX, PALETTE, PAPI_KIND, PAPI_RED, PAPI_WHITE, TIERS, VERTEX_SHADER,
-  columnIndex, createAirfieldLights, lightArrays, lightBudget, lightLook, mergeLights, papiAspect, papiBeam, papiWhite,
-  thinning,
+  MAX_BUDGET, columnIndex, createAirfieldLights, keptAt, lightArrays, lightBudget, lightLook, mergeLights, papiAspect, papiBeam,
+  papiWhite, selectLights, strideFor,
 } from '../src/airfield-lights.js';
 import {PROFILES} from '../src/device-profile.js';
 
@@ -101,14 +101,53 @@ test('lightArrays reads a tile of rows into scene-frame arrays', () => {
   assert.throws(() => columnIndex(['id', 'lon']), /no column/);
 });
 
-test('thinning keeps the first tiers whole and thins the tier that does not fit', () => {
-  assert.deepEqual(thinning([4, 10, 20, 0, 5, 3, 2], 100), [1, 1, 1, 1, 1, 1, 1]);
-  assert.deepEqual(thinning([4, 10, 20, 0, 5, 3, 2], 20), [1, 1, 4, 0, 0, 0, 0]);   // 6 left for 20 lights: every 4th, 5 kept
-  assert.deepEqual(thinning([8, 10], 4), [2, 0]);
-  assert.deepEqual(thinning([8, 10], 0), [0, 0]);
+test('strideFor is the smallest stride that fits, keptAt counts the lights of a row it keeps (the last one too)', () => {
+  assert.equal(strideFor([10, 10], 20), 1);
+  assert.equal(keptAt(10, 3), 4);          // 0, 3, 6, 9
+  assert.equal(keptAt(10, 4), 4);          // 0, 4, 8 and the last, 9
+  assert.equal(strideFor([10, 10], 10), 3);
+  assert.equal(strideFor([8, 10], 0), 0);
+  assert.ok([100, 37, 5].reduce((sum, n) => sum + keptAt(n, strideFor([100, 37, 5], 40)), 0) <= 40);
 });
 
-test('mergeLights never writes more than the cap and keeps the important kinds', () => {
+// Two runway edges 48 m apart, a light every 60 m along a runway that runs north, and the same for a taxiway.
+const edge = (prefix, x, count, kindName = 'rwe', bearing = 0) =>
+  Array.from({length: count}, (_, i) => row(`${prefix}${i}`, x, -60 * i, kindName, bearing, WHITE, WHITE));
+const gaps = values => values.slice(1).map((v, i) => v - values[i]);
+
+test('a tier over the budget thins every row evenly, both edges alike, first and last light kept', () => {
+  // ids in an order that would defeat a stride over the ids: the left edge, the right edge, interleaved by name
+  const rows = [...edge('a', -24, 40), ...edge('b', 24, 40)].sort((p, q) => (p[0] < q[0] ? 1 : -1));
+  const tile = lightArrays(rows, COLUMNS, project, flat);
+  const cap = 30;
+  const into = {position: new Float32Array(3 * cap), axis: new Float32Array(4 * cap), spec: new Float32Array(2 * cap)};
+  const n = mergeLights([tile], cap, into);
+  assert.ok(n <= cap && n >= cap - 4);
+  const left = [], right = [];
+  for (let i = 0; i < n; i++) (into.position[3 * i] < 0 ? left : right).push(into.position[3 * i + 2]);
+  assert.ok(Math.abs(left.length - right.length) <= 1 && left.length >= 12);          // neither side is lost
+  for (const side of [left, right]) {
+    side.sort((a, b) => a - b);
+    assert.equal(side[0], 0);                                                         // the ends stay
+    assert.equal(side[side.length - 1], 60 * 39);
+    const g = gaps(side);
+    assert.ok(Math.max(...g) <= 2 * Math.min(...g), g.join());                        // even gaps, within one step
+  }
+});
+
+test('PAPI and threshold rows stay whole while the lights of other tiers thin', () => {
+  const rows = [...Array.from({length: 8}, (_, i) => row(`papi-${i}`, 40 + 9 * i, 0, 'papi', 0, NONE, WHITE, 3)),
+    ...Array.from({length: 20}, (_, i) => row(`rwt-${i}`, -30 + 3 * i, 100, 'rwt', 0, RED, GREEN)),
+    ...edge('e', -24, 60), ...edge('f', 24, 60)];
+  const tile = lightArrays(rows, COLUMNS, project, flat);
+  const keep = selectLights([tile], 70)[0];
+  const kept = kind => rows.filter((r, i) => keep[i] && r[3] === kind).length;
+  assert.equal(kept(PAPI_KIND), 8);
+  assert.equal(kept(kind('rwt')), 20);
+  assert.ok(kept(kind('rwe')) <= 42 && kept(kind('rwe')) >= 38);
+});
+
+test('mergeLights never writes more than the cap and drops the later tiers first', () => {
   const rows = [];
   for (let i = 0; i < 30; i++) rows.push(row(`tdz-${i}`, i, 0, 'tdz', 0, NONE, WHITE));
   for (let i = 0; i < 30; i++) rows.push(row(`rwe-${i}`, i, 5, 'rwe', 0, WHITE, WHITE));
@@ -117,12 +156,12 @@ test('mergeLights never writes more than the cap and keeps the important kinds',
   const cap = 25;
   const into = {position: new Float32Array(3 * cap), axis: new Float32Array(4 * cap), spec: new Float32Array(2 * cap)};
   const n = mergeLights([tile], cap, into);
-  assert.ok(n <= cap && n >= cap - 2);
+  assert.ok(n <= cap && n >= cap - 4);
   const kinds = Array.from({length: n}, (_, i) => into.spec[2 * i]);
   assert.equal(kinds.filter(k => k === PAPI_KIND).length, 8);                       // all the PAPI units
   assert.equal(kinds.filter(k => k === kind('tdz')).length, 0);                     // the least important kind goes first
   assert.ok(kinds.filter(k => k === kind('rwe')).length > 0);
-  // everything fits: everything is drawn, in tile order
+  // everything fits: everything is drawn
   const big = {position: new Float32Array(3 * 100), axis: new Float32Array(400), spec: new Float32Array(200)};
   assert.equal(mergeLights([tile], 100, big), 68);
   assert.equal(TIERS.flat().length, KIND_ORDER.length);
@@ -134,6 +173,7 @@ test('the budget comes from the device profile and the URL', () => {
   assert.equal(lightBudget('', PROFILES.minimal), 1500);
   assert.equal(lightBudget('?airfieldLights=0', PROFILES.high), 0);
   assert.equal(lightBudget('?airfieldLights=250', PROFILES.low), 250);
+  assert.equal(lightBudget('?airfieldLights=99999999999', PROFILES.high), MAX_BUDGET);   // buffers are allocated for it
   assert.ok(PROFILES.minimal.airfieldLights < PROFILES.low.airfieldLights && PROFILES.low.airfieldLights < PROFILES.high.airfieldLights);
 });
 
@@ -155,7 +195,9 @@ function record(key, rows, extra = {}) {
   return {key, entry: {}, render: {airfield_lights: rows}, result: {group: {position: {x: 0, z: 0}}, elevation: () => 0}, ...extra};
 }
 
-test('the layer is one Points object that follows the clock and the tiles', () => {
+const tick = () => new Promise(resolve => queueMicrotask(resolve));
+
+test('the layer is one Points object that follows the clock and the tiles', async () => {
   const scene = new THREE.Scene();
   let renders = 0;
   const layer = createAirfieldLights({scene, manifest: {airfield_lights: {columns: COLUMNS}}, project, render: () => { renders++; },
@@ -167,29 +209,53 @@ test('the layer is one Points object that follows the clock and the tiles', () =
   layer.add(record('1,0', [row('a', 0, 0, 'rwe', 0, WHITE, WHITE), row('b', 5, 0, 'rwe', 0, WHITE, WHITE)]));
   layer.add(record('2,0', [row('c', 10, 0, 'papi', 0, NONE, WHITE, 3)]));
   layer.add({...record('parent', [row('d', 0, 0, 'rwe', 0, 1, 1)]), entry: {parent: true}});   // parents carry no lights
-  assert.ok(renders >= 2);
+  assert.equal(renders, 0);
+  await tick();                                                   // one rebuild for the burst, then the frame is asked for
+  assert.equal(renders, 1);
   assert.equal(points.visible, false);
   layer.setNight(0.02);
   assert.equal(points.visible, false);                            // dusk has not begun
   layer.setNight(1);
   assert.equal(points.visible, true);
-  const target = new THREE.WebGLRenderTarget(4, 4);
   points.onBeforeRender({getRenderTarget: () => null, getDrawingBufferSize: v => v.set(1920, 1080)});
   assert.equal(points.material.uniforms.viewportHeight.value, 1080);
   assert.deepEqual(layer.stats(), {enabled: true, loaded: 3, tiles: 2, drawn: 3, cap: 4000, drawCalls: 1, night: 1});
   assert.equal(points.geometry.drawRange.count, 3);
   assert.deepEqual([...points.geometry.getAttribute('aSpec').array.subarray(0, 6)], [0, 0, 0, 0, PAPI_KIND, 3]);
   layer.remove(record('1,0', []));
-  points.onBeforeRender({getRenderTarget: () => null, getDrawingBufferSize: v => v.set(1920, 1080)});
+  await tick();
+  assert.equal(renders, 2);
   assert.equal(layer.stats().drawn, 1);
   layer.setNight(0);
   assert.equal(points.visible, false);                            // off by day
   layer.dispose();
   assert.equal(scene.children.length, 0);
-  target.dispose();
 });
 
-test('a scene without lights, a budget of 0 and a v1 scene', () => {
+test('a tile that arrives is in the buffers before the next frame, not one frame later', async () => {
+  const scene = new THREE.Scene();
+  const layer = createAirfieldLights({scene, manifest: {airfield_lights: {columns: COLUMNS}}, project, search: ''});
+  layer.setNight(1);
+  layer.add(record('1,0', [row('a', 0, 0, 'rwe', 0, WHITE, WHITE)]));
+  await tick();
+  assert.equal(layer.object.geometry.drawRange.count, 1);        // nothing waits for onBeforeRender
+  assert.equal(layer.stats().drawn, 1);
+});
+
+test('a light stands on the terrain the game draws, whatever the tile origin', async () => {
+  // result.elevation takes scene coordinates (tile-build.js offsetBy applies the tile origin itself): a slope of 10 %
+  // and a tile whose group sits 1000 m east of the scene origin
+  const slope = {key: '5,0', entry: {}, render: {airfield_lights: [row('a', 5, 0, 'rwe', 0, WHITE, WHITE)]},
+    result: {group: {position: {x: 1000, z: 0}}, elevation: (x, z) => 0.1 * x}};
+  const scene = new THREE.Scene();
+  const layer = createAirfieldLights({scene, manifest: {airfield_lights: {columns: COLUMNS}}, project, search: ''});
+  layer.add(slope);
+  await tick();
+  const y = layer.object.geometry.getAttribute('position').array[1];
+  assert.ok(Math.abs(y - (0.5 + 0.45)) < 1e-4, `y ${y}`);        // 10 % of 5 m, plus the height of an edge light
+});
+
+test('a scene without lights, a budget of 0 and a v1 scene', async () => {
   const scene = new THREE.Scene();
   const off = createAirfieldLights({scene, manifest: {}, project});
   off.add(record('1,0', [row('a', 0, 0, 'rwe', 0, 1, 1)]));
@@ -202,6 +268,6 @@ test('a scene without lights, a budget of 0 and a v1 scene', () => {
   single.add({key: '0,0', entry: {}, render: {manifest: {airfield_lights: {rows: [row('a', 0, 0, 'rwe', 0, 1, 1)]}}},
     result: {group: {position: {x: 0, z: 0}}, elevation: () => 0}});
   single.setNight(1);
-  single.object.onBeforeRender({getRenderTarget: () => null, getDrawingBufferSize: v => v.set(1, 800)});
+  await tick();
   assert.equal(single.stats().drawn, 1);
 });

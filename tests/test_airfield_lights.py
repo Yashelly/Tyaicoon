@@ -10,8 +10,8 @@ from types import SimpleNamespace
 from shapely.geometry import LineString
 
 from harness.airfield_lights import (
-    ALS_LONG, ALS_SHORT, BLUE, COLOURS, GREEN, KINDS, NONE, PAPI_FIRST_M, PAPI_GAP_M, RED, WHITE, YELLOW,
-    Mapped, Runway, Taxiway, airfield_lights, centre_colour, light_layer, papi_offsets,
+    ALS_LONG, ALS_SHORT, BLUE, COLOURS, COVER_REACH, EDGE_SPACING_M, GREEN, KINDS, NONE, PAPI_FIRST_M, PAPI_GAP_M, RED,
+    TAXI_EDGE_SPACING_M, WHITE, YELLOW, Mapped, Runway, Taxiway, airfield_lights, centre_colour, light_layer, papi_offsets,
 )
 
 BIG = (-5000, -5000, 5000, 7000)
@@ -259,15 +259,15 @@ class TaxiwayLightsTest(unittest.TestCase):
 
 class MappedTest(unittest.TestCase):
     def test_a_mapped_kind_replaces_the_rule_for_that_kind_only(self):
-        mapped = [Mapped("1", "rwe", [(-24.0, 300.0)], {"navigationaid": "rwe"}),
-                  Mapped("2", "rwe", [(24.0, 300.0)])]
+        mapped = [Mapped(f"{i}{side}", "rwe", [(side * 24.0, 100.0 * i)], {"navigationaid": "rwe"})
+                  for i in range(21) for side in (-1, 1)]
         lights, summary = airfield_lights([runway()], [], mapped, {}, BIG)
-        self.assertEqual({l["id"] for l in of(lights, "rwe")}, {"rwe-n1", "rwe-n2"})      # no rule edge lights
+        self.assertEqual({l["id"] for l in of(lights, "rwe")}, {f"rwe-n{i}{side}" for i in range(21) for side in (-1, 1)})
         self.assertTrue(all(l["status"] == 0 for l in of(lights, "rwe")))                 # Observed
         self.assertTrue(of(lights, "rwc") and of(lights, "rwt") and of(lights, "papi") and of(lights, "als"))
         by_id = {l["id"]: l for l in lights}
-        self.assertEqual(colours(by_id["rwe-n1"]), ("yellow", "white"))                   # 300 m from the start: yellow seen from the far end
-        self.assertEqual(summary["mapped"], 2)
+        self.assertEqual(colours(by_id["rwe-n3-1"]), ("yellow", "white"))                 # 300 m from the start: yellow seen from the far end
+        self.assertEqual(summary["mapped"], 42)
 
     def test_mapped_edge_light_colours_follow_the_runway_position(self):
         mapped = [Mapped("1", "rwe", [(-24.0, 1900.0)]), Mapped("2", "rwe", [(-24.0, 100.0)])]
@@ -282,10 +282,13 @@ class MappedTest(unittest.TestCase):
         row = sorted(of(lights, "rwe", "rwe-w5-"), key=lambda l: l["y"])
         self.assertEqual([l["y"] for l in row], [60.0 * k for k in range(11)])
         self.assertTrue(all(l["x"] == 24.0 for l in row))
-        self.assertFalse(of(lights, "rwe", "rwe-r"))
+        right = of(lights, "rwe", "rwe-r10-r")                       # the rule leaves the mapped stretch of that side...
+        self.assertTrue(right and all(l["y"] > 600 + COVER_REACH * EDGE_SPACING_M for l in right))
+        self.assertEqual(len(of(lights, "rwe", "rwe-r10-l")), 33)     # ...and keeps the other side whole
 
     def test_mapped_threshold_ends_and_approach_lights_replace_only_their_end(self):
-        mapped = [Mapped("1", "rwt", [(0.0, 0.0)]), Mapped("2", "als", [(0.0, -240.0)])]
+        mapped = [Mapped(str(i), "rwt", [(-9.0 + 9.0 * i, 0.0)]) for i in range(3)]
+        mapped += [Mapped(f"a{k}", "als", [(0.0, -30.0 * k)]) for k in range(1, 31)]
         lights, _ = airfield_lights([runway()], [], mapped, {}, BIG)
         self.assertFalse(of(lights, "rwt", "rwt-r10-0"))
         self.assertTrue(of(lights, "rwt", "rwt-r10-1"))                                    # the other end keeps the rule
@@ -293,16 +296,17 @@ class MappedTest(unittest.TestCase):
         self.assertTrue(of(lights, "als", "als-r10-1-"))
         by_id = {l["id"]: l for l in lights}
         self.assertEqual(colours(by_id["rwt-n1"]), ("red", "green"))
-        self.assertEqual(colours(by_id["als-n2"]), ("none", "white"))
+        self.assertEqual(colours(by_id["als-na3"]), ("none", "white"))
 
     def test_a_fallback_light_on_top_of_a_mapped_light_of_the_same_kind_is_dropped(self):
         # a mapped centre light of another runway side (not near a runway), on a rule's position
         mapped = [Mapped("9", "txe", [(30 + 60.0, 1000 + 12.0)])]
         taxi = Taxiway("20", LineString([(30, 1000), (630, 1000)]), 23)
         lights, summary = airfield_lights([runway()], [taxi], mapped, {}, BIG)
-        # the mapped light belongs to the taxiway, whose own rule is then off
-        self.assertFalse(of(lights, "txe", "txe-t20"))
-        self.assertEqual(len(of(lights, "txe")), 1)
+        # the mapped light belongs to the taxiway, whose rule is off only within COVER_REACH spacings of it
+        rule = of(lights, "txe", "txe-t20")
+        self.assertTrue(rule and all(abs(l["x"] - 90.0) > COVER_REACH * TAXI_EDGE_SPACING_M for l in rule))
+        self.assertEqual(len(of(lights, "txe", "txe-n")), 1)
         far = [Mapped("9", "rwc", [(500.0, 960.0)])]               # a mapped centre light elsewhere: not on a rule's spot
         lights, _ = airfield_lights([runway()], [], far, {}, BIG)
         self.assertTrue(of(lights, "rwc", "rwc-r10-"))
@@ -335,15 +339,16 @@ class MappedTest(unittest.TestCase):
         self.assertEqual(colours(by_id["txc-n1"]), ("green", "green"))
         self.assertEqual(colours(by_id["txe-n2"]), ("blue", "blue"))
         self.assertEqual(by_id["txe-n2"]["bearing"], 90.0)
-        self.assertEqual(len(of(lights, "txe")), 1)
+        self.assertTrue(all(abs(l["x"] - 300.0) > 100.0 for l in of(lights, "txe", "txe-t20")))     # off near the mapped lights only
 
     def test_mapped_centre_line_lights_stop_the_edge_rule_on_that_taxiway_only(self):
         centre = Taxiway("20", LineString([(30, 1000), (630, 1000)]), 23)
         other = Taxiway("21", LineString([(30, 1400), (630, 1400)]), 23)
-        lights, _ = airfield_lights([runway()], [centre, other], [Mapped("1", "txc", [(300.0, 1000.0)])], {}, BIG)
+        mapped = [Mapped(str(i), "txc", [(30.0 + 60.0 * i, 1000.0)]) for i in range(11)]       # the whole centre line
+        lights, _ = airfield_lights([runway()], [centre, other], mapped, {}, BIG)
         self.assertEqual(of(lights, "txe", "txe-t20"), [])
         self.assertTrue(of(lights, "txe", "txe-t21"))
-        self.assertEqual(len(of(lights, "txc")), 1)
+        self.assertEqual(len(of(lights, "txc")), 11)
 
     def test_a_rule_papi_outside_the_area_is_not_in_the_summary(self):
         _, summary = airfield_lights([runway()], [], [], {}, (-100, -100, 100, 1000))
@@ -371,6 +376,77 @@ OSM = """<?xml version='1.0' encoding='utf-8'?>
   <way id="102"><nd ref="3" /><nd ref="4" /><tag k="aeroway" v="taxiway" /><tag k="width" v="23" /></way>
 </osm>
 """
+
+
+class AttributionTest(unittest.TestCase):
+    """What a mapped light belongs to, what it switches off, and what the rules keep clear of (review of the lights)."""
+
+    def test_a_mapped_light_off_the_pavement_belongs_to_no_runway_and_switches_nothing_off(self):
+        lights, summary = airfield_lights([runway()], [], [Mapped("1", "rwe", [(100.0, 500.0)])], {}, BIG)
+        self.assertEqual(summary["notNearARunway"], 1)
+        self.assertEqual(len(of(lights, "rwe", "rwe-r10-")), 2 * (2000 // 60))           # the rule is whole
+
+    def test_one_mapped_light_switches_the_rule_off_only_around_itself(self):
+        lights, _ = airfield_lights([runway()], [], [Mapped("1", "rwe", [(-24.0, 1000.0)])], {}, BIG)
+        left = of(lights, "rwe", "rwe-r10-l")
+        self.assertTrue(left and all(abs(l["y"] - 1000.0) > COVER_REACH * EDGE_SPACING_M for l in left))
+        self.assertEqual(len(of(lights, "rwe", "rwe-r10-r")), 33)                            # the other edge keeps its rule
+        self.assertTrue(of(lights, "rwc", "rwc-r10-"))
+
+    def test_mapped_lights_over_most_of_a_side_switch_its_rule_off_altogether(self):
+        mapped = [Mapped(str(i), "rwe", [(-24.0, 100.0 * i)]) for i in range(21)]
+        lights, _ = airfield_lights([runway()], [], mapped, {}, BIG)
+        self.assertEqual(of(lights, "rwe", "rwe-r10-l"), [])
+        self.assertEqual(len(of(lights, "rwe", "rwe-r10-r")), 33)
+
+    def test_a_single_mapped_threshold_light_leaves_the_row_two_more_replace_it(self):
+        lights, _ = airfield_lights([runway()], [], [Mapped("1", "rwt", [(0.0, 0.0)])], {}, BIG)
+        self.assertTrue(of(lights, "rwt", "rwt-r10-0"))
+        mapped = [Mapped(str(i), "rwt", [(-9.0 + 9.0 * i, 0.0)]) for i in range(3)]
+        lights, _ = airfield_lights([runway()], [], mapped, {}, BIG)
+        self.assertFalse(of(lights, "rwt", "rwt-r10-0"))
+
+    def test_a_light_beside_the_neighbouring_runway_goes_to_that_runway(self):
+        far = Runway("20", LineString([(300, 0), (300, 2000)]), 45, {})
+        lights, summary = airfield_lights([runway(), far], [], [Mapped("1", "rwe", [(324.0, 1000.0)])], {}, BIG)
+        self.assertEqual(summary["notNearARunway"], 0)
+        self.assertEqual(len(of(lights, "rwe", "rwe-r10-l")), 33)      # runway 10 keeps both edges
+        self.assertEqual(len(of(lights, "rwe", "rwe-r10-r")), 33)
+
+    def test_two_mapped_papi_rows_on_the_two_sides_of_an_end_stay_two_rows(self):
+        units = [Mapped(f"l{k}", "papi", [(-(22.5 + 15 + 9 * k), 300.0)]) for k in range(4)]
+        units += [Mapped(f"r{k}", "papi", [(22.5 + 15 + 9 * k, 300.0)]) for k in range(4)]
+        lights, summary = airfield_lights([runway()], [], units, {}, BIG)
+        by_id = {l["id"]: l for l in lights}
+        for side, sign in (("l", -1), ("r", 1)):
+            angles = [by_id[f"papi-n{side}{k}"]["angle"] for k in range(4)]
+            self.assertEqual(angles, [3.5, 3.167, 2.833, 2.5], side)                          # nearest the runway highest
+        self.assertEqual([p["units"] for p in summary["papi"] if p["source"] == "mapped"], [4, 4])
+
+    def test_rule_lights_keep_off_buildings_water_and_another_runways_pavement(self):
+        from shapely.geometry import box
+        blocked = {"inside a building": [box(-40, 100, 40, 200)], "in water": [box(-40, 1000, 40, 1100)]}
+        lights, summary = airfield_lights([runway()], [], [], {}, BIG, blocked)
+        self.assertTrue(all(not (100 <= l["y"] <= 200 or 1000 <= l["y"] <= 1100) for l in of(lights, "rwe") + of(lights, "rwc")))
+        self.assertGreater(summary["dropped"]["inside a building"], 0)
+        self.assertGreater(summary["dropped"]["in water"], 0)
+        across = Runway("20", LineString([(-1000, 1000), (1000, 1000)]), 80, {})
+        lights, summary = airfield_lights([runway(), across], [], [], {}, BIG)
+        self.assertGreater(summary["dropped"]["on another runway"], 0)
+        self.assertFalse([l for l in of(lights, "rwe", "rwe-r10-") if abs(l["y"] - 1000) < 40])
+        self.assertTrue([l for l in of(lights, "rwe", "rwe-r20-") if abs(l["x"]) < 40] == [])       # nor the other's on this one
+
+    def test_rule_lights_are_clipped_to_the_area(self):
+        lights, summary = airfield_lights([runway()], [], [], {}, (-100, -100, 100, 1000))
+        self.assertTrue(all(l["y"] <= 1000 and l["y"] >= -100 for l in lights))
+        self.assertGreater(summary["dropped"]["outside the area"], 0)
+
+    def test_config_keys_are_checked_with_one_error_naming_the_key(self):
+        for key, value in (("papi_deg", 0.2), ("papi_deg", 12), ("papi_deg", "3"), ("papi_deg", True), ("lights", "yes"),
+                           ("lights", 2), ("lit_min_length_m", -5)):
+            with self.assertRaisesRegex(ValueError, f"airfield.{key}"):
+                airfield_lights([runway()], [], [], {key: value}, BIG)
+        airfield_lights([runway()], [], [], {"papi_deg": 3.2, "lights": True}, BIG)
 
 
 class GuardTest(unittest.TestCase):
@@ -453,6 +529,18 @@ class AreaTest(unittest.TestCase):
         row = next(r for r in layer["rows"] if r[0] == "papi-n5")
         self.assertEqual((row[3], row[5], row[6], row[8], row[9]), (KINDS.index("papi"), 0, 1, 0, 1))
         self.assertEqual(layer["summary"]["mapped"], 2)                              # the PAPI and the taxiway edge; the beacon is not a kind
+
+    def test_a_synthetic_scene_keeps_three_distinct_statuses_in_the_legend(self):
+        from harness.area_pipeline import scene_of
+
+        state = dict(
+            airfield_lights=dict(statuses=["Observed", "Derived", "Estimated"], rows=[["a", 0.0, 0.0, 0, 0.0, 1, 1, None, 2, None]]),
+            metrics=dict(land_cover=dict(areaBySourceM2={}), buildings={}, geography={}),
+            buildings=dict(features=[]), geography=dict(features=[]), sources=["https://www.openstreetmap.org/x"])
+        config = dict(source=dict(status="Synthetic", url="urn:test", name="Test", license="CC0"))
+        scene, _ = scene_of(state, config)
+        self.assertEqual(scene["airfield_lights"]["statuses"], ["Observed", "Derived", "Estimated"])
+        self.assertEqual(scene["sources"], ["urn:test"])                                   # the rest is still marked
 
     def test_nothing_without_the_airfield_block_or_with_lights_off(self):
         with tempfile.TemporaryDirectory() as folder:

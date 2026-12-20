@@ -21,7 +21,7 @@ import math
 from collections import Counter
 
 from shapely import STRtree
-from shapely.geometry import LineString, Point
+from shapely.geometry import LineString, Point, box
 from shapely.ops import substring
 
 from .airfield import AIMING_POINT_TABLE, _displacements, _line, _paved, _table_row, _unit
@@ -69,11 +69,22 @@ ALS_BAR_HALF_WIDTH_M, ALS_BAR_SPACING_M = 15.0, 3.0
 # the unit nearest the runway has the highest angle: 3.50, 3.17, 2.83, 2.50 degrees on a 3.00 degree path.
 PAPI_DEFAULT_DEG, PAPI_FIRST_M, PAPI_GAP_M = 3.0, 15.0, 9.0
 PAPI_OFFSETS_DEG = {4: (0.5, 1 / 6, -1 / 6, -0.5), 2: (0.25, -0.25)}
-PAPI_GROUP_M = 80.0                 # mapped units closer than this to each other are one row
-MARGIN_M = 25.0                     # a rule's light may lie this far outside the area; farther ones are dropped
+# Mapped PAPI units are one row when they stand on one side of one runway end, no more than PAPI_ROW_GAP_M apart
+# across the runway and within PAPI_ROW_ALONG_M of the first unit along it: two rows on the two sides of an end stay two.
+PAPI_ROW_GAP_M, PAPI_ROW_ALONG_M = 25.0, 40.0
+MARGIN_M = 0.0                      # lights are clipped to the area: the tiles that carry them cover the area only
 DUPLICATE_M = 2.0                   # a rule's light this close to a mapped light of the same kind is dropped
-# Mapped lights belong to the nearest runway within these distances from its (extended) centre line.
-ASSOCIATE_M, ASSOCIATE_ALS_M, ASSOCIATE_EXTENSION_M = 120.0, 40.0, 1500.0
+# A mapped light belongs to the runway or taxiway whose pavement or edge strip it stands on: within half the width plus
+# EDGE_STRIP_M of the centre line (runway edge, centre line, touchdown zone and threshold lights, from STRIP_END_M before
+# the start to STRIP_END_M after the end), within ASSOCIATE_ALS_M of the extended centre line beyond a threshold
+# (approach lights), within half the width plus PAPI_STRIP_M abeam the runway (PAPI), within half the width plus
+# TAXI_STRIP_M of a taxiway. A light that stands on none is drawn all the same and counted as "not near a runway".
+EDGE_STRIP_M, STRIP_END_M, PAPI_STRIP_M, TAXI_STRIP_M = 8.0, 25.0, 60.0, 15.0
+ASSOCIATE_ALS_M, ASSOCIATE_EXTENSION_M = 40.0, 1500.0
+# Where a kind is mapped, its rule is off over the stretches within COVER_REACH spacings of a mapped light of that kind
+# (per runway edge, runway or taxiway), and off altogether when those stretches cover COVER_WHOLE of the part of the
+# way that lies inside the area. A threshold row is a unit: THRESHOLD_MIN_MAPPED mapped lights at an end switch it off.
+COVER_REACH, COVER_WHOLE, THRESHOLD_MIN_MAPPED = 2.5, 0.8, 3
 # Spacing of a mapped way, by kind: a way is a row, lights are laid out along it.
 WAY_SPACING_M = {"rwe": EDGE_SPACING_M, "rwc": CENTRE_SPACING_M, "rwt": THRESHOLD_SPACING_M, "tdz": TDZ_LIGHT_GAP_M,
                  "txe": TAXI_EDGE_SPACING_M, "txc": CENTRE_SPACING_M, "als": ALS_LONG["spacing"], "papi": PAPI_GAP_M}
@@ -253,11 +264,15 @@ def approach_colours(end):
 
 
 class Layer:
-    """The lights of one area: collects the lights with their statuses and the summary counts."""
+    """The lights of one area: collects the lights with their statuses and the summary counts. With `owner` set, a
+    light is also vetoed where it would stand on a building, on water or on another runway's pavement."""
 
-    def __init__(self, bounds):
+    def __init__(self, bounds, blocked=None, pavements=None):
         self.bounds, self.lights, self.dropped = bounds, [], Counter()
         self.counts, self.papi = Counter(), []
+        self.blocked = [(label, STRtree(geoms), geoms) for label, geoms in (blocked or {}).items() if geoms]
+        self.pavements = pavements or {}
+        self.owner = None
 
     def inside(self, x, y, margin):
         if not self.bounds:
@@ -265,14 +280,68 @@ class Layer:
         x0, y0, x1, y1 = self.bounds
         return x0 - margin <= x <= x1 + margin and y0 - margin <= y <= y1 + margin
 
+    def vetoed(self, xy):
+        """Why a rule light may not stand at `xy`, or None."""
+        point = Point(xy)
+        for label, tree, geoms in self.blocked:
+            if any(geoms[i].covers(point) for i in tree.query(point)):
+                return label
+        for key, pavement in self.pavements.items():
+            if key != self.owner and pavement.covers(point):
+                return "on another runway"
+        return None
+
     def add(self, key, kind, xy, direction, fwd, back, status, angle=None, angle_status=None, margin=MARGIN_M):
         if not self.inside(xy[0], xy[1], margin):
             self.dropped["outside the area"] += 1
+            return None
+        if self.owner is not None and (reason := self.vetoed(xy)):
+            self.dropped[reason] += 1
             return None
         light = dict(id=key, x=xy[0], y=xy[1], kind=kind, bearing=round(_bearing(direction), 1), fwd=fwd, back=back,
                      angle=angle, status=status, angle_status=angle_status)
         self.lights.append(light)
         return light
+
+
+class Coverage:
+    """Where mapped lights stand along a runway side, runway, runway end or taxiway: {key: [s]}."""
+
+    def __init__(self):
+        self.at = {}
+
+    def add(self, key, s):
+        self.at.setdefault(key, []).append(s)
+
+    def gate(self, key, spacing, span):
+        """A predicate `covered(s)` for the rule of a kind along `span` = (lo, hi) of the way: True where a mapped light
+        of the kind is within COVER_REACH spacings, and everywhere when those stretches cover COVER_WHOLE of the span."""
+        points = sorted(self.at.get(key, ()))
+        if not points or span is None:
+            return lambda s: False
+        lo, hi = span
+        reach = COVER_REACH * spacing
+        covered, end = 0.0, lo
+        for p in points:
+            a, b = max(lo, p - reach, end), min(hi, p + reach)
+            if b > a:
+                covered += b - a
+                end = b
+        if hi - lo > 0 and covered >= COVER_WHOLE * (hi - lo):
+            return lambda s: True
+        return lambda s: any(abs(p - s) <= reach for p in points)
+
+
+def _span(line, bounds):
+    """(lo, hi) distances along `line` of the part inside the area, or None."""
+    if not bounds:
+        return 0.0, line.length
+    part = line.intersection(box(*bounds))
+    if part.is_empty:
+        return None
+    parts = list(part.geoms) if hasattr(part, "geoms") else [part]
+    s = [line.project(Point(c)) for g in parts for c in g.coords]
+    return min(s), max(s)
 
 
 def _along(points, spacing):
@@ -285,16 +354,29 @@ def _along(points, spacing):
     return [(p.x, p.y) for p in (line.interpolate(line.length * k / n) for k in range(n + 1))]
 
 
-def _mapped_lights(layer, runways, taxiways, mapped, config):
-    """Mapped navigation aids as lights; returns the suppression sets {(kind, runway key or end)} and mapped points
-    by kind, for the rules."""
-    suppressed, points = set(), {kind: [] for kind in KINDS}
+def _owner(runways, x, y, kind):
+    """(runway, (s, lateral, distance)) whose pavement or edge strip holds a mapped light, else (None, zeros): see
+    EDGE_STRIP_M. The runway with the smallest offset from its centre line wins."""
+    best = None
+    for r in runways:
+        s, lateral, distance = r.locate(x, y)
+        a = abs(lateral)
+        if kind == "als":
+            ok = a <= ASSOCIATE_ALS_M and (s <= r.threshold(0) + 1.0 or s >= r.threshold(1) - 1.0)
+        elif kind == "papi":
+            ok = a <= r.width / 2 + PAPI_STRIP_M and 0.0 <= s <= r.length
+        else:
+            ok = -STRIP_END_M <= s <= r.length + STRIP_END_M and a <= r.width / 2 + EDGE_STRIP_M
+        if ok and (best is None or (a, r.key) < (best[0], best[1].key)):
+            best = (a, r, (s, lateral, distance))
+    return (best[1], best[2]) if best else (None, (0.0, 0.0, 0.0))
 
-    def nearest_runway(x, y, limit):
-        best = min(((r.locate(x, y), r) for r in runways), key=lambda t: (t[0][2], t[1].key), default=None)
-        if best is None or best[0][2] > limit:
-            return None, (0.0, 0.0, 0.0)
-        return best[1], best[0]
+
+def _mapped_lights(layer, runways, taxiways, mapped, config):
+    """Mapped navigation aids as lights. Returns (suppressed, points, cover): the runway ends whose threshold or PAPI
+    rule is off, the mapped points by kind, and the Coverage the other rules read."""
+    suppressed, points, cover = set(), {kind: [] for kind in KINDS}, Coverage()
+    row_lights = Counter()
 
     for item in sorted(mapped, key=lambda m: (KINDS.index(m.kind), _sort_key(m.key))):
         kind = item.kind
@@ -303,12 +385,10 @@ def _mapped_lights(layer, runways, taxiways, mapped, config):
         if kind in ("txe", "txc"):
             for n, (x, y) in enumerate(pts):
                 t = min(taxiways, key=lambda t: (t.line.distance(Point(x, y)), t.key), default=None)
-                if t is not None and t.line.distance(Point(x, y)) <= t.width / 2 + 15.0:
+                if t is not None and t.line.distance(Point(x, y)) <= t.width / 2 + TAXI_STRIP_M:
                     s = t.line.project(Point(x, y))
                     d = _tangent(t.line, s)
-                    suppressed.add((kind, t.key))
-                    if kind == "txc":
-                        suppressed.add(("txe", t.key))        # a taxiway lit down its centre line has no edge lights by rule
+                    cover.add((kind, t.key), s)
                 else:
                     d = (0.0, 1.0)
                 colour = BLUE if kind == "txe" else GREEN
@@ -318,7 +398,7 @@ def _mapped_lights(layer, runways, taxiways, mapped, config):
         if kind == "papi":
             continue                                          # grouped into rows below
         for n, (x, y) in enumerate(pts):
-            runway, (s, lateral, distance) = nearest_runway(x, y, ASSOCIATE_ALS_M if kind == "als" else ASSOCIATE_M)
+            runway, (s, lateral, distance) = _owner(runways, x, y, kind)
             if runway is None:
                 white = WHITE if kind != "rwt" else GREEN
                 layer.add(name(n), kind, (x, y), (0.0, 1.0), white, white, OBSERVED, margin=0.0)
@@ -326,19 +406,19 @@ def _mapped_lights(layer, runways, taxiways, mapped, config):
                 points[kind].append((x, y))
                 continue
             _, d = runway.place(s)
-            end = 0 if s < runway.length / 2 else 1
+            end = (0 if s <= runway.threshold(0) + 1.0 else 1) if kind == "als" else (0 if s < runway.length / 2 else 1)
             if kind == "rwe":
                 fwd, back = edge_colours(s, runway)
-                suppressed.add((kind, runway.key))
+                cover.add(("rwe", runway.key, 1 if lateral >= 0 else -1), s)
             elif kind == "rwc":
                 fwd, back = centre_colours(s, runway)
-                suppressed.add((kind, runway.key))
+                cover.add(("rwc", runway.key), s)
             elif kind == "tdz":
                 fwd, back = approach_colours(end)
-                suppressed.add((kind, runway.key))
+                cover.add(("tdz", runway.key), s)
             elif kind == "als":
                 fwd, back = approach_colours(end)
-                suppressed.add((kind, runway.key, end))
+                cover.add(("als", runway.key, end), abs(s - runway.threshold(end)))
             else:
                 end_s = 0.0 if end == 0 else runway.length
                 if not runway.shifts[end]:
@@ -346,52 +426,68 @@ def _mapped_lights(layer, runways, taxiways, mapped, config):
                 else:
                     role = "end" if abs(s - end_s) < abs(s - runway.threshold(end)) else "threshold"
                 fwd, back = threshold_colours(end, role)
-                suppressed.add((kind, runway.key, end))
+                row_lights[(runway.key, end)] += 1
+                if row_lights[(runway.key, end)] >= THRESHOLD_MIN_MAPPED:
+                    suppressed.add(("rwt", runway.key, end))
             layer.add(name(n), kind, (x, y), d, fwd, back, OBSERVED, margin=0.0)
             points[kind].append((x, y))
     _mapped_papi(layer, runways, [m for m in mapped if m.kind == "papi"], config, suppressed, points)
-    return suppressed, points
+    return suppressed, points, cover
 
 
 def _mapped_papi(layer, runways, units, config, suppressed, points):
-    """Mapped PAPI nodes (and rows from ways) grouped by proximity into rows, ordered from the runway outward; the
-    angles are the tagged glide path (`papi:angle` or `angle`) or the configured one, plus the unit offsets."""
-    pts = []
+    """Mapped PAPI nodes (and rows from ways) grouped into rows by runway end and side (PAPI_ROW_GAP_M, PAPI_ROW_ALONG_M),
+    ordered from the runway outward; the angles are the tagged glide path (`papi:angle` or `angle`) or the configured
+    one, plus the unit offsets."""
+    entries = []
     for item in sorted(units, key=lambda m: _sort_key(m.key)):
         if item.row:
-            n = 4 if LineString(item.points).length >= 3 * PAPI_GAP_M else 2
             line = LineString(item.points)
+            n = 4 if line.length >= 3 * PAPI_GAP_M else 2
             spots = [line.interpolate(line.length * k / (n - 1)) for k in range(n)] if line.length else [Point(item.points[0])]
-            pts += [((p.x, p.y), item.tags, f"w{item.key}-{k}") for k, p in enumerate(spots)]
+            entries += [((p.x, p.y), item.tags, f"w{item.key}-{k}") for k, p in enumerate(spots)]
         else:
-            pts.append((item.points[0], item.tags, f"n{item.key}"))
+            entries.append((item.points[0], item.tags, f"n{item.key}"))
+    # Each unit goes to the end and side of the runway it stands beside; a unit beside none is its own group of
+    # proximity (chained within PAPI_ROW_GAP_M).
+    groups = {}
+    loose = []
+    for entry in entries:
+        runway, (s, lateral, _) = _owner(runways, entry[0][0], entry[0][1], "papi")
+        if runway is None:
+            loose.append(entry)
+            continue
+        end = 0 if s < runway.length / 2 else 1
+        groups.setdefault((runway.key, end, 1 if lateral >= 0 else -1), []).append((abs(lateral), s, entry))
     rows = []
-    for entry in pts:
-        for row in rows:
-            if any(math.hypot(entry[0][0] - e[0][0], entry[0][1] - e[0][1]) <= PAPI_GROUP_M for e in row):
+    for key, members in sorted(groups.items(), key=lambda kv: (_sort_key(kv[0][0]), kv[0][1], kv[0][2])):
+        members.sort(key=lambda m: (m[0], m[1], m[2][2]))
+        row = []
+        for lateral, s, entry in members:
+            if row and (lateral - row[-1][0] > PAPI_ROW_GAP_M or abs(s - row[0][1]) > PAPI_ROW_ALONG_M):
+                rows.append((key, [m[2] for m in row]))
+                row = []
+            row.append((lateral, s, entry))
+        rows.append((key, [m[2] for m in row]))
+    for entry in loose:
+        for key, row in rows:
+            if key is None and any(math.hypot(entry[0][0] - e[0][0], entry[0][1] - e[0][1]) <= PAPI_ROW_GAP_M for e in row):
                 row.append(entry)
                 break
         else:
-            rows.append([entry])
-    for row in rows:
-        x0, y0 = row[0][0]
-        best = min(((r.locate(x0, y0), r) for r in runways), key=lambda t: (t[0][2], t[1].key), default=None)
-        if best is None or best[0][2] > ASSOCIATE_M:
+            rows.append((None, [entry]))
+    for key, row in rows:
+        if key is None:
             runway, end, d = None, 0, (0.0, 1.0)
-            lateral = lambda p: 0.0
         else:
-            runway = best[1]
-            s = best[0][0]
-            end = 0 if s < runway.length / 2 else 1
-            _, along = runway.place(s)
+            runway, end = next(r for r in runways if r.key == key[0]), key[1]
+            _, along = runway.place(runway.threshold(end) + (1 if end == 0 else -1) * PAPI_ROW_ALONG_M)
             d = along if end == 0 else (-along[0], -along[1])
-            lateral = lambda p, runway=runway: abs(runway.locate(*p)[1])
-        row.sort(key=lambda e: (lateral(e[0]), e[0]))
         tagged = next((v for e in row for k in ("papi:angle", "angle") if (v := _angle(e[1].get(k))) is not None), None)
         glide = tagged if tagged is not None else float(config.get("papi_deg", PAPI_DEFAULT_DEG))
         offsets = papi_offsets(len(row))
-        for unit, (xy, tags, key) in enumerate(row):
-            layer.add(f"papi-{key}", "papi", xy, d, NONE, WHITE, OBSERVED, round(glide + offsets[unit], 3),
+        for unit, (xy, tags, name) in enumerate(row):
+            layer.add(f"papi-{name}", "papi", xy, d, NONE, WHITE, OBSERVED, round(glide + offsets[unit], 3),
                       OBSERVED if tagged is not None else DERIVED, margin=0.0)
             points["papi"].append(xy)
         if runway is not None:
@@ -408,22 +504,30 @@ def _angle(value):
     return number if 0.5 <= number <= 10.0 else None
 
 
-def _runway_lights(layer, runway, suppressed, config):
-    """The lights of the rules on a lit runway, for every kind not mapped for it."""
+def _runway_lights(layer, runway, suppressed, cover, bounds, config):
+    """The lights of the rules on a lit runway, where the map has no lights of that kind (see Coverage)."""
     r, length, width = runway, runway.length, runway.width
     key = r.key
-    if ("rwe", key) not in suppressed:
-        for side in (1, -1):
-            for n, s in enumerate(_spread(length, EDGE_SPACING_M)):
-                xy, d = r.place(s, side * (width / 2 + EDGE_OFFSET_M))
-                fwd, back = edge_colours(s, r)
-                layer.add(f"rwe-r{key}-{'l' if side > 0 else 'r'}{n}", "rwe", xy, d, fwd, back, ESTIMATED)
-    if reaches(length, CENTRE_MIN_LENGTH_M) and ("rwc", key) not in suppressed:
+    layer.owner = key
+    span = _span(r.line, bounds)
+    for side in (1, -1):
+        mapped = cover.gate(("rwe", key, side), EDGE_SPACING_M, span)
+        for n, s in enumerate(_spread(length, EDGE_SPACING_M)):
+            if mapped(s):
+                continue
+            xy, d = r.place(s, side * (width / 2 + EDGE_OFFSET_M))
+            fwd, back = edge_colours(s, r)
+            layer.add(f"rwe-r{key}-{'l' if side > 0 else 'r'}{n}", "rwe", xy, d, fwd, back, ESTIMATED)
+    if reaches(length, CENTRE_MIN_LENGTH_M):
+        mapped = cover.gate(("rwc", key), CENTRE_SPACING_M, span)
         for n, s in enumerate(_spread(length, CENTRE_SPACING_M)):
+            if mapped(s):
+                continue
             xy, d = r.place(s)
             fwd, back = centre_colours(s, r)
             layer.add(f"rwc-r{key}-{n}", "rwc", xy, d, fwd, back, ESTIMATED)
-    if reaches(length, TDZ_MIN_LENGTH_M) and ("tdz", key) not in suppressed:
+    if reaches(length, TDZ_MIN_LENGTH_M):
+        mapped = cover.gate(("tdz", key), TDZ_SPACING_M, span)
         for end in (0, 1):
             sign = 1 if end == 0 else -1
             fwd, back = approach_colours(end)
@@ -433,6 +537,8 @@ def _runway_lights(layer, runway, suppressed, config):
                 s = r.threshold(end) + sign * distance
                 if abs(s - middle) < TDZ_SPACING_M / 2 or (s - middle) * sign > 0:
                     break                                     # none beyond the middle of the landing stretch
+                if mapped(s):
+                    continue
                 for side in (1, -1):
                     for j in range(TDZ_LIGHTS):
                         lateral = TDZ_INNER_M + j * TDZ_LIGHT_GAP_M
@@ -453,14 +559,15 @@ def _runway_lights(layer, runway, suppressed, config):
                 xy, d = r.place(s, lateral)
                 layer.add(f"rwt-r{key}-{end}{role[0]}{n}", "rwt", xy, d, fwd, back, ESTIMATED)
     for end in (0, 1):
-        if ("als", key, end) in suppressed:
-            continue
         spec = ALS_LONG if reaches(length, ALS_LONG_MIN_LENGTH_M) else ALS_SHORT
         sign = -1 if end == 0 else 1                           # outward from the threshold, along the extended centre line
         fwd, back = approach_colours(end)
         steps = int(spec["length"] // spec["spacing"])
+        mapped = cover.gate(("als", key, end), spec["spacing"], (0.0, spec["length"]))
         for k in range(1, steps + 1):
             distance = k * spec["spacing"]
+            if mapped(distance):
+                continue
             xy, d = r.place(r.threshold(end) + sign * distance)
             layer.add(f"als-r{key}-{end}-{k}", "als", xy, d, fwd, back, ESTIMATED)
             if distance in spec["bars"]:
@@ -509,12 +616,15 @@ def _joined_taxiways(taxiways, runways):
     return joined
 
 
-def _taxiway_lights(layer, taxiways, runways, suppressed, config):
+def _taxiway_lights(layer, taxiways, runways, cover, config):
     joined = _joined_taxiways(taxiways, runways)
     pavements = [r.line.buffer(r.width / 2, cap_style="flat") for r in runways]
     for t in sorted(taxiways, key=lambda t: _sort_key(t.key)):
-        if t.key not in joined or ("txe", t.key) in suppressed or not _paved(t.tags):
+        if t.key not in joined or not _paved(t.tags):
             continue
+        span = _span(t.line, layer.bounds)
+        edge = cover.gate(("txe", t.key), TAXI_EDGE_SPACING_M * 1.0, span)
+        centre = cover.gate(("txc", t.key), CENTRE_SPACING_M, span)
         line, count = t.line, 0
         others = [o for o in taxiways if o.key != t.key]
         s = 0.0
@@ -522,6 +632,10 @@ def _taxiway_lights(layer, taxiways, runways, suppressed, config):
             a, b = _tangent(line, max(0.0, s - TAXI_CURVE_WINDOW_M / 2)), _tangent(line, min(line.length, s + TAXI_CURVE_WINDOW_M / 2))
             bend = abs((_bearing(a) - _bearing(b) + 180.0) % 360.0 - 180.0)
             p, d = line.interpolate(s), _tangent(line, s)
+            if edge(s) or centre(s):
+                count += 1
+                s += TAXI_CURVE_SPACING_M if bend > TAXI_CURVE_DEG else TAXI_EDGE_SPACING_M
+                continue
             for side in (1, -1):
                 xy = (p.x - d[1] * side * (t.width / 2 + TAXI_EDGE_OFFSET_M), p.y + d[0] * side * (t.width / 2 + TAXI_EDGE_OFFSET_M))
                 spot = Point(xy)
@@ -534,23 +648,26 @@ def _taxiway_lights(layer, taxiways, runways, suppressed, config):
             s += TAXI_CURVE_SPACING_M if bend > TAXI_CURVE_DEG else TAXI_EDGE_SPACING_M
 
 
-def airfield_lights(runways, taxiways, mapped=(), config=None, bounds=None):
+def airfield_lights(runways, taxiways, mapped=(), config=None, bounds=None, blocked=None):
     """(lights, summary) for the runways [Runway], taxiways [Taxiway] and mapped navigation aids [Mapped] in metres.
     bounds is the area [x0, y0, x1, y1]; a mapped light outside is dropped, a rule's light more than MARGIN_M outside.
     Each light is a dict: id, x, y, kind, bearing (degrees, true), fwd and back (codes of COLOURS), angle (PAPI),
-    status, angle_status. The order and the ids are deterministic."""
-    config = config or {}
+    status, angle_status. The order and the ids are deterministic. `blocked` is {label: [polygon]} in metres (buildings,
+    water): a rule's light never stands on one, nor on the pavement of another runway; each skip is counted in
+    `dropped`."""
+    config = validate_config(config or {})
     runways = sorted(runways, key=lambda r: _sort_key(r.key))
     taxiways = sorted(taxiways, key=lambda t: _sort_key(t.key))
     layer = Layer(bounds)
-    suppressed, mapped_points = _mapped_lights(layer, runways, taxiways, list(mapped), config)
+    suppressed, mapped_points, cover = _mapped_lights(layer, runways, taxiways, list(mapped), config)
     mapped_count = len(layer.lights)
     trees = {kind: STRtree([Point(p) for p in pts]) for kind, pts in mapped_points.items() if pts}
-    ruled = Layer(bounds)
+    ruled = Layer(bounds, blocked, {r.key: r.line.buffer(r.width / 2, cap_style="flat") for r in runways})
     for runway in runways:
         if runway.lit and not runway.ruled:
-            _runway_lights(ruled, runway, suppressed, config)
-    _taxiway_lights(ruled, taxiways, runways, suppressed, config)
+            _runway_lights(ruled, runway, suppressed, cover, bounds, config)
+    ruled.owner = ""
+    _taxiway_lights(ruled, taxiways, runways, cover, config)
     layer.dropped.update(ruled.dropped)
     for light in ruled.lights:
         tree = trees.get(light["kind"])
@@ -630,16 +747,51 @@ def encode(lights, wgs84):
     return rows
 
 
-def light_layer(context, document, to_metric, wgs84):
+def lights_enabled(config):
+    """Whether the `airfield.lights` key leaves the lights on: absent or true, 1; false and 0 turn them off."""
+    value = config.get("lights", True)
+    if isinstance(value, bool) or value in (0, 1):
+        return bool(value)
+    raise ValueError(f"airfield.lights must be true or false (or 1 or 0), not {value!r}")
+
+
+def validate_config(config):
+    """The airfield config, or a ValueError naming the first bad key (`lights`, `papi_deg`, `lit_min_length_m`)."""
+    lights_enabled(config)
+    for key, low, high in (("papi_deg", 0.5, 10.0), ("lit_min_length_m", 1.0, 20000.0)):
+        if key in config:
+            value = config[key]
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+                raise ValueError(f"airfield.{key} must be a number from {low:g} to {high:g}, not {value!r}")
+    return config
+
+
+def blocked_areas(buildings, geography, to_metric):
+    """{label: [polygon in metres]} of the scene's buildings and water surfaces, for the rules' lights to avoid.
+    `buildings` and `geography` are the scene sections (FeatureCollections); `to_metric(lon, lat)` as elsewhere."""
+    from shapely import transform
+    from shapely.geometry import shape
+
+    def metres(feature):
+        geometry = transform(shape(feature["geometry"]), to_metric, interleaved=False)
+        return geometry if geometry.geom_type in ("Polygon", "MultiPolygon") and not geometry.is_empty else None
+
+    water = [f for f in (geography or {}).get("features", []) if f["properties"].get("kind") == "water"]
+    return {"inside a building": [g for f in (buildings or {}).get("features", []) if (g := metres(f))],
+            "in water": [g for f in water if (g := metres(f))]}
+
+
+def light_layer(context, document, to_metric, wgs84, blocked=None):
     """The `airfield_lights` scene layer of an area, or None without an `airfield` block (or with `lights` false):
     {version, columns, kinds, colours, statuses, rows, summary}. See docs/SCENES.md."""
     config = context.config.get("airfield")
-    if not config or config.get("lights") is False:
+    if not config or not lights_enabled(config):
         return None
+    validate_config(config)
     runways, taxiways = area_surfaces(context, document, to_metric)
     mapped = navigation_aids(context, to_metric, document[0])
     (x0, y0), (x1, y1) = to_metric(context.bbox[0], context.bbox[1]), to_metric(context.bbox[2], context.bbox[3])
-    lights, summary = airfield_lights(runways, taxiways, mapped, config, (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)))
+    lights, summary = airfield_lights(runways, taxiways, mapped, config, (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)), blocked)
     if not lights:
         return None
     return dict(version=VERSION, columns=list(COLUMNS), kinds=list(KINDS), colours=list(COLOURS), statuses=list(STATUSES),
