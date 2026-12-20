@@ -57,7 +57,7 @@ class FlightTests(unittest.TestCase):
         self.inventory.write_text(json.dumps({"version": 1, "airports": [airport]}))
         self.base = [
             "flights",
-            "harbor",
+            str(Path(__file__).resolve().parents[1] / "examples" / "harbor" / "area.json"),
             "--airport",
             "ZZZZ",
             "--airports",

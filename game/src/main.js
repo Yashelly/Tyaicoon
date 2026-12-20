@@ -1119,6 +1119,23 @@ async function loadViewer(data, baseUrl) {
   const clock = startClock(clockData,scene,renderer,cascades,hemisphere,lighting,model,render,streaming.advertising,streaming.airfield,showDate);
   if (clock) citySettings.clockReady?.({clock, sceneUrl, surveyMode});
   let fleetPreview, scheduled, displayBodies=[];
+  // Aircraft and paint are optional. A scene without a timetable requests no flight modules.
+  let flights=null,flightError=null;
+  function disableFlights(error) {
+    flightError=String(error?.message??error);
+    console.warn('Flight layer unavailable:',flightError);
+    flights?.dispose();
+    flights=null;
+  }
+  if (clock && data.flight_day && data.airfield_network) {
+    import('./flight-entry.js').then(async ({loadFlightLayer})=>{
+      const layer=await loadFlightLayer({scene,block:data.flight_day,baseUrl,airfields:data.airfield_network,
+        frame:streaming.sceneFrame,datum:data.terrain?.datum_m,elevation:model.elevation,profile,date:clock.serviceDate()});
+      if(discarded) { layer.dispose(); return; }
+      flights=layer;
+      render();
+    }).catch(disableFlights);
+  }
   const ride = !surveyMode && params.get('hud') !== '0' ? createRide({
     controls, camera, reducedMotion, button:element('ride-button'),
     getTransit:()=>scheduled, onStart:()=>detailsView?.close()
@@ -1131,6 +1148,7 @@ async function loadViewer(data, baseUrl) {
     discarded = true;
     visitEffect?.(controls.target, true, performance.now());
     visitEffect = null;
+    flights?.dispose();
     operatingTraffic?.dispose?.();
     base?.stopWorker();
     nearGround?.stopWorkers();
@@ -1334,6 +1352,10 @@ async function loadViewer(data, baseUrl) {
     if (farTraffic) farTraffic.group.visible=traffic.enabled();
     if (farTraffic?.group.visible && farTraffic.frame(camera, clock?.seconds() ?? 43200, sunVector, renderer.domElement.height, time,
       clock?.speed ?? 0) && scenery) { lastFarFrame = time; dirty = true; }
+    if (flights && !yard && (dirty || beat && !clock.paused)) {
+      try { if(flights.frame(camera,clock.localSeconds(),sunVector.y<0,clock.serviceDate())) dirty=true; }
+      catch(error) { disableFlights(error); }
+    }
     // Let a stationary view shed hidden tiles after their grace period, even with the clock stopped.
     if (secrets?.animate(time)) dirty=true;
     if (visitEffect && visitEffect(controls.target, yard || introRun?.active() || !showBuildings.checked, time) === false) visitEffect = null;
@@ -1980,6 +2002,7 @@ async function loadViewer(data, baseUrl) {
 
   async function pickAt(position,refined,padding) {
     if (!surveyMode) return pickInGame(position, refined, null, padding);
+    if (!refined && flights?.pick(position,camera,renderer.domElement,padding)) { selectMesh(null); return; }
     const revision = ++pickRevision;
     ensurePickBVH(pickRoots());  // geometry that appeared since (street space rebuilt, new tiles)
     ray.setFromCamera(position, camera);
@@ -2056,6 +2079,10 @@ async function loadViewer(data, baseUrl) {
     const revision = ++pickRevision;
     if (!refined) pickStats.clicks++;
     let chosen = gameCandidate(position, true, false, refined);
+    if (!refined && flights?.pick(position,camera,renderer.domElement,padding,chosen?.hit?.distance)) {
+      if (selectedFeature) selectMesh(null);
+      return;
+    }
     if (!refined && secrets?.pick(position,padding,chosen)) {
       if (selectedFeature) selectMesh(null);
       goalsApi?.complete('select');
@@ -2706,6 +2733,7 @@ async function loadViewer(data, baseUrl) {
     // Base layer (L0) state and the haze colour (sRGB hex), for check-base.mjs.
     base: () => base ? {...base.stats(), rect: base.rect()} : null,
     hazeColor: () => '#' + scene.fog.color.getHexString(),
+    flights: () => flights?.stats() ?? (flightError ? {error:flightError} : null),
     // Near-ground state (default; null with ?ground=1): tiles attached, class maps loaded, bytes, GPU bytes, atlas size and build time.
     nearGround: () => nearGround?.stats() ?? null,
     // Airfield lights: tiles with lights, lights loaded and drawn, the device cap, draw calls (airfield-lights.js).

@@ -260,7 +260,8 @@ export function airframeGeometry(a, level) {
     }
   }
   if(near) {
-    moving = 1;
+    // The gear attribute carries the local retraction height for each leg.
+    moving = y;
     if(rotor) {
       for(const s of sides) {
         const z=s*.52*D;
@@ -270,6 +271,7 @@ export function airframeGeometry(a, level) {
     } else {
       for(const s of [0,...sides]) {
         const cx=x(s?a.mainGear:a.noseGear), z=s*a.track/2, r=D*(s?.132:.094);
+        moving = s && dash ? nacelles[s<0 ? 0 : 1].cy : s && !light && !atr ? wingY : y-.25*D;
         if(s && atr) {
           const pivot=[cx-.12*D,y-.39*D,s*.52*D];
           rod([cx,r,z],pivot,D*.049,'metal');

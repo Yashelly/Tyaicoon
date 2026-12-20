@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import * as T from 'three';
 import {airframes} from './airframes.js';
+import {aircraftAliases as aliases} from './aircraft-types.js';
 import {airframeGeometry} from './aircraft-geometry.js';
 import {paintAtlas} from './aircraft-paint.js';
 import {parseLiveries, resolveLivery} from './liveries.js';
@@ -8,27 +9,6 @@ import {parseLiveries, resolveLivery} from './liveries.js';
 // Vite imports raw text, never parsing untrusted JSON at bundle time. Node tests supply their own files.
 export const liveries = parseLiveries(import.meta.env
   ? import.meta.glob('../liveries/*.json', {query:'?raw', import:'default', eager:true}) : {});
-// Explicit aliases avoid classifying arbitrary strings by a short prefix.
-const aliases = Object.fromEntries([
-  ['A319', 'A318'],
-  ['A319S', 'A19N'],
-  ['A320S', 'A20N'],
-  ['A321S', 'A21N', 'A321NX'],
-  ['BCS3', 'BCS1', 'A221', 'A223'],
-  ['B738', 'B733', 'B734', 'B735', 'B737', 'B736', 'B739', 'B73H'],
-  ['B38M', 'B37M', 'B39M', 'B3XM'],
-  ['A321', 'B752', 'B753', 'B757'],
-  ['A333', 'A306', 'A310', 'A343', 'A346', 'A388', 'B744', 'B748', 'B762', 'A332', 'A339', 'A338', 'A359', 'A35K', 'B763', 'B764', 'B772', 'B773', 'B77W', 'B788', 'B789', 'B78X'],
-  ['E190', 'E170', 'E175', 'E290', 'E75L', 'E75S'],
-  ['E195', 'E295'],
-  ['AT76', 'AT42', 'AT43', 'AT45', 'AT46', 'AT72', 'AT75', 'AT73', 'ATR72'],
-  ['DH8D', 'DH8A', 'DH8B', 'DH8C', 'Q400', 'DHC8'],
-  ['CRJ9', 'CRJ1', 'CRJ2', 'CRJ7', 'CRJX', 'B712'],
-  ['C25C', 'C25A', 'C25B', 'C25M', 'C56X', 'C680', 'C68A'],
-  ['C172', 'C152', 'C150', 'C182', 'C182T'],
-  ['R44', 'R22', 'R66', 'EC135', 'H135']
-].flatMap(([target, ...keys]) => keys.map(key => [key, target])));
-
 const finiteFloat = n => typeof n === 'number' && Number.isFinite(Math.fround(n));
 export function lookupAircraft(type, airline, catalogue=liveries) {
   const key=typeof type==='string'?type.trim().toUpperCase():'';
@@ -102,23 +82,26 @@ function lightLayer(capacity) {
     }
     positions.needsUpdate=kinds.needsUpdate=true;
   }
-  return {points,write,clock};
+  return {points,write,clock,resize(count){g.setDrawRange(0,count*slots);}};
 }
 
-function batchFor(a,lod,capacity,atlas) {
-  const geometry=airframeGeometry(a,lod);
-  const handles=[], schemes=[];
-  let dirty=false;
-  const state=new T.InstancedBufferAttribute(new Float32Array(capacity*3),3);
-  geometry.setAttribute('aircraftState',state);
+// The single-model catalogue and the mixed day use identical gear and paint shaders.
+export function aircraftMaterial(combined) {
   const material=new T.MeshStandardMaterial({map:new T.Texture(),side:T.DoubleSide,roughness:.58,metalness:.09});
-  // Clip whole gear triangles for retracted gear, including the shadow pass.
+  // Retract in model space before applying either instance or mixed-fleet poses.
   const depth=new T.MeshDepthMaterial({depthPacking:T.RGBADepthPacking,side:T.DoubleSide});
   for(const m of [material,depth]) m.onBeforeCompile=shader=>{
-    shader.vertexShader='attribute float gear; attribute vec3 aircraftState;\n'+shader.vertexShader
+    if (combined) combined(shader);
+    else shader.vertexShader='attribute vec3 aircraftState;\n'+shader.vertexShader;
+    shader.vertexShader='attribute float gear;\n'+shader.vertexShader
+      .replace('#include <begin_vertex>',`#include <begin_vertex>
+        if (gear > 0.) transformed.y = mix(gear, transformed.y, aircraftState.x);`)
       .replace('#include <project_vertex>',`#include <project_vertex>
-        if (gear > aircraftState.x) gl_Position = vec4(2.,2.,2.,1.);`);
+        ${combined && m===material ? 'gl_Position.z = min(gl_Position.z, gl_Position.w * .9999999);' : ''}
+        if (gear > 0. && aircraftState.x <= 0.) gl_Position = vec4(2.,2.,2.,1.);`);
     if(m===material) {
+      // Operational aircraft are cleared before use, including wings and engines.
+      shader.fragmentShader='#define SNOW_CLEARED\n'+shader.fragmentShader;
       // Only the two fin faces occupy these UV rectangles. Solve the beam in fin-local coordinates
       // before selecting the paint row so both sides and every airline use the same light field.
       shader.vertexShader='varying vec3 finLight;\n'+shader.vertexShader.replace('#include <uv_vertex>',`#include <uv_vertex>
@@ -142,6 +125,16 @@ function batchFor(a,lod,capacity,atlas) {
         }`);
     }
   };
+  return {material,depth};
+}
+
+function batchFor(a,lod,capacity,atlas) {
+  const geometry=airframeGeometry(a,lod);
+  const handles=[], schemes=[];
+  let dirty=false;
+  const state=new T.InstancedBufferAttribute(new Float32Array(capacity*3),3);
+  geometry.setAttribute('aircraftState',state);
+  const {material,depth}=aircraftMaterial();
   const mesh=new T.InstancedMesh(geometry,material,capacity);
   mesh.customDepthMaterial=depth;
   mesh.count=0;
@@ -184,13 +177,15 @@ function batchFor(a,lod,capacity,atlas) {
   };
 }
 
-export function createAircraftLayer({capacity=40,catalogue=liveries,atlas=paintAtlas}={}) {
+export function createAircraftLayer({capacity=40,catalogue=liveries,atlas=paintAtlas,bodies=null,lamps=lightLayer,reuseHandles=false}={}) {
   const group=new T.Group(), batches=new Map(), active=[];
-  const light=lightLayer(capacity);
+  const light=lamps(capacity);
   group.add(light.points);
+  if(bodies) group.add(bodies.mesh);
   const pivot=new T.Vector3(), rotation=new T.Euler(), q=new T.Quaternion(), unit=new T.Vector3(1,1,1);
   let night=false;
   function upload(h) {
+    if(bodies) { bodies.update(h); light.write(h); return; }
     const {batch,slot,matrix,gear,paint}=h;
     batch.mesh.setMatrixAt(slot,matrix);
     batch.mesh.instanceMatrix.needsUpdate=true;
@@ -199,6 +194,7 @@ export function createAircraftLayer({capacity=40,catalogue=liveries,atlas=paintA
     light.write(h);
   }
   function detach(h) {
+    if(bodies) { bodies.invalidate(); return; }
     const {batch,slot}=h, last=batch.handles.pop();
     if(h!==last) {
       batch.handles[slot]=last;
@@ -213,6 +209,7 @@ export function createAircraftLayer({capacity=40,catalogue=liveries,atlas=paintA
     }
   }
   function attach(h,lod) {
+    if(bodies) { h.batch=bodies.template(h.airframe,lod); bodies.invalidate(); upload(h); return; }
     const key=h.airframe.type+'/'+lod;
     if(!batches.has(key)) {
       const batch=batchFor(h.airframe,lod,capacity,atlas);
@@ -228,16 +225,36 @@ export function createAircraftLayer({capacity=40,catalogue=liveries,atlas=paintA
     upload(h);
   }
   let disposed=false;
-  function createAircraft(type,airline,lod='near') {
+  const emptyLights=Object.freeze({});
+  const pool=reuseHandles?Array.from({length:capacity},makeHandle):null;
+  function createPreparedAircraft(descriptor,lod='near') {
     if(disposed || active.length>=capacity) return null;
-    const h={...lookupAircraft(type,airline,catalogue),index:active.length,matrix:new T.Matrix4(),gear:true,lights:{}};
+    const h=pool?pool.pop():makeHandle();
+    h.descriptor=descriptor;
+    h.airframe=descriptor.airframe;
+    h.livery=descriptor.livery;
+    h.index=active.length;
+    h.matrix.identity();
+    h.gear=true;
+    h.lights=emptyLights;
+    h.paint=undefined;
     active.push(h);
-    light.points.geometry.setDrawRange(0,active.length*slots);
+    light.resize(active.length);
     light.points.visible=true;
-    attach(h,['near','mid','far'].includes(lod)?lod:'near');
-    return {
-      airframe:h.airframe,livery:h.livery,
-      setPose(position,heading=0,pitch=0,roll=0) {
+    attach(h,lod==='near'||lod==='mid'||lod==='far'?lod:'near');
+    return h.handle;
+  }
+  function createAircraft(type,airline,lod) {
+    return createPreparedAircraft(lookupAircraft(type,airline,catalogue),lod);
+  }
+  // The scheduled layer only keeps an acquired handle while it is visible.
+  // Catalogue callers retain the normal permanently disposed handles.
+  function makeHandle() {
+    const h={index:-1,matrix:new T.Matrix4()};
+    h.handle={
+      get airframe() { return h.airframe; },
+      get livery() { return h.livery; },
+      setPose(position,heading=0,pitch=0,roll=0,gear,lights) {
         if(h.index<0) return;
         const array = Array.isArray(position) || (ArrayBuffer.isView(position) && !(position instanceof DataView));
         if (!array && (position === null || typeof position !== 'object')) return;
@@ -246,6 +263,9 @@ export function createAircraftLayer({capacity=40,catalogue=liveries,atlas=paintA
         const z = array ? position[2] : position.z;
         if (!finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) ||
             !finiteFloat(heading) || !finiteFloat(pitch) || !finiteFloat(roll)) return;
+        // The schedule supplies all pose channels in one upload.
+        if(gear!==undefined) h.gear=Math.min(1,Math.max(0,Number(gear)));
+        if(lights!==undefined) h.lights=lights;
         pivot.set(x,y,z);
         // Heading clockwise from north (-Z), pitch nose up, roll right wing down. All radians.
         rotation.set(-roll,-Math.PI/2-heading,-pitch,'YZX');
@@ -254,19 +274,21 @@ export function createAircraftLayer({capacity=40,catalogue=liveries,atlas=paintA
       },
       setGear(down) {
         if(h.index<0) return;
-        h.gear=!!down;
+        h.gear=typeof down==='number' && Number.isFinite(down) ? Math.min(1,Math.max(0,down)) : Number(!!down);
+        if(bodies) { bodies.update(h); return; }
         h.batch.state.setX(h.slot,Number(h.gear));
         h.batch.state.needsUpdate=true;
       },
       setLights(state) {
         if(h.index<0) return;
         h.lights=state===true?{navigation:true,beacon:true,strobe:true,landing:true,logo:true}:state||{};
+        if(bodies) { bodies.update(h); light.write(h); return; }
         h.batch.state.setZ(h.slot,h.lights.logo ? 1 : 0);
         h.batch.state.needsUpdate=true;
         light.write(h);
       },
       setLevel(level) {
-        if(h.index<0 || h.batch.lod===level || !['near','mid','far'].includes(level)) return;
+        if(h.index<0 || h.batch.lod===level || (level!=='near' && level!=='mid' && level!=='far')) return;
         detach(h); attach(h,level);
       },
       dispose() {
@@ -276,16 +298,19 @@ export function createAircraftLayer({capacity=40,catalogue=liveries,atlas=paintA
         if(last!==h) {
           active[h.index]=last;
           last.index=h.index;
+          if(bodies) bodies.update(last);
           light.write(last);
         }
         h.index=-1;
+        if(pool) pool.push(h);
         light.points.visible=active.length>0;
-        light.points.geometry.setDrawRange(0,active.length*slots);
+        light.resize(active.length);
       }
     };
+    return h;
   }
-  return {group,createAircraft,
-    setTime(seconds) { light.clock.value=seconds; },
+  return {group,createAircraft,createPreparedAircraft,
+    setTime(seconds) { light.clock.value=seconds; bodies?.commit(active); },
     setNight(value) {
       night=!!value;
       for(const b of batches.values()) if(b.lod==='far') b.mesh.material.color.setScalar(night ? .42 : 1);
@@ -297,6 +322,7 @@ export function createAircraftLayer({capacity=40,catalogue=liveries,atlas=paintA
       active.length=0;
       for(const b of batches.values()) b.dispose();
       batches.clear();
+      bodies?.dispose();
       light.points.geometry.dispose();
       light.points.material.dispose();
       group.clear(); group.removeFromParent();
