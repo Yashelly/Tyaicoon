@@ -248,3 +248,34 @@ test('a tile that arrived has all its tries again on the next visit', async () =
     manager.dispose();
   }
 });
+
+test('a tile counts from where its content reaches, not only from its square', async () => {
+  const tiles = [0, 1].map(column => ({column, row: 0, file: column + '.json', bytes: 10}));
+  // A street of the second tile (x 500..1000) runs back to about x 220, into the view of a camera over the first.
+  tiles[1].content_bounds = [.002, -.0045, .009, 0];
+  for (const [content_bounds, expected] of [[undefined, 1], [tiles[1].content_bounds, 2]]) {
+    const {manager, move} = fixture({manifest: {version: 3, kind: 'city-tiles', origin: [0,0], bbox: [-.01,-.01,.01,.01],
+      tile_size_m: 500, tiles: [tiles[0], {...tiles[1], content_bounds}]}});
+    await move(250, 0);
+    assert.equal(manager.stats().built, expected);
+    assert.deepEqual(manager.records.get('1,0').square, [500, 0, 1000, 500]);
+    manager.dispose();
+  }
+});
+
+test('a parent that may not be drawn still opens for a child that reaches near', () => {
+  const tiles = [0, 1, 2, 3, 4].map(column => ({column, row: 0, file: column + '.json', bytes: 10}));
+  tiles[2].content_bounds = [.002, -.0045, .014, 0];
+  const camera = new THREE.PerspectiveCamera(42, 1, 1, 5000), target = new THREE.Vector3(250, 0, 250);
+  camera.position.set(250, 100, 251);
+  camera.lookAt(target);
+  camera.updateMatrixWorld(true);
+  camera.userData.viewportHeight = 1000;
+  for (const maxParentLevel of [0, 1]) {
+    const {manager} = fixture({maxParentLevel, ceilingBytes: 192 * 2 ** 20,
+      manifest: {version: 3, kind: 'city-tiles', origin: [0,0], bbox: [-.02,-.02,.02,.02], tile_size_m: 500, tiles},
+      builder: {prefetch() {}, build() {}, buildParent() {}}});
+    assert.deepEqual(manager.prefetchFor(camera, target, 700), ['0,0', '2,0']);
+    manager.dispose();
+  }
+});
