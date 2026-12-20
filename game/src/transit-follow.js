@@ -49,8 +49,10 @@ export function createTransitFollow(index, options = {}) {
   const lastMetre = trip => data.patterns[trip[4]].matches.at(-1)?.[0] ?? 0;
   const firstMetre = trip => data.patterns[trip[4]].matches[0]?.[0] ?? 0;
   const lengthOf = trip => index.body(trip)?.length ?? 12;
-  const depart = trip => trip[5][1];
-  const arrive = trip => trip[5].at(-2);
+  // A live trip (liveShiftedIndex) departs and arrives its delay later.
+  const shift = trip => index.shift?.(trip[0]) ?? 0;
+  const depart = trip => trip[5][1] + shift(trip);
+  const arrive = trip => trip[5].at(-2) + shift(trip);
 
   // The scene certifies centres whose entire bus footprint fits the drawn carriageway. Each shape's rows are
   // [first centre metre, last centre metre, maximum body length], for the standard lane offset and bay width.
@@ -373,6 +375,8 @@ export function createTransitFollow(index, options = {}) {
     for (let i = lo; i < layovers.length && layovers[i].start <= t + (approaches ? 80 : 25); i++) {
       const l = layovers[i];
       if (t >= l.end || l.end <= l.start) continue;
+      // A scheduled layover does not hold a trip running at its live time: that trip drives to the end of its shape.
+      if (shift(l.from) || shift(l.to)) continue;
       live.push(l);
       if(t<l.start)approaching.set(l.from[0],null);
       else { inLayover.add(l.from[0]); inLayover.add(l.to[0]); }
@@ -926,6 +930,25 @@ export function createTransitFollow(index, options = {}) {
   }
   const betweenTrips = trip => Boolean(ticks?.a.shown.get(trip[0])?.layover);
   return {active, state: stateAt, advance, ready, tick, stats, warm, events, hiddenByHub, options: o, blocks: byBlock.size, hubOf, hubKey, layovers, xz, betweenTrips};
+}
+
+// The index with live delays (seconds, late positive, by trip id; transit-live.js): a trip in `delays` runs its plan
+// `delay` seconds late, so the follower, its leaders and the cars of the bubble meet the vehicle where the feed puts
+// it. The map is read on every call; an empty map is the timetable.
+export function liveShiftedIndex(index, delays) {
+  const shift = id => delays.get(id) ?? 0;
+  return {...index, shift,
+    state: (trip, time) => index.state(trip, time - shift(trip[0])),
+    active(time) {
+      const trips = index.active(time);
+      if (!delays.size) return trips;
+      const list = trips.filter(trip => !delays.has(trip[0]));
+      for (const [id, delay] of delays) {
+        const trip = index.byId.get(id), at = time - delay;
+        if (trip && at >= trip[5][0] && at < trip[5].at(-1)) list.push(trip);
+      }
+      return list.sort((a, b) => a[5][0] + shift(a[0]) - b[5][0] - shift(b[0]) || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    }};
 }
 
 // The index the timetable path uses with the flag: same as `index` except active() and state(), which follow.

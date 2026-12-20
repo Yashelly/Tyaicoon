@@ -3,7 +3,7 @@ import {buildNetwork,buildNetworkSliced,displayNetwork,clamp,stopInset} from './
 import {createDrivers} from './traffic-drivers.js';
 import {laneOccupancy,networkService,scheduledLeaders} from './traffic-transit-occupancy.js';
 import {pointAlong,serviceIndex} from './transit-service.js';
-import {followIndex} from './transit-follow.js';
+import {followIndex,liveShiftedIndex} from './transit-follow.js';
 import {createFollowTransit} from './transit-follow-traffic.js';
 import {createTrafficFrames} from './traffic-frames.js';
 import {SETBACK_VERSION} from './transit-stop-clearance.js';
@@ -221,6 +221,14 @@ export function createTrafficState(raw,profile,date,worker=null,setbacks=null,{r
   }
   // carBubble + transitFollow: the bubble's transit is the timetable vehicle of transit-follow.js (never lane-simulated).
   let followTransit=undefined;
+  // Live delays (seconds, by trip id) of the trips a fresh feed reports: the bubble's transit runs them late, so cars
+  // queue behind the vehicle the view draws. Empty when the feed expires: the timetable again, with the same cars.
+  const liveDelays=new Map();
+  function setLiveDelays(entries){
+    if(worker){worker.postMessage({type:'live',delays:entries});return;}
+    liveDelays.clear();
+    for(const [id,delay] of entries)if(Number.isFinite(delay) && delay)liveDelays.set(id,delay);
+  }
   let local=worker?null:makeDrivers();
   let localSample=null,localRevision=0,sent=null,timeLapse=false,requested=null;
   let localCarsTime=NaN,localCarsDrivers=null,localCars=[],bubbleCenter=null,viewCenter=null;
@@ -289,7 +297,7 @@ export function createTrafficState(raw,profile,date,worker=null,setbacks=null,{r
       leaders=Object.assign(()=>[],{holdSetback:shippedTransitSetback(setbacks)});
     }else leaders=scheduledLeaders(bubbleLanePaths?part:service,models,{net,covered,transitLeg,maxLegDelay:Infinity,setbacks,lanePaths});
     if(net.limits?.carBubble && net.limits?.transitFollow)
-      followTransit=createFollowTransit(followIndex(serviceIndex(bubbleLanePaths?part:service,null,models),{...movement,warmUp:false,sliceMs:0}),net,
+      followTransit=createFollowTransit(followIndex(liveShiftedIndex(serviceIndex(bubbleLanePaths?part:service,null,models),liveDelays),{...movement,warmUp:false,sliceMs:0}),net,
         {carsLead:net.limits?.bubbleBusHeld!==false,aheadSeconds:net.limits?.bubbleSweepS??8,laneSequences:bubbleLanePaths});
     local=makeDrivers();localSample=null;
     if(bubbleCenter)local.setBubble(net.unproject(...bubbleCenter),radius);
@@ -475,7 +483,7 @@ export function createTrafficState(raw,profile,date,worker=null,setbacks=null,{r
     }
     return result;
   }
-  return {net,covered,coverage:geometry,transitLeg,lanePaths,attachService,setDisplayBodies,carsAt,carsForView,request,displayTime,walkers,transitPose,
+  return {net,covered,coverage:geometry,transitLeg,lanePaths,attachService,setLiveDelays,setDisplayBodies,carsAt,carsForView,request,displayTime,walkers,transitPose,
     headAspect:displayOnly?(id,t)=>frames.street(t)?.heads[id]??null:net.headAspect,
     dispose:()=>worker?.terminate(),
     get transitFrame(){return transitFrameFor();},

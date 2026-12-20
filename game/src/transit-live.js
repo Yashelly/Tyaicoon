@@ -345,6 +345,8 @@ export function liveTransit({url,index,clock,interval=15000,stale=120,reach=60,w
       return {vehicle:c.vehicle.label??c.vehicle.id,delay:c.delay,reported:Boolean(c.reported),
         text:'Live position'+(c.byRoute?' (matched by route)':'')+' · '+(minutes>0?minutes+' min late':minutes<0?-minutes+' min early':'on time')+' · '+how};
     },
+    // The delay a trip is drawn at (eased, as in roster), or null without a fresh report: for the follow camera.
+    shownDelay(id){return fresh() ? shown.get(id) ?? null : null;},
     // The live delay of a trip for predicted times (the stop board), or null: {delay, reported} while the feed is fresh.
     // A trip update adds {cancelled} and {skipped: stop ids or sequences} and marks a delay without a vehicle {predicted}.
     delayOf(id){

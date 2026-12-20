@@ -28,7 +28,11 @@ export async function streetTransit({data,baseUrl,scene,model,roads,camera,contr
   };
   const live=realtime?.url && !repeatable ? liveTransit({url:new URL(realtime.url,new URL(baseUrl,location.href)).href,index,clock,
     interval:Math.max(realtime.interval??15,liveMinInterval)*1000,hideUnreported:Boolean(realtime.hideUnreported),area:areaAround}).start() : null;
-  const panel=transitControls(index,ref,clock,null,(trip,time)=>transitStateWithTraffic(index,trip,time,traffic));
+  // The followed vehicle is the one drawn: a reported trip at its live delay.
+  const panel=transitControls(index,ref,clock,null,(trip,time)=>{
+    const delay=live?.shownDelay(trip[0]);
+    return delay==null ? transitStateWithTraffic(index,trip,time,traffic) : transitStateWithTraffic(index,trip,time-delay,traffic,time);
+  });
   const assets=new Map(), focus=new Vector3();
   const deckList=()=>(typeof roads==='function'?roads():roads).filter(f=>f.properties.deck_axis && f.geometry.type==='Polygon');
   let decks=deckList();
@@ -78,6 +82,20 @@ export async function streetTransit({data,baseUrl,scene,model,roads,camera,contr
   const farSpec=new Map(), formOf=new Map();  // formOf: trip id -> the form it was drawn in last ('model', 'box', 'speck')
   let drawnStates=[],drawnIds=new Set(),lastStats=null;
   const position=new Vector3(),viewPoint=new Vector3(),boxMatrix=new Matrix4();
+  // The live delays of the reported trips go to the lane simulation (whole seconds, only when they change), so the
+  // cars of the bubble queue behind the bus where it is drawn; none once the feed has expired.
+  let sharedDelays='';
+  function shareLiveDelays(rows,time){
+    if(!traffic?.setLiveDelays)return;
+    const entries=[];
+    for(const row of rows)if(row.live){
+      const delay=Math.round(time-row.time);
+      if(delay)entries.push([row.trip[0],delay]);
+    }
+    const key=entries.map(e=>e.join(':')).join(',');
+    if(key===sharedDelays)return;
+    sharedDelays=key;traffic.setLiveDelays(entries);
+  }
   function tick(now) {
 
     const clockTime=clock.seconds(),vehicleTime=trafficDisplayTime?.()??clockTime;
@@ -121,13 +139,16 @@ export async function streetTransit({data,baseUrl,scene,model,roads,camera,contr
     const roster=[...shownRoster.filter(simulatedTrip),...active.filter(trip=>!simulatedTrip(trip))];
     // With a fresh live feed: reported vehicles at their delay, and the timetable only for modes it does not report.
     const rows=live?.roster(roster,time) ?? roster.map(trip=>({trip}));
+    shareLiveDelays(rows,time);
     for (const {trip,time:liveTime,live:reported} of rows) {
       if (!routeNear(trip,eye.x,eye.z,reach) && !index.follow?.betweenTrips(trip)) continue;
       const simulated=!reported && simulatedTrip(trip);
       // Not drawn until the snapshots carry it (startup, or a trip that has just begun).
       if (simulated && !traffic.transitPose(trip[0],vehicleTime)) continue;
       const tripTime=reported?liveTime:simulated?vehicleTime:time;
-      const state=transitStateWithTraffic(index,trip,tripTime,simulated || traffic?.bubbleLanePaths ? traffic : null);
+      // A reported trip on the bubble's lanes: its snapshots are at the simulation's time, which runs it late too.
+      const state=transitStateWithTraffic(index,trip,tripTime,simulated || traffic?.bubbleLanePaths ? traffic : null,
+        reported?vehicleTime:tripTime);
       if (!state?.xy) continue;
       const [lon,lat]=state.xy;
       if (lon<west || lon>east || lat<south || lat>north) continue;
