@@ -1,0 +1,22 @@
+{
+  "code": "BTI",
+  "name": "airBaltic",
+  "status": "Observed",
+  "date": "2026-12-20",
+  "reference": "https://airlinegeeks.com/2026/03/27/livery-of-the-week-airbaltic/",
+  "base": "#f3f4f2",
+  "belly": "#e1e3df",
+  "tail": "#78be20",
+  "tailShape": "sweep",
+  "accent": "#78be20",
+  "engine": "#78be20",
+  "winglet": "#78be20",
+  "title": {
+    "text": "airBaltic",
+    "color": "#183739",
+    "weight": 700,
+    "x": 0.16,
+    "y": 0.32,
+    "size": 0.24
+  }
+}

@@ -81,7 +81,8 @@ function startPageScript(postcard, clock) {
   let code = null;
   return {
     name: 'start-page',
-    async transformIndexHtml() {
+    async transformIndexHtml(html, context) {
+      if (context.path.endsWith('/aircraft.html')) return;
       if (!code) {
         const root = dirname(fileURLToPath(import.meta.url));
         const configs = join(root, '..', 'configs');
@@ -150,6 +151,7 @@ export default defineConfig(({command}) => {
   const clock = manifest?.clock;
   const initialClock = clock && {timeZone:clock.timeZone,date:clock.date,latitude:clock.latitude,longitude:clock.longitude};
   return {
+    build: {rollupOptions: {input: {index: 'index.html', aircraft: 'aircraft.html'}}},
     server: {host:'127.0.0.1'},
     // Keep worker URLs relative to the installed package in development.
     optimizeDeps: {exclude:['three-mesh-bvh']},

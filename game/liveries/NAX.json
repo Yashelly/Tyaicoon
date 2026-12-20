@@ -1,0 +1,32 @@
+{
+  "code": "NAX",
+  "name": "Norwegian Air Shuttle",
+  "status": "Observed",
+  "date": "2026-12-20",
+  "reference": "https://airlinersgallery.smugmug.com/Airlines-Europe-1/Airlines-Norway/Norwegian-Air-Shuttle/i-Kxgkc5W",
+  "base": "#f3f3f0",
+  "belly": "#dfe2e4",
+  "tail": "#173759",
+  "tailShape": "split",
+  "accent": "#d82939",
+  "engine": "#d5d9dc",
+  "winglet": "#173759",
+  "title": {
+    "text": "norwegian.com",
+    "color": "#c71e31",
+    "weight": 700,
+    "x": 0.16,
+    "y": 0.32,
+    "size": 0.24
+  },
+  "cheatline": {
+    "color": "#173759",
+    "y": 0.62,
+    "width": 0.035
+  },
+  "nose": {
+    "color": "#d82939",
+    "to": 0.12,
+    "slant": -0.035
+  }
+}
