@@ -20,6 +20,7 @@ import {createTileLighting} from './tile-lighting.js';
 import {installStaticRanges} from './static-ranges.js';
 import {createOutdoorAdvertising} from './outdoor-advertising.js';
 import {createAirfieldLights} from './airfield-lights.js';
+import {createAirfieldObjects} from './airfield-objects.js';
 import {createBusinessSigns, signsMode} from './business-signs.js';
 import {sharedUploads, needsTextureUpload, requestFrame, setUploadRenderer, SLICE_BYTES, textureUploader} from './gpu-upload.js';
 import {compileTile, tileGeometryUploader, tileTextures} from './gpu-streaming.js';
@@ -1795,6 +1796,11 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
   // Airfield lights (airfield-lights.js): one point layer for every loaded leaf, lit by the clock's night.
   const airfield = createAirfieldLights({scene, manifest, project: frame.project, render: () => render(), profile: globalThis.__deviceProfile,
     elevation: (x, z) => model.elevation(x, z)});
+  // Airfield objects (airfield-objects.js): tower, masts, bridges, fence and ground vehicles; the clock's night drives both layers.
+  const airfieldObjects = createAirfieldObjects({scene, manifest, project: frame.project, render: () => render(), profile: globalThis.__deviceProfile,
+    elevation: (x, z) => model.elevation(x, z)});
+  const lightsNight = airfield.setNight;
+  airfield.setNight = value => { lightsNight(value); airfieldObjects.setNight(value); };
   // Pre-upload and pre-compile before a tile is shown (setRenderer gives the renderer; until then tiles show
   // as soon as they are built).
   let gpu = null;
@@ -1882,6 +1888,8 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
       if (event.type === 'added') model.adopt(result);
       if (event.type === 'added') airfield.add(event.record);
       if (event.type === 'removed') airfield.remove(event.record);
+      if (event.type === 'added') airfieldObjects.add(event.record);      // before the street lighting reads the lamps: masts lend their pools
+      if (event.type === 'removed') airfieldObjects.remove(event.record);
       if (lighting && event.type === 'added') lighting.add(event.record);
       if (lighting && event.type === 'removed') lighting.remove(event.record);
       for (const listener of listeners) listener(event);
@@ -1941,7 +1949,7 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
     scene.add(proxy);
   }
   return {
-    manager, model, root, sceneFrame: frame, lighting, advertising, signs, airfield,
+    manager, model, root, sceneFrame: frame, lighting, advertising, signs, airfield, airfieldObjects,
     v1Scene: manifest.wrapped ? manifest.tiles[0].scene : null,
     builder,
     onChange: listener => listeners.push(listener),

@@ -103,6 +103,7 @@ const vertical = new THREE.Vector3(0, 1, 0),
   a = new THREE.Vector3(),
   b = new THREE.Vector3();
 export function lampParts(f, {project, elevation, decks}, put, paint) {
+  if (f.properties.poolOnly) put = null;       // a light with no pole of its own (an airfield mast, airfield-objects.js): the pool only
   const p = f.properties,
     h = p.height,
     [x, z] = project(f.geometry.coordinates);
