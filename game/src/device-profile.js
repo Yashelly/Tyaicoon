@@ -51,6 +51,8 @@ export const PROFILES = Object.freeze({
     idleFrames: Object.freeze({afterMs: 1500, nearMetres: 300, nearMs: 50, farMs: 100}),
     leanTiles: false,                 // drop CPU copies only Survey reads (height-mode colours)
     airfieldLights: 12000,            // airfield lights drawn at most, one draw call whatever the airfield (airfield-lights.js)
+    airfieldObjects: 3000,            // airfield object instances drawn at most: tower, masts, bridges, fence, then ground vehicles last (airfield-objects.js)
+    airfieldMastPools: 24,            // floodlight masts that also light the ground at night (airfield-objects.js)
     traffic: true,                    // road traffic simulation and vehicles
     transit: true,                    // scheduled public transport
     trafficCheckpointMb: 16,          // rewind checkpoints of the lane simulation, by their measured cost (REPORT.md 21, 25)
@@ -100,6 +102,8 @@ export const PROFILES = Object.freeze({
     transitNearCapacity: 10,
     leanTiles: true,
     airfieldLights: 4000,
+    airfieldObjects: 1200,
+    airfieldMastPools: 8,
     traffic: true,
     transit: true,
     trafficCheckpointMb: 4,
@@ -144,6 +148,8 @@ export const PROFILES = Object.freeze({
     transitNearCapacity: 6,
     leanTiles: true,
     airfieldLights: 1500,
+    airfieldObjects: 400,
+    airfieldMastPools: 4,
     traffic: false,
     transit: false,
     massing: Object.freeze({pixelTarget: 24, radiusMin: 3000, radiusPerDistance: 3, workers: 1, inFlight: 2, hazeCap: 0.6}),

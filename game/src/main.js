@@ -2710,6 +2710,8 @@ async function loadViewer(data, baseUrl) {
     nearGround: () => nearGround?.stats() ?? null,
     // Airfield lights: tiles with lights, lights loaded and drawn, the device cap, draw calls (airfield-lights.js).
     airfieldLights: () => streaming.airfield.stats(),
+    // Airfield objects: rows, instances drawn, the device cap, draw calls, triangles, mast pools (airfield-objects.js).
+    airfieldObjects: () => streaming.airfieldObjects.stats(),
     loadSteps: () => loadSteps.map(entry => ({...entry})),
     // Where a stop's marker belongs on the screen (CSS px, page coordinates): over its own shelter or sign, whatever stands in front of it.
     stopAnchor: id => {

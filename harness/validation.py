@@ -44,6 +44,18 @@ def validate_scene(scene, *, check_json=True):
                 0 <= fwd < len(lights["colours"]) and 0 <= back < len(lights["colours"])
             ):
                 raise ValueError(f"Invalid airfield light {row[0]}")
+    if objects := scene.get("airfield_objects"):
+        ids = set()
+        for row in objects["rows"]:
+            if len(row) != len(objects["columns"]) or not row[0] or row[0] in ids:
+                raise ValueError(f"Malformed or duplicate airfield object row: {row[:1]}")
+            ids.add(row[0])
+            lon, lat, kind, heading = row[1:5]
+            status, param_status = row[-2:]
+            if not all(math.isfinite(v) for v in (lon, lat, heading)) or not 0 <= kind < len(objects["kinds"]) or not (
+                0 <= status < len(objects["statuses"]) and 0 <= param_status < len(objects["statuses"])
+            ):
+                raise ValueError(f"Invalid airfield object {row[0]}")
     if check_json:
         json.dumps(scene, allow_nan=False)
 

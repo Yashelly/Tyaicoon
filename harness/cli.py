@@ -210,6 +210,10 @@ def _build_locked(args, config, directory):
         kinds = ", ".join(f"{kind} {count}" for kind, count in lights["byKind"].items())
         statuses = ", ".join(f"{count} {status}" for status, count in lights["byStatus"].items())
         print(f"Airfield lights: {lights['count']} ({kinds}); {statuses}")
+    if objects := scene["metrics"].get("airfield_objects"):
+        kinds = ", ".join(f"{kind} {count}" for kind, count in objects["byKind"].items())
+        statuses = ", ".join(f"{count} {status}" for status, count in objects["byStatus"].items())
+        print(f"Airfield objects: {objects['count']} ({kinds}); {statuses}")
     print(path)
     if args.tiles:
         bundle = directory.with_name(directory.name + "-tiles")
