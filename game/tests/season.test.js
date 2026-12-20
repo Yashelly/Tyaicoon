@@ -190,3 +190,22 @@ test('clock paints advance the city date at midnight', () => {
     delete globalThis.window;
   }
 });
+
+test('a weather report equal to the calendar outlives midnight and ends with the season', () => {
+  const show = followSeasons(new URLSearchParams());
+  show('2026-02-15');
+  assert.equal(weather.snow, 1);
+  setWeather({snow: 1});
+  show('2026-02-16');
+  assert.equal(weather.snow, 1, 'a report of the amount already shown');
+  setWeather({snow: 0});
+  setWeather({snow: snowCover(77)});
+  show('2026-02-17');
+  show('2026-02-18');
+  assert.equal(weather.snow, snowCover(77), 'a second report that meets the calendar');
+  show('2026-03-15');
+  assert.equal(weather.snow, 0, 'the new season starts from the calendar');
+  show('2026-12-01');
+  show('2026-12-02');
+  assert.equal(weather.snow, snowCover(1), 'without a report the calendar runs on');
+});

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import {civilParts, clockFormatter, TIME_PARAMETER, validDate} from './start-time.js';
 import {setFoliage} from './foliage.js';
-import {setWeather, weather} from './weather.js';
+import {setDefaultWeather} from './weather.js';
 
 const defaults = {spring: '03-15', summer: '06-01', autumn: '09-15', winter: '12-01'};
 export const SEASONS = Object.keys(defaults);
@@ -96,7 +96,7 @@ export function followSeasons(params, starts = defaults) {
   const forced = SEASONS.includes(chosen) ? chosen : fixedView(params) && !validDate(date) ? 'summer' : null;
   const input = params.get('snow')?.trim();
   const override = input && Number.isFinite(Number(input)) ? Number(input) : null;
-  let previous, lastSnow, lastSeason;
+  let previous, lastSeason;
   return cityDate => {
     const day = cityDate ?? (validDate(date) ? date : civilParts(Date.now(), clockFormatter()).date);
     const shown = forced ? seasonDay(forced, day, starts) : day;
@@ -105,11 +105,8 @@ export function followSeasons(params, starts = defaults) {
     const degrees = degreesOn(shown, starts);
     const {season} = degrees;
     setFoliage(degrees);
-    // Keep a host's manual weather until the season changes. URL cover stays pinned.
-    if (override !== null || lastSeason !== season || weather.snow === lastSnow) {
-      setWeather({snow: override ?? degrees.snow});
-      lastSnow = weather.snow;
-    }
+    // A host's report stays until the season changes. URL cover stays pinned.
+    setDefaultWeather({snow: override ?? degrees.snow}, {replaceReport: override !== null || lastSeason !== season});
     lastSeason = season;
   };
 }
