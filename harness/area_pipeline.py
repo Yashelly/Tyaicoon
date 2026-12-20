@@ -173,6 +173,23 @@ def assemble(context, slots, args):
         slots["clock"] = dict(latitude=(s + n) / 2, longitude=(w + e) / 2) | clock
 
 
+@stage("airfield-lights", version=2, reads=("metrics", "buildings", "geography"), writes=("metrics", "airfield_lights"))
+def airfield_lights(context, slots, args):
+    """Runway, taxiway and approach lights and PAPI of an area with an `airfield` block (harness/airfield_lights.py)."""
+    if not context.config.get("airfield"):
+        return
+    from .airfield_lights import blocked_areas, light_layer
+    from .buildings import projection
+    from .geography_osm import area_document
+
+    metres, wgs84 = projection(context.bbox)
+    layer = light_layer(context, area_document(context), metres, wgs84,
+                        blocked_areas(slots["buildings"], slots["geography"], metres))
+    if layer:
+        slots["metrics"]["airfield_lights"] = layer.pop("summary")
+        slots["airfield_lights"] = layer
+
+
 @stage("architecture", version=2, reads=(ALL,), writes=(ALL,))
 def architecture(context, slots, args):
     from .architecture import compile_architecture
@@ -268,7 +285,10 @@ def scene_of(state, config):
     scene = {key: value for key, value in state.items() if not key.startswith("_")}
     lanes = state.get("_lanes")
     if config["source"]["status"] == "Synthetic":
+        legend = (scene.get("airfield_lights") or {}).get("statuses")      # rows index it: it must stay three words
         scene = mark_synthetic(scene, config["source"])
+        if legend:
+            scene["airfield_lights"]["statuses"] = legend
         cover = scene["metrics"]["land_cover"]["areaBySourceM2"]
         if "OSM" in cover:
             cover["Synthetic"] = cover.pop("OSM")

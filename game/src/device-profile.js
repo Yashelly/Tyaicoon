@@ -45,6 +45,7 @@ export const PROFILES = Object.freeze({
     transitNearCapacity: 16,          // scheduled vehicles drawn as full models; farther ones as far boxes
     liveTransitMinInterval: 0,        // live vehicle positions polled at most this often (s; 0: the scene's interval)
     leanTiles: false,                 // drop CPU copies only Survey reads (height-mode colours)
+    airfieldLights: 12000,            // airfield lights drawn at most, one draw call whatever the airfield (airfield-lights.js)
     traffic: true,                    // road traffic simulation and vehicles
     transit: true,                    // scheduled public transport
     trafficCheckpointMb: 16,          // rewind checkpoints of the lane simulation, by their measured cost (REPORT.md 21, 25)
@@ -91,6 +92,7 @@ export const PROFILES = Object.freeze({
     vehicleFarCapacity: 256,
     transitNearCapacity: 10,
     leanTiles: true,
+    airfieldLights: 4000,
     traffic: true,
     transit: true,
     trafficCheckpointMb: 4,
@@ -132,6 +134,7 @@ export const PROFILES = Object.freeze({
     vehicleFarCapacity: 128,
     transitNearCapacity: 6,
     leanTiles: true,
+    airfieldLights: 1500,
     traffic: false,
     transit: false,
     massing: Object.freeze({pixelTarget: 24, radiusMin: 3000, radiusPerDistance: 3, workers: 1, inFlight: 2, hazeCap: 0.6}),
