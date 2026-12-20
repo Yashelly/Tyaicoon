@@ -111,6 +111,36 @@ Fillets and pockets apply to every area with an `airfield` block, also with `mar
 
 Not painted yet: stopways and blast pads, stand lead-in lines and stand numbers. Check a 9 m numeral (about 14 texels high in a leaf) at the scale the player sees: it is crisp at the leaf raster density of 1.6 px/m, soft at 1 px/m and unreadable at 0.5 px/m or less, which the HLOD parents use only at the distances where it is a few pixels high anyway.
 
+### Lights and PAPI
+
+An area with an `airfield` block also gets the runway, taxiway and approach lights and the PAPI, unless `"lights": false`. The `airfield-lights` stage ([airfield_lights.py](../harness/airfield_lights.py)) writes one compact row per light (`airfield_lights` in the scene, see [SCENES.md](SCENES.md#district-features)); the game draws all of them as a single point layer after dusk. Nothing is added to the scene without the block, so `harbor` and `orchard` build with the same hashes.
+
+Config keys, all inside `airfield`: `lights` (false turns the stage off), `papi_deg` (glide path angle of rule-built and untagged units, default 3.00), `lit_min_length_m` (default 1,200). Every rule is a constant at the top of the module.
+
+Sources, in this order. Mapped `aeroway=navigationaid` nodes and ways with `navigationaid=` `rwe`, `rwc`, `rwt`, `tdz`, `txe`, `txc`, `als` or `papi` are `Observed` for their position (a way is a row: lights are placed along it at the rule spacing of its kind). Where a kind is mapped for a runway or taxiway, the rule for that kind is off there: for a runway end (`rwt`, `als`, `papi`) or the whole runway or taxiway (`rwe`, `rwc`, `tdz`, `txe`, `txc`); a rule light within 2 m of a mapped one of the same kind is dropped. The rules (`Estimated`) apply to a lit runway: `lit=yes`, else 1,200 m or longer (the runway is then `Synthetic` as to lighting). Lights farther than 25 m outside the area are dropped, so a crop never lights a runway beyond its window.
+
+| Light | Rule | Colour (seen from each direction along the runway) |
+|---|---|---|
+| Runway edge | every 60 m, both edges, 1 m outside the pavement | white; yellow over the last 600 m (the last third on a shorter runway); red toward the approach on a displaced stretch |
+| Runway centre line | every 30 m, runways of 1,800 m or more | white; alternating red and white from 900 m to 300 m before the end, red in the last 300 m; none on a displaced stretch toward the approach |
+| Touchdown zone | three lights a side every 30 m over 900 m, 1,800 m or more | white, landing direction only |
+| Threshold and end | a row across each end, every 3 m | green toward the approach, red toward the runway; a displaced threshold has a green row at the threshold and a red row at the physical end |
+| Taxiway edge | every 60 m on straights, 15 m on curves, for taxiways that join a lit runway | blue, from every side |
+| Taxiway centre line | mapped only | green, from every side |
+| Approach | on the extended centre line before each threshold of a lit runway: 420 m at 60 m with one bar at 300 m, or 900 m at 30 m with bars at 150 and 300 m from 1,800 m | white, from the approach side only |
+| PAPI | four units, 15 m from the runway edge on the left of an approach, 9 m apart, at the aiming-point distance (300 m, 400 m from 2,400 m) from the threshold, on lit paved runways of 1,200 m or more | white above the unit's angle, red below it |
+
+The four units of a 3.00 degree path switch at 3.50 (the unit nearest the runway), 3.17, 2.83 and 2.50 degrees. A pilot on the path sees two white and two red, above 3.50 four white, below 2.50 four red; at 3.3 degrees three white and one red, at 2.7 one white and three red. A mapped row of four units is ordered from the runway outward; its `papi:angle` (or `angle`) tag is read as the glide path angle (`Observed`), else `papi_deg` (`Derived`). The runway length rules allow 1 m of tolerance, so a runway mapped 1,799.9 m long counts as 1,800 m. A displaced threshold moves the threshold row, the approach lights, the touchdown zone and the PAPI to the displaced threshold.
+
+Each row keeps a status (`Observed`, `Derived`, `Estimated`) and the build prints and records the counts per kind, per status and per source (`metrics.airfield_lights`, including what was dropped and which PAPI rows are mapped).
+
+In the game ([airfield-lights.js](../game/src/airfield-lights.js)) the lights of all loaded leaf tiles are one `THREE.Points` object with one shader: one draw call whatever the airfield. The colour toward the camera comes from the side of the light's axis the camera is on; a PAPI unit is white when the camera's elevation angle from the unit is above its transition angle and red below it, over 0.05 degrees, and is seen only from the approach side within 10 degrees either side of the approach course. `lightLook` in the module is the same decision in JavaScript and is unit-tested. A light is drawn 2 to 2.4 pixels at least (PAPI 4) and at most 10 to 24 pixels, so a runway reads from a few kilometres and a taxiway junction does not blow out. Limits:
+
+- The lights follow the clock's night factor, as street lights do: off by day (real runway lights are often on by day), full from dusk. The street-light switch in the interface does not turn them off.
+- Per device: `airfieldLights` in `device-profile.js` caps the lights drawn (12,000 on `high`, 4,000 on `low`, 1,500 on `minimal`); a device that cannot draw all keeps the PAPI, then thresholds, runway edge, approach, taxiway, centre line and touchdown zone lights in that order, thinning the first tier that does not fit evenly. `?airfieldLights=N` overrides it (0 turns the layer off). The cost is bounded by the loaded leaf tiles, not by the size of the city.
+- Lights live in leaf tiles only: a parent (HLOD) tile and the base layer carry none, so a distant airfield shows no lights until its leaves load. Fog and haze are not applied to the points.
+- Not modelled yet: the airport beacon, apron floodlights, stop bars, runway guard lights, PAPI for 2-unit APAPI rows built by rule (mapped rows of 2 are read), glare and bloom.
+
 ### Buildings
 
 The harness retains a whole building polygon when it intersects the window. It uses a supported `height` tag first, then `building:levels` times 3.2 m, then a size-based fallback. To supply a documented local height, put a `building_overrides` object in your area and key it by an ID from the scene. Each height needs `height_m`, `height_status`, `height_method` and a reference `url`. Include the source terms in `sources`.

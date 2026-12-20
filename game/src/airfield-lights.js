@@ -30,7 +30,7 @@ export const PAPI_WHITE = [1.0, 0.97, 0.9], PAPI_RED = [1.0, 0.05, 0.03];
 // swamp the view. A PAPI unit is a bank of lamps: larger and brighter.
 export const HEIGHT_M = [0.45, 0.12, 0.4, 0.12, 0.45, 0.12, 1.6, 1.0];
 export const GLOW_M = [1.8, 1.4, 2.4, 1.4, 1.6, 1.2, 2.6, 4.0];
-export const MIN_PX = [2, 1.6, 2, 1.6, 1.8, 1.6, 2, 3.5];
+export const MIN_PX = [2.4, 2, 2.4, 2, 2.2, 2, 2.4, 4];
 export const MAX_PX = [14, 11, 16, 11, 13, 10, 17, 24];
 export const GAIN = [1, 0.9, 1.05, 0.9, 1, 0.9, 1.1, 1.6];
 // Which lights stay when a device cannot draw them all: kinds in order of importance, the first tier last to go.
@@ -199,7 +199,9 @@ void main() {
   float distant = .55 + .45 * smoothstep(.4, 3., px);
   float close = mix(1., .5, smoothstep(MAX_PX[kind], 4. * MAX_PX[kind], px));
   float on = smoothstep(${NIGHT_ON[0]}, ${NIGHT_ON[1]}, night);
-  vColour = vec4(colour * GAIN[kind], seen * on * distant * close);
+  // A light of 2 px is covered by the soft edge of its glow: lift the small ones so a far row still reads as a row.
+  float small = 1. - smoothstep(2., 8., gl_PointSize);
+  vColour = vec4(colour * GAIN[kind], seen * on * distant * close * (1. + 3. * small));
   gl_Position = vColour.a > .002 ? projectionMatrix * view : vec4(0., 0., 2., 1.);
 }`;
 
@@ -209,7 +211,7 @@ void main() {
   vec2 uv = gl_PointCoord * 2. - 1.;
   float r2 = dot(uv, uv);
   if (r2 > 1.) discard;
-  float glow = 1.15 * exp(-7. * r2) + .22 * (1. - r2);
+  float glow = 1.15 * exp(-3.5 * r2) + .22 * (1. - r2);
   gl_FragColor = vec4(vColour.rgb, min(1., vColour.a * glow));
 }`;
 
@@ -254,11 +256,10 @@ export function createAirfieldLights({scene, manifest, project, render = () => {
     if (dirty) rebuild();
   };
   scene.add(points);
-  let night = 0, dirty = false, drawn = 0, total = 0;
+  let night = 0, dirty = false, drawn = 0, total = 0;     // `drawn` is what the last rebuild wrote
   function rebuild() {
     dirty = false;
     const ordered = [...tiles.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, tile]) => tile);
-    total = ordered.reduce((sum, tile) => sum + tile.count, 0);
     drawn = mergeLights(ordered, cap, buffers);
     geometry.setDrawRange(0, drawn);
     for (const attribute of Object.values(attributes)) attribute.needsUpdate = true;
@@ -277,13 +278,21 @@ export function createAirfieldLights({scene, manifest, project, render = () => {
       if (!rows?.length) return;
       const {group, elevation} = record.result ?? {};
       const ground = (x, z) => (elevation && group ? elevation(x - group.position.x, z - group.position.z) : 0);
-      tiles.set(record.key, lightArrays(rows, legend.columns, project, ground));
+      const arrays = lightArrays(rows, legend.columns, project, ground);
+      tiles.set(record.key, arrays);
+      total += arrays.count;
       dirty = true;
       refresh();
       render();
     },
     remove(record) {
-      if (tiles.delete(record.key)) { dirty = true; refresh(); render(); }
+      const gone = tiles.get(record.key);
+      if (!gone) return;
+      tiles.delete(record.key);
+      total -= gone.count;
+      dirty = true;
+      refresh();
+      render();
     },
     // The city clock's night factor, 0 by day to 1 at night.
     setNight(value) {
@@ -297,6 +306,7 @@ export function createAirfieldLights({scene, manifest, project, render = () => {
       geometry.dispose();
       material.dispose();
       tiles.clear();
+      total = 0;
     },
     object: points,
   };
