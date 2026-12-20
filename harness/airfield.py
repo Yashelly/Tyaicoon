@@ -117,16 +117,32 @@ YELLOW_LINE_M = 1.25
 # line takes two texels of the density the game will use for the area's bbox (a merged city bundle uses 1.6 px/m, for
 # which this is never wider than the constant); `airfield.raster_px_per_m` overrides the density.
 RASTER_MAX_PX_PER_M, RASTER_MAX_PX = 1.6, 2048
+WHITE_LINE_TEXELS = .9 / .625     # 1.44 texels: the 0.9 m stripe at 1.6 px/m, which holds
 
 
-def yellow_line_width(context, to_metric, config):
-    """Width in metres of the yellow centre line and its arcs: two texels of the game's parcel raster, at least YELLOW_LINE_M."""
+def raster_texel_m(context, to_metric, config):
+    """Metres per texel of the game's parcel raster for the area (None when the extent is unknown)."""
     density = config.get("raster_px_per_m")
     bbox = getattr(context, "bbox", None)
     if density is None and bbox:
         (x0, y0), (x1, y1) = to_metric(bbox[0], bbox[1]), to_metric(bbox[2], bbox[3])
         density = min(RASTER_MAX_PX_PER_M, RASTER_MAX_PX / max(abs(x1 - x0), abs(y1 - y0), 1.0))
-    return max(YELLOW_LINE_M, 2.0 / density) if density else YELLOW_LINE_M
+    return 1.0 / density if density else None
+
+
+def yellow_line_width(context, to_metric, config):
+    """Width in metres of the yellow centre line and its arcs: two texels of the game's parcel raster, at least YELLOW_LINE_M."""
+    texel = raster_texel_m(context, to_metric, config)
+    return max(YELLOW_LINE_M, 2.0 * texel) if texel else YELLOW_LINE_M
+
+
+def white_line_width(context, to_metric, config):
+    """Width of the runway centre dashes and side stripes: 0.9 m (Annex 14), or WHITE_LINE_TEXELS texels where the
+    raster is coarser than the 0.625 m texel the 0.9 m was chosen for (the same beading as the yellow line)."""
+    texel = raster_texel_m(context, to_metric, config)
+    return max(.9, WHITE_LINE_TEXELS * texel) if texel else .9
+
+
 ARC_SAGITTA_M = .03        # how far a chord of a drawn arc may lie inside the true circle
 
 def _line(element, nodes, to_metric):
@@ -613,6 +629,8 @@ def airfield_surfaces(context, document, to_metric, holding=None):
         return []
     nodes, ways, relations = document
     yellow_width = yellow_line_width(context, to_metric, config)
+    stripe = white_line_width(context, to_metric, config)
+    edge = lambda w: w / 2 - .55 - stripe / 2       # the stripe keeps its .55 m gap to the runway edge
     out, runway_shapes, taxiway_lines, taxiway_cover = [], [], [], {}
     for key, way in sorted(ways.items()):
         tags = _tags(way)
@@ -740,8 +758,8 @@ def airfield_surfaces(context, document, to_metric, holding=None):
                     at = line.interpolate(threshold[end])
                     designation.append(_frame_transform(local, (at.x, at.y), facing[end]))
                     clear[end] = max(60.0, top + CENTRE_LINE_GAP_M)
-            white = _dashes(line, 30.0, 20.0, .9, start=threshold[0] + clear[0], end=threshold[1] - clear[1])
-            white += _offset_stripe(line, width / 2 - 1.0, .9, 0, length) + _offset_stripe(line, -(width / 2 - 1.0), .9, 0, length)
+            white = _dashes(line, 30.0, 20.0, stripe, start=threshold[0] + clear[0], end=threshold[1] - clear[1])
+            white += _offset_stripe(line, edge(width), stripe, 0, length) + _offset_stripe(line, -edge(width), stripe, 0, length)
             white += _threshold(line, width, True, shifts[0]) + _threshold(line, width, False, shifts[1])
             paint("markings", "ICAO Annex 14 centre line, side stripes and threshold bars", white, key=key)
             if names:
@@ -777,7 +795,7 @@ def airfield_surfaces(context, document, to_metric, holding=None):
                     displaced += _displaced_marks(info["line"], width)
                     if not info["shift"]:             # a way that continues the runway: it has no stripes of its own
                         dl = info["line"]
-                        displaced += _offset_stripe(dl, width / 2 - 1.0, .9, 0, dl.length) + _offset_stripe(dl, -(width / 2 - 1.0), .9, 0, dl.length)
+                        displaced += _offset_stripe(dl, edge(width), stripe, 0, dl.length) + _offset_stripe(dl, -edge(width), stripe, 0, dl.length)
             sources = ", ".join(e["source"] for e in ends[key] if e)
             paint("displaced-threshold", f"ICAO Annex 14 5.2.4 displaced threshold bar and arrows from {sources}", displaced, key=key)
         white = union_all([row[2] for row in out if row[1].get("cover") == "marking"] or [Polygon()])

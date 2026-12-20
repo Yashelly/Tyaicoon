@@ -8,7 +8,7 @@ from shapely import union_all
 from shapely.affinity import rotate, translate
 from shapely.geometry import LineString, Point, Polygon, box
 
-from harness.airfield import (AIMING_POINT_TABLE, YELLOW_LINE_M, yellow_line_width, GLYPHS, _designation, _glyph, airfield_surfaces, designators)
+from harness.airfield import (AIMING_POINT_TABLE, YELLOW_LINE_M, white_line_width, yellow_line_width, GLYPHS, _designation, _glyph, airfield_surfaces, designators)
 from harness.land_cover import disjoint_cover
 
 
@@ -593,3 +593,24 @@ class JunctionTest(SceneHelpers):
         self.assertEqual(yellow_line_width(SimpleNamespace(bbox=(0, 0, 900, 700)), ident, {}), YELLOW_LINE_M)   # 1.6 px/m: 1.25 m
         self.assertEqual(yellow_line_width(SimpleNamespace(), ident, {}), YELLOW_LINE_M)                        # no bbox
         self.assertAlmostEqual(yellow_line_width(wide, ident, {"raster_px_per_m": 0.5}), 4.0)
+
+    def test_white_lines_widen_with_a_coarse_raster_and_stay_inside_the_runway(self):
+        ident = lambda x, y: (x, y)
+        wide = SimpleNamespace(bbox=(0, 0, 2200, 800))
+        self.assertAlmostEqual(white_line_width(wide, ident, {}), .9 / .625 * 2200 / 2048, places=6)
+        self.assertEqual(white_line_width(SimpleNamespace(bbox=(0, 0, 900, 700)), ident, {}), .9)
+        context = SimpleNamespace(config=dict(airfield={"markings": True}), bbox=(0, 0, 2200, 800))
+        runway = self.runway([(0, 0), (0, 2000)], "01/19", wid=10)
+        nodes, ways, n = {}, {}, 0
+        for wid, points, tags in [runway]:
+            refs = []
+            for point in points:
+                n += 1
+                nodes[str(1000 + n)] = point
+                refs.append(1000 + n)
+            ways[str(wid)] = way(wid, refs, **tags)
+        rows = {fid: poly for fid, _, poly, _ in airfield_surfaces(context, (nodes, ways, {}), ident)}
+        body = box(-self.WIDTH / 2, 0, self.WIDTH / 2, 2000)
+        self.assertLess(rows["airfield-way-10-markings"].difference(body).area, .01)
+        stripe = rows["airfield-way-10-markings"].intersection(box(self.WIDTH / 2 - 3, 900, self.WIDTH / 2, 1000))
+        self.assertAlmostEqual(stripe.area / 100, white_line_width(wide, ident, {}), delta=.02)
