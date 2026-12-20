@@ -7,6 +7,7 @@ import {installFleet} from './fleet-demo.js';
 import {buildStreetLighting} from './street-lighting.js';
 import {pointInRings} from './hydrography.js';
 import {setupWater} from './water-setup.js';
+import {remeasureOnBase} from './fountains.js';
 import {EDGE_SKIRT_COLOR, edgeSkirtMesh, tileEdgeSkirt} from './edge-skirt.js';
 import {startClock, startLight} from './city-clock.js';
 import {hexColor} from './start-time.js';
@@ -1421,7 +1422,8 @@ async function loadViewer(data, baseUrl) {
         renderer, scene, labels: globalThis.__bisect.has('noLabels') ? null : element('district-labels'), render});
       if (surveyFountainBase) {
         model.setBaseElevation(surveyFountainBase.elevation);
-        aquatic.fountains?.terrainChanged?.();
+        // Survey's own base: fountains measure again now and when its heights arrive (a tick may come in between).
+        remeasureOnBase(() => aquatic.fountains, surveyFountainBase.ready);
         surveyFountainBase.ready.then(() => {
           surveyFountainBase.group.visible = showSurveyFountainBase;
           if (showSurveyFountainBase) setView(activeKey, false, true);
