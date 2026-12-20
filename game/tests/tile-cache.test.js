@@ -188,3 +188,63 @@ test('a tile dropped twice by a weak connection still arrives, and a missing one
     }
   }
 });
+
+test('a disposed manager asks for nothing more', async () => {
+  let asked = 0;
+  const errors = console.error;
+  console.error = () => {};
+  const {manager} = fixture({retryFailedMs: 1, fetchJson: async () => { asked++; throw new TypeError('Failed to fetch'); }});
+  try {
+    const camera = new THREE.PerspectiveCamera(20, 1, 1, 200), target = new THREE.Vector3(250, 0, 250);
+    camera.position.set(250, 100, 251);
+    camera.lookAt(target);
+    camera.updateMatrixWorld(true);
+    manager.update(camera, target, 130);
+    await manager.ready();
+    manager.dispose();
+    assert.equal(asked, 1);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(asked, 1);
+  } finally {
+    console.error = errors;
+  }
+});
+
+test('a tile that arrived has all its tries again on the next visit', async () => {
+  let asked = 0, time = 0;
+  const errors = console.error;
+  console.error = () => {};
+  // Requests 1 to 6 and the first one of the second visit are dropped.
+  const {manager, left} = fixture({retryFailedMs: 1, keepRecentSelections: false, now: () => time, fetchJson: async url => {
+    if (url.endsWith('0.json') && (++asked < 7 || asked === 8)) throw new TypeError('Failed to fetch');
+    return {version: 3, buildings: []};
+  }});
+  const camera = new THREE.PerspectiveCamera(20, 1, 1, 200);
+  const look = (x, ms) => {
+    time = ms;
+    const target = new THREE.Vector3(x, 0, 250);
+    camera.position.set(x, 100, 251);
+    camera.lookAt(target);
+    camera.updateMatrixWorld(true);
+    manager.update(camera, target, 130);
+  };
+  const until = async done => {
+    for (let k = 0; k < 400 && !done(); k++) await new Promise(resolve => setTimeout(resolve, 5));
+  };
+  try {
+    look(250, 0);
+    await until(() => left.state === 'built');
+    assert.equal(asked, 7);
+    look(850, 60000);
+    await manager.ready();
+    assert.equal(left.state, 'idle');
+    look(250, 120000);
+    await until(() => asked >= 9 && left.state === 'built');
+    assert.equal(asked, 9);
+    assert.equal(left.state, 'built');
+    assert.equal(manager.stats().retried, 7);
+  } finally {
+    console.error = errors;
+    manager.dispose();
+  }
+});
