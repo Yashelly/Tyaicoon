@@ -15,8 +15,7 @@ import {applyNightLook, nightStructures} from './night-look.js';
 import {skyLook} from './sun.js';
 import {setBuildingTime} from './building-light.js';
 import {createNightStructures} from './night-structures.js';
-import {createCascades} from './cascades.js';
-import {TREE_CASCADE_LAYERS, TREE_LAYERS, treeOptions} from './vegetation.js';
+import {createHemisphere, setupSkyLight} from './sky-light.js';
 import {platformPicker} from './transport-stops.js';
 import {facadeName, factRows} from './fabric-materials.js';
 import {entryColors} from './building-fabric.js';
@@ -712,13 +711,10 @@ async function loadViewer(data, baseUrl) {
     const provisional = new THREE.Scene();
     provisional.background = scene.background;
     provisional.fog = scene.fog;
-    const hemisphereLight = new THREE.HemisphereLight('#eef2fa', '#78766e', 2.12);
+    const hemisphereLight = createHemisphere(opening);
     const sun = new THREE.DirectionalLight('#fff6ea', 2.13);
     sun.position.copy(openingSun);
     if (opening) {
-      hemisphereLight.color.setHex(opening.hemisphere.sky);
-      hemisphereLight.groundColor.setHex(opening.hemisphere.ground);
-      hemisphereLight.intensity = opening.hemisphere.intensity;
       sun.color.setHex(opening.sunLight.color);
       // Off below the horizon, as cascades.js turns the clock's sun off.
       sun.intensity = opening.state.sunVisible ? opening.sunLight.intensity : 0;
@@ -874,31 +870,10 @@ async function loadViewer(data, baseUrl) {
   const viewport = element('viewport');
   const renderer = early?.renderer ?? createRenderer();
 
-  const hemisphere = new THREE.HemisphereLight('#eef2fa', '#78766e', 2.12);
-  if (opening) {
-    hemisphere.color.setHex(opening.hemisphere.sky);
-    hemisphere.groundColor.setHex(opening.hemisphere.ground);
-    hemisphere.intensity = opening.hemisphere.intensity;
-  }
-  scene.add(hemisphere);
-  // Cached cascaded sun shadows (docs/MUNICIPAL.md Phase 4): the clock moves the sun; without a clock
-  // the sun keeps the fixed survey direction. Vehicles live on cascades.layer (cascade 0 only); scheduled
-  // transit also casts into cascade 1 through box stand-ins (cascades.setTransit, docs/MUNICIPAL.md
-  // section 11, R4).
-  // Tree quality (docs/MUNICIPAL.md): impostor level and far crossed-quad casters are the default
-  // (Class B, approved 2026-12-05); ?trees=two restores the near + mid pair; ?treeDetail=<m> moves the near-detail distance (default 70 m).
-  const trees = treeOptions(params);
-  if (profile.treeDetailMetres && !params.has('treeDetail')) trees.detailDistance = profile.treeDetailMetres;
-  const vegetationResources = streaming.builder.shared.vegetation();
-  vegetationResources.configureTrees({detailDistance: trees.detailDistance});
-  if (trees.mode === 'impostor') vegetationResources.enableImpostors(renderer, {requestRender: () => render(), ...(params.has('treeA2C') ? {coverage: params.get('treeA2C') === '1'} : {}), ...(params.has('treeFill') ? {coverageFill: Number(params.get('treeFill'))} : {}), ...(params.has('treeShadow') ? {shadowNear: params.get('treeShadow')} : {})});
-  const cascades = createCascades(renderer, scene, opening ? opening.sunLight : {color: '#fff6ea', intensity: 2.13},
-    trees.mode === 'impostor' ? {layersPerCascade: TREE_CASCADE_LAYERS} : {});
-  // The sky dome follows the sun the clock sets.
-  const sunVector = openingSun.clone();
-  const setCascadeSun = cascades.setSun.bind(cascades);
-  cascades.setSun = vector => { sunVector.copy(vector); return setCascadeSun(vector); };
-  cascades.setSun(openingSun.clone());
+  // Hemisphere light, tree quality, cascaded sun shadows and the sky (sky-light.js).
+  const skyLight = setupSkyLight({scene, renderer, params, profile, opening, openingSun, shared: streaming.builder.shared,
+    render: () => render()});
+  const {hemisphere, cascades, sunVector, vegetation: vegetationResources} = skyLight;
   const perf = perfFlags.enabled ? createPerf(renderer) : null;
   // This load's tile troubles in the ?perf=1 panel (the flight panel shows the previous load's): ceiling holds,
   // failed and retried tiles, and whether shader waits were given up.
@@ -941,7 +916,7 @@ async function loadViewer(data, baseUrl) {
     manager: streaming.manager, renderer, scene, labels: globalThis.__bisect.has('noLabels') ? null : element('district-labels'), render: () => render(),
     textureSize: profile.baseTextureSize, releaseTextureData: profile.leanTiles && params.get('releaseTextures') !== '0',
     pause: perfFlags.shots ? null : pauseFrame}));
-  const sky = surveyMode ? null : early?.sky ?? createSkyDome();
+  const sky = skyLight.sky({surveyMode, early});
   if (base && !early) model.setBaseElevation(base.elevation, base.blendElevation);
   // The far plane reaches the base ground still visible through the haze.
   // If the optional massing index fails, restore the normal detailed horizon.
@@ -967,8 +942,7 @@ async function loadViewer(data, baseUrl) {
     return !haze2 && scene.fog.far < 1e8 ? Math.min(reach, scene.fog.far * 1.05) : reach;
   });
   streaming.setRenderer?.(renderer, camera);  // HLOD: pre-upload and pre-compile arriving tiles (3.1)
-  camera.layers.enable(cascades.layer);
-  if (trees.mode === 'impostor') for (const layer of [TREE_LAYERS.main, TREE_LAYERS.trunk]) camera.layers.enable(layer);
+  skyLight.enableLayers(camera);
   // Camera rig (camera-rig.js, game/README.md). It keeps the OrbitControls interface that streaming,
   // traffic, transit follow, the fleet yard and the benchmark read: `target`, update() and the change event.
   const controls = createCameraRig(camera, renderer.domElement, {
