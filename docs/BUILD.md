@@ -84,6 +84,25 @@ To populate unobserved woodland, set `"woodland_fill": true` and `"woodland_orig
 
 Use `tree_clearance` for reviewed conflicts, for example `{"street-id":["tree-id"]}`. Only trunks that still intersect that ground street are withheld. Bridge and tunnel reviews require separate evidence. These optional passes exclude points inside building and water polygons. Inspect `metrics.vegetation` and the game, including both banks and neighbouring tiles. Keep observed locations in the inventory.
 
+### Airfields
+
+Add an `airfield` block to the area profile to paint the mapped `aeroway=runway|taxiway|apron` features into the ground raster. It adds no geometry or draw calls, and an area without the block builds exactly as before.
+
+```json
+"airfield": {"taxiway_width_m": 18, "apron_cover": "concrete", "markings": true,
+             "displaced_thresholds_m": {"WAY ID": [300, 0]}}
+```
+
+With `markings` the harness derives ICAO Annex 14 paint from the mapped centre lines. Every item is `Derived`, and its `markingRule` property says which rule drew it:
+
+- a dashed centre line, side stripes and threshold bars on each runway;
+- the designator at each end, read from the runway `ref` (`09L/27R`). The number at an end is the one whose heading is nearer that end's landing direction, so the order of the ref and the drawing direction of the way do not matter. The 9 m characters come from a small built-in outline font and stand 12 m beyond the threshold bars, the letter nearer the threshold. A missing or single `ref`, or one more than 45 degrees off the way's bearing, paints none;
+- on paved runways of at least 1,200 m, the aiming point and the touchdown zone pairs, sized by the tables `AIMING_POINT_TABLE` and `TDZ_PAIRS` in [airfield.py](../harness/airfield.py). Shorter or unpaved runways get designators only;
+- a displaced threshold, from a way tagged `runway=displaced_threshold` that overlaps a runway end (or continues it), else from `displaced_thresholds_m`. The threshold bars, designator, aiming point and touchdown zone move with it, and the displaced stretch gets a transverse bar and arrows;
+- on taxiways a yellow centre line and, at each `aeroway=holding_position` node within 400 m of a runway, pattern A hold bars: two solid lines on the side away from the runway and two dashed lines on its side. The 0.15 m lines of the standard are drawn 0.3 m wide, for the 0.625 m texel of the ground raster.
+
+Not painted yet: stopways and blast pads, stand lead-in lines and stand numbers. Check a 9 m numeral (about 14 texels high in a leaf) at the scale the player sees: it is crisp at the leaf raster density of 1.6 px/m, soft at 1 px/m and unreadable at 0.5 px/m or less, which the HLOD parents use only at the distances where it is a few pixels high anyway.
+
 ### Buildings
 
 The harness retains a whole building polygon when it intersects the window. It uses a supported `height` tag first, then `building:levels` times 3.2 m, then a size-based fallback. To supply a documented local height, put a `building_overrides` object in your area and key it by an ID from the scene. Each height needs `height_m`, `height_status`, `height_method` and a reference `url`. Include the source terms in `sources`.
