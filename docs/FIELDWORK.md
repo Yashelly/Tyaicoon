@@ -98,6 +98,13 @@ For citywide work use `--map ../study/region.osm.pbf --boundary ../study/city.ge
 
 ## 5. Research the vehicles
 
+- **Flight history.** Which dates, hours and runway ends have low-level coverage? Record the season, time zone, movement totals and gaps. Compare [a typical week](FLIGHTS.md) to independent hourly counts and the airport’s published statistics. Keep scheduled facts separate from track observations. For a dated airport
+  board, keep the authorised adapter and snapshots in the private study.
+  Refresh a rolling seven-day window and, when needed, current-day statuses
+  every 20 minutes. Preserve completed dates, seasonal samples and explicit
+  date overrides. Replay reviewed files through `--table` with `--from` and
+  `--to`, then run `check-flights`. See [the collection guide](FLIGHTS.md#collect-a-dated-board-in-a-private-study).
+
 Start with the streets the user knows. Record a local bus passing a stop, ordinary cars on a residential road and a service vehicle near the centre as three separate research questions.
 
 | Question | Strong sources | Decision |

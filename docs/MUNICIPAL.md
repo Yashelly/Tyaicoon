@@ -43,6 +43,7 @@ Run `./city municipal NAME --help` for each command's arguments. These are tools
 | Job | Commands | Inputs and output |
 | --- | --- | --- |
 | Candidate inventory | `inventory`, `discover`, `heritage-gaps` | Search ranked names, aliases and channels. Compare built areas and fact tiles for missed landmarks. [Survey](../harness/survey.py) |
+| Flights | `flights`, `check-flights` | [Typical week](FLIGHTS.md) from an airport record and cached history or a dated table |
 | Special places | `fuel-stations`, `education`, `fountains`, `monuments`, `airports` | OSM extract, district polygons, local review files and geometry IDs. [Fountain inventory](../harness/fountain_inventory.py), [airport inventory](AIRPORTS.md) |
 | Streets and structures | `structures`, `street-coverage`, `street-names`, `night-lighting` | Road families, decks, tunnels, street names, light inventories, boundaries and review reports. [Structures](../harness/structures.py) |
 | Compilation | `build`, `stages`, `export-tiles` | District XML or a configured multi-district street atlas, stage inspection, version 3 tiles and optional parent baking. [Atlas](../harness/street_atlas.py) |
