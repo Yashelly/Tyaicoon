@@ -1130,6 +1130,9 @@ async function loadViewer(data, baseUrl) {
   if (clock && data.flight_day && data.airfield_network) {
     import('./flight-entry.js').then(async ({loadFlightLayer})=>{
       const layer=await loadFlightLayer({scene,block:data.flight_day,baseUrl,airfields:data.airfield_network,
+        clock,redraw:render,showBoard:!surveyMode && params.get('hud')!=='0',
+        boardUrl:import.meta.env?.VITE_FLIGHT_BOARD_URL,boardAirport:import.meta.env?.VITE_FLIGHT_BOARD_AIRPORT,
+        boardSource:import.meta.env?.VITE_FLIGHT_BOARD_SOURCE,
         frame:streaming.sceneFrame,datum:data.terrain?.datum_m,elevation:model.elevation,profile,date:clock.serviceDate()});
       if(discarded) { layer.dispose(); return; }
       flights=layer;

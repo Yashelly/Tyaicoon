@@ -21,6 +21,8 @@ Start with a place you know. Your agent searches local archives and maps, asks w
 
 [How we counted](#vilnius-in-numbers) · [Image credits](#image-credits)
 
+**Airports.** [Replay a landing](https://thevilnius.com/?cam=25.29131,54.64214,165,272,58&date=2026-12-21&time=22:30&intro=0) or [build a flight day](docs/FLIGHT-DAY.md). Aircraft follow a connected runway, taxiway and stand network. A city can supply a dated passenger board for the current clock, including estimates, confirmed times and cancellations. Manual replay keeps its bundled schedule. Aircraft trajectories are simulated.
+
 ## Is it recognisable?
 
 <table>
