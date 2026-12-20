@@ -281,6 +281,77 @@ class AllowList(unittest.TestCase):
         self.assertEqual(tiles.merge(render, rest), props)
 
 
+class AirfieldLightRows(unittest.TestCase):
+    """The `airfield_lights` layer is compact rows, owned by the square the light stands in (docs/SCENES.md)."""
+
+    COLUMNS = ["id", "lon", "lat", "kind", "bearing", "fwd", "back", "angle", "status", "angleStatus"]
+
+    def scene(self):
+        scene = synthetic()
+        spots = [(100, 100), (110, 100), (600, 100), (700, 650), (1200, 100)]
+        rows = [[f"rwe-{i}", *at(x, z), 0, 90.0, 1, 2, None, 2, None] for i, (x, z) in enumerate(spots)]
+        rows.append(["papi-0", *at(300, 300), 7, 0.0, 0, 1, 3.5, 0, 1])
+        rows.append(["rwe-far", *at(-900, -900), 0, 90.0, 1, 1, None, 2, None])      # no tile there
+        scene["airfield_lights"] = dict(version=1, columns=self.COLUMNS, kinds=["rwe", "rwc", "rwt", "tdz", "txe", "txc", "als", "papi"],
+                                        colours=["none", "white", "yellow", "red", "green", "blue"],
+                                        statuses=["Observed", "Derived", "Estimated"], rows=rows)
+        return scene
+
+    def test_rows_go_to_the_tile_of_their_square_and_join_back_losslessly(self):
+        from harness.validation import verify
+
+        scene = self.scene()
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = export(scene, directory)
+            verify(directory, scene)                                   # the round trip, rows included
+            self.assertNotIn("rows", manifest["airfield_lights"])
+            self.assertEqual(manifest["airfield_lights"]["count"], 7)
+            self.assertEqual(manifest["airfield_lights"]["columns"], self.COLUMNS)
+            self.assertEqual(manifest["totals"]["airfield_lights"], 7)
+            self.assertIn("airfield_lights", manifest["layers"]["tiled"])
+            by_cell = {}
+            for entry, render, _ in tiles.load_bundle(directory)[1]:
+                rows = render.get("airfield_lights", [])
+                self.assertEqual(entry["counts"].get("airfield_lights", 0), len(rows))
+                for row in rows:
+                    self.assertEqual(tiles.Frame(ORIGIN, manifest["tile_size_m"]).cell(row[1], row[2]), (entry["column"], entry["row"]))
+                    by_cell[row[0]] = (entry["column"], entry["row"])
+            self.assertEqual(by_cell["rwe-0"], by_cell["rwe-1"])
+            self.assertNotEqual(by_cell["rwe-0"], by_cell["rwe-4"])
+            self.assertEqual(set(by_cell), {f"rwe-{i}" for i in range(5)} | {"papi-0"})
+            self.assertIn("rwe-far", json.loads((Path(directory) / manifest["unplaced"]["file"]).read_text())["airfield_lights"])
+            joined = tiles.reassemble_rows(directory)["airfield_lights"]
+            self.assertEqual(joined, {row[0]: row for row in scene["airfield_lights"]["rows"]})
+            _, features, _ = tiles.reassemble(directory)
+            self.assertNotIn("airfield_lights", features)               # the feature collections are unchanged
+
+    def test_a_scene_without_lights_has_no_trace_of_them(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = export(synthetic(), directory)
+            self.assertNotIn("airfield_lights", manifest)
+            self.assertNotIn("airfield_lights", manifest["totals"])
+            self.assertTrue(all("airfield_lights" not in e["counts"] for e in manifest["tiles"]))
+            self.assertEqual(tiles.reassemble_rows(directory), {})
+
+    def test_a_changed_row_is_caught_by_the_round_trip_check(self):
+        from harness.validation import verify
+
+        scene = self.scene()
+        with tempfile.TemporaryDirectory() as directory:
+            export(scene, directory)
+            scene["airfield_lights"]["rows"][0][5] = 3
+            with self.assertRaisesRegex(ValueError, "Tile round trip changed airfield_lights"):
+                verify(directory, scene)
+
+    def test_rebuild_with_the_same_lights_is_byte_identical(self):
+        scene = self.scene()
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            export(scene, a)
+            export(self.scene(), b)
+            names = sorted(p.name for p in Path(a).iterdir())
+            self.assertEqual(names, sorted(p.name for p in Path(b).iterdir()))
+
+
 class AtlasAdvertising(unittest.TestCase):
     def test_supplement_respects_detailed_terrain_and_full_width_clearance(self):
         bounds = [5.27, 53.68, 5.275, 53.685]

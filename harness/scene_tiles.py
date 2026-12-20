@@ -210,6 +210,10 @@ FEATURE_SECTIONS = (
     "outdoor_advertising",
     "business_signs",
 )
+# Layers of compact rows instead of features (docs/SCENES.md): the scene holds {columns, rows, ...}, a tile's render
+# file holds only the rows it owns under the same key (the column legend is in the manifest), and a row's first
+# column is its ID. A row whose square has no tile goes to the unplaced file.
+ROW_LAYERS = ("airfield_lights",)
 # Sections whose tile render record is one merged model instead of a feature list (detail level only: the game never
 # copies them into parents or the base layer).
 MERGED_SECTIONS = {"business_signs"}
@@ -1084,6 +1088,14 @@ def export(
                 continue
             spec_targets.add(spec["target"])
             specs.append((source, spec))
+    light_rows, light_meta = {}, None
+    for source in sources:
+        layer = source.scene.get("airfield_lights")
+        if not layer:
+            continue
+        light_meta = light_meta or {k: v for k, v in layer.items() if k != "rows"}
+        for row in layer["rows"]:
+            light_rows.setdefault(row[0], row)
     for feature in margin_streets or []:
         if feature["id"] in seen["geography"]:
             continue
@@ -1106,6 +1118,7 @@ def export(
             render={s: [] for s in FEATURE_SECTIONS},
             architecture=[],
             props={s: {} for s in (*FEATURE_SECTIONS, "architecture")},
+            lights=[],
             unrendered={},
             bounds=None,
             sources=defaultdict(int),
@@ -1311,6 +1324,15 @@ def export(
             if source.lattice:
                 tiles[cell]["sources"][source.lattice.index] += 0
 
+    # Airfield lights: a row belongs to the square it stands in, if the area has that square.
+    for identifier in sorted(light_rows):
+        row = light_rows[identifier]
+        cell = frame.cell(row[1], row[2])
+        if cell in tiles:
+            tiles[cell]["lights"].append(row)
+        else:
+            unplaced["airfield_lights"][identifier] = row
+
     # A tile raster includes a 64-texel mip-aligned margin beyond its square.
     # Supply nearby parcels to existing tiles as raster context, without creating
     # new tiles or enlarging their visible bounds. At the normal 1.6 px/m density
@@ -1508,6 +1530,8 @@ def export(
         )
         if tile["render"]["business_signs"]:
             render["business_signs"] = tile["render"]["business_signs"]
+        if tile["lights"]:
+            render["airfield_lights"] = tile["lights"]
         patch = next(
             (
                 s.scene.get("terrain_detail_normal")
@@ -1570,6 +1594,7 @@ def export(
                     if render.get("business_signs")
                     else 0,
                     architecture=len(render["architecture"]),
+                    **({"airfield_lights": len(tile["lights"])} if tile["lights"] else {}),
                     context=len(context_features),
                     street_lighting_context=len(lamp_context),
                     unrendered=sum(len(v) for v in tile["unrendered"].values()),
@@ -1590,6 +1615,7 @@ def export(
         if k
         not in {
             *FEATURE_SECTIONS,
+            *ROW_LAYERS,
             "architecture",
             "terrain",
             "terrain_detail_normal",
@@ -1601,6 +1627,8 @@ def export(
         manifest.update(merged_manifest(sources))
     if hydro:
         manifest["hydrography"] = hydro
+    if light_meta:
+        manifest["airfield_lights"] = dict(light_meta, count=len(light_rows))
     if city_fountains is not None:
         manifest["fountains"] = city_fountains
         manifest["fountain_views"] = city_fountain_views or []
@@ -1618,7 +1646,8 @@ def export(
             f["properties"].get("kind") in {"water", "bridge"} for f in geography.values()
         ),
         totals={section: len(features[section]) for section in FEATURE_SECTIONS}
-        | {"architecture": len(specs)},
+        | {"architecture": len(specs)}
+        | ({"airfield_lights": len(light_rows)} if light_rows else {}),
     )
     lattices = [s.lattice for s in sources if s.lattice]
     if lattices:
@@ -1716,6 +1745,9 @@ TILED_LAYERS = {
     "with each sign's part range), the point's tile; props.business_signs[id] keeps the sign's own "
     "record; detail level only: not in parents, not in the base layer",
     "architecture": "render architecture[]; the target's tile; props.architecture[target]",
+    "airfield_lights": "render airfield_lights[]: the rows (id, lon, lat, kind, bearing, fwd, back, angle, status, "
+    "angleStatus) of the lights standing in the tile's square; the column legend is in the manifest; a row whose "
+    "square has no tile is in the unplaced file",
     "terrain": "render terrain (window of the scene grid, or of the city lattice in a merged bundle)",
     "shorelines": "render shorelines[]: hydrography surface polygons clipped to the tile square grown by SHORELINE_MARGIN_M",
 }
@@ -1729,6 +1761,8 @@ GLOBAL_REASONS = {
     "water_views": "camera preset",
     "education_views": "representative education building camera presets",
     "fuel_views": "mapped fuel station camera presets in detailed districts",
+    "airfield_lights": "the legend of the tiled light rows (columns, kinds, colours, statuses) and their count; the "
+    "rows are tiled",
     "fountains": "mapped fountain basins and jets; kept whole in the city manifest",
     "fountain_views": "representative fountain camera presets",
     "requires_tiles": "tiles a deck-mounted view needs before the camera moves",
@@ -1871,8 +1905,13 @@ def load_bundle(directory):
     return manifest, tiles
 
 
-def merge_tile(render, props, result, architecture):
-    """Merge a decoded tile, including when it has just been checksum-verified."""
+def merge_tile(render, props, result, architecture, rows=None):
+    """Merge a decoded tile, including when it has just been checksum-verified. `rows` collects the tile's rows of the
+    ROW_LAYERS as {layer: {id: row}}."""
+    if rows is not None:
+        for layer in ROW_LAYERS:
+            for row in render.get(layer) or []:
+                rows.setdefault(layer, {})[row[0]] = row
     for section in FEATURE_SECTIONS:
         records = render.get(section) or []
         if section in MERGED_SECTIONS:
@@ -1903,8 +1942,25 @@ def reassemble(directory):
         for section, records in json.loads(
             (Path(directory) / manifest["unplaced"]["file"]).read_text()
         ).items():
-            result[section].update(records)
+            if section not in ROW_LAYERS:
+                result[section].update(records)
     return manifest, result, architecture
+
+
+def reassemble_rows(directory):
+    """The rows of the ROW_LAYERS of a version 3 bundle, joined: {layer: {id: row}} (the rows of the tiles and of the
+    unplaced file). Together with `reassemble` this gives back everything the scene's layers held."""
+    manifest, tiles = load_bundle(directory)
+    rows = {}
+    for _, render, _ in tiles:
+        for layer in ROW_LAYERS:
+            for row in render.get(layer) or []:
+                rows.setdefault(layer, {})[row[0]] = row
+    if "unplaced" in manifest:
+        unplaced = json.loads((Path(directory) / manifest["unplaced"]["file"]).read_text())
+        for layer in ROW_LAYERS:
+            rows.setdefault(layer, {}).update(unplaced.get(layer, {}))
+    return {layer: records for layer, records in rows.items() if records}
 
 
 # ---------------------------------------------------------------------------------------------- entry points
@@ -2167,6 +2223,9 @@ def summary(manifest, out=None):
         f"largest render tile {largest['column']},{largest['row']}: {largest['bytes'] / 1e6:.2f} MB, "
         f"{largest['gzip_bytes'] / 1e6:.2f} MB gzip (budget {COMPRESSED_BUDGET / 1e6:.2f} MB)",
     ]
+    if lights := manifest.get("airfield_lights"):
+        owners = sum(1 for t in tiles if t["counts"].get("airfield_lights"))
+        lines.append(f"airfield lights: {lights['count']} rows in {owners} tiles")
     return "\n".join(lines)
 
 
