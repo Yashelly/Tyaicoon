@@ -1,4 +1,4 @@
-// All times are seconds from local midnight of the exported GTFS service day.
+// Times use the GTFS service origin. Older single-day scenes use local midnight.
 import {composeRoad} from './transit-lane-path.js';
 import {laneSequenceState} from './transit-lane-path-v2.js';
 import {followIndex} from './transit-follow.js';
@@ -12,17 +12,20 @@ function upper(length, valueAt, value) {
 // the beginning of the clock. This is estimated previous-day service, never a new GTFS row.
 // A separate identity prevents an overnight block from linking to itself across an empty day.
 export function continuousService(data) {
+  // An explicit predecessor can be empty, e.g. after a non-operating day.
+  // Never synthesize more trips in that case. Still interpolate missing calls.
+  const source = data.previousServiceDate ? [] : data.trips;
   const previous = [], overnight = new Map(), day = 86400;
-  for (const trip of data.trips) if (trip.length > 6 && trip[5].at(-1) > day) {
+  for (const trip of source) if (trip.length > 6 && trip[5].at(-1) > day) {
     const key=trip[6];
     overnight.set(key,Math.min(overnight.get(key)??Infinity,trip[5][0]));
   }
   const last = new Map();
-  for (const trip of data.trips) if (trip.length>6 && overnight.has(trip[6]) && trip[5].at(-1)<=day) {
+  for (const trip of source) if (trip.length>6 && overnight.has(trip[6]) && trip[5].at(-1)<=day) {
     const prior=last.get(trip[6]);
     if(!prior || prior[5].at(-1)<trip[5].at(-1))last.set(trip[6],trip);
   }
-  for(const trip of data.trips){
+  for(const trip of source){
     if(trip[5].at(-1)<=day && (last.get(trip[6])!==trip || overnight.get(trip[6])<=day))continue;
     const copy=trip.slice();
     copy[0]='previous-day:'+trip[0];
@@ -581,13 +584,19 @@ export async function readService(reference,base,traffic,options={}){
   const loading=prefetched.get(url) ?? fetchService(url);
   prefetched.delete(url);
   const data=await loading;if(data.version!==1)throw Error('Unsupported transit timetable.');
+  if (reference.previousServiceDate && (data.previousServiceDate !== reference.previousServiceDate ||
+      data.serviceDayStart !== reference.serviceDayStart || data.serviceDayEnd !== reference.serviceDayEnd ||
+      data.date !== reference.date ||
+      data.serviceTimeZone !== reference.serviceTimeZone)) throw Error('Timetable service day mismatch');
   const rules=reference.crossings;
   const movement=rules?.version===1 && reference.sha256 && rules.inputs?.liveTransit===reference.sha256 ?
     {crossingYields:rules.crossingYields,terminalBays:rules.terminalBays,terminalSpaces:rules.terminalSpaces,joins:rules.joins,laneOffsets:rules.laneOffsets} : {};
   const localLanes=Boolean(traffic?.bubbleLanePaths);
   const scheduled=localLanes || (!traffic && options.follow);
   const service=scheduled ? continuousService(data) : data;
-  traffic?.attachService?.(service,reference.models,undefined,movement);
   const index=serviceIndex(service,localLanes ? null : traffic,reference.models);
+  // A bubble must receive initial offsets before its first service seek.
+  if (localLanes && options.beforeAttach) await options.beforeAttach(index);
+  traffic?.attachService?.(service,reference.models,undefined,movement);
   return scheduled ? followIndex(index,options.repeatable ? {...movement,catchUpMs:0} : movement) : index;
 }

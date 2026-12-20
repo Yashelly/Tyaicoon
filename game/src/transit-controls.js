@@ -1,6 +1,8 @@
+import {serviceTimeText} from './hud/transit-lookup.js';
 import {selectBody} from './transit-service.js';
 
 export function transitControls(index, reference, clock, openStreet, stateAt=index.state) {
+  const formatTime = serviceTimeText(index.data, legacyTime);
   const get = id => document.getElementById('transit-'+id);
   const menu = get('trip'), follow = get('follow'), open = get('open');
   const params = new URLSearchParams(location.search);
@@ -101,7 +103,7 @@ export function transitControls(index, reference, clock, openStreet, stateAt=ind
   }
   return {select,update,follow,reportRendered,pending,get selected(){return selected;}};
 }
-function formatTime(seconds) {
+function legacyTime(seconds) {
   return [Math.floor(seconds/3600), Math.floor(seconds/60)%60].map(n=>String(n).padStart(2,'0')).join(':');
 }
 function formatDeviation(seconds) {
