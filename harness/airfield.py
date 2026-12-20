@@ -151,6 +151,7 @@ def white_line_width(context, to_metric, config):
 
 
 ARC_SAGITTA_M = .03        # how far a chord of a drawn arc may lie inside the true circle
+TAXILANE_WIDTH_M = 15.0    # an `aeroway=taxilane` with no `width` (Estimated): the pavement of a taxilane that no apron covers
 
 def _line(element, nodes, to_metric):
     try:
@@ -304,6 +305,35 @@ GLYPHS = {
     "C": [_arc(.5, .75, .5, .25, 35, 180) + _arc(.5, .25, .5, .25, 180, 325)],
     "R": [[(0, 0), (0, 1), (.5, 1)] + _arc(.5, .75, .5, .25, 90, -90) + [(0, .5)], [(.45, .5), (1, 0)]],
 }
+# The rest of A-Z, for the stand numbers (`airfield_stands.py`: "5A", "101L", "B12"); the runway designations use only
+# the characters above. Same convention: centre-line strokes on the unit square, drawn with square caps and mitred
+# corners. The runway forms of C, L and R are kept as they are.
+GLYPHS.update({
+    "A": [[(0, 0), (.5, 1), (1, 0)], [(.2, .38), (.8, .38)]],
+    "B": [[(0, 0), (0, 1), (.62, 1)] + _arc(.62, .76, .38, .24, 90, -90) + [(0, .52)],
+          [(.62, .52)] + _arc(.62, .26, .38, .26, 90, -90) + [(0, 0)]],
+    "D": [[(0, 0), (0, 1), (.5, 1)] + _arc(.5, .5, .5, .5, 90, -90) + [(0, 0)]],
+    "E": [[(1, 1), (0, 1), (0, 0), (1, 0)], [(0, .52), (.75, .52)]],
+    "F": [[(1, 1), (0, 1), (0, 0)], [(0, .52), (.75, .52)]],
+    "G": [_arc(.5, .5, .5, .5, 40, 320) + [(1, .42), (.55, .42)]],
+    "H": [[(0, 0), (0, 1)], [(1, 0), (1, 1)], [(0, .52), (1, .52)]],
+    "I": [[(.5, 0), (.5, 1)], [(.15, 1), (.85, 1)], [(.15, 0), (.85, 0)]],
+    "J": [[(.9, 1), (.9, .32)] + _arc(.5, .32, .4, .32, 0, -180)],
+    "K": [[(0, 0), (0, 1)], [(1, 1), (0, .4)], [(.28, .56), (1, 0)]],
+    "M": [[(0, 0), (0, 1), (.5, .38), (1, 1), (1, 0)]],
+    "N": [[(0, 0), (0, 1), (1, 0), (1, 1)]],
+    "O": [_arc(.5, .5, .5, .5, 0, 360)],
+    "P": [[(0, 0), (0, 1), (.62, 1)] + _arc(.62, .74, .38, .26, 90, -90) + [(0, .48)]],
+    "Q": [_arc(.5, .5, .5, .5, 0, 360), [(.6, .3), (1, 0)]],
+    "S": [_arc(.5, .75, .5, .25, 20, 270) + _arc(.5, .25, .5, .25, 90, -160)[1:]],
+    "T": [[(0, 1), (1, 1)], [(.5, 1), (.5, 0)]],
+    "U": [[(0, 1), (0, .3)] + _arc(.5, .3, .5, .3, 180, 360) + [(1, 1)]],
+    "V": [[(0, 1), (.5, 0), (1, 1)]],
+    "W": [[(0, 1), (.25, 0), (.5, .6), (.75, 0), (1, 1)]],
+    "X": [[(0, 0), (1, 1)], [(0, 1), (1, 0)]],
+    "Y": [[(0, 1), (.5, .5), (1, 1)], [(.5, .5), (.5, 0)]],
+    "Z": [[(0, 1), (1, 1), (0, 0), (1, 0)]],
+})
 
 
 def _glyph(char, width, height, stroke):
@@ -746,20 +776,22 @@ def _pockets(pavement, anchors, reach, limit):
     return holes
 
 
-def airfield_surfaces(context, document, to_metric, holding=None):
+def airfield_surfaces(context, document, to_metric, holding=None, features=None):
     """[(feature id, properties, metric polygon, priority)] for the area's airfield; empty without `airfield`.
-    `holding` is {node id: tags} for the area's `aeroway=holding_position` nodes (see holding_positions)."""
+    `holding` is {node id: tags} for the area's `aeroway=holding_position` nodes (see holding_positions); `features` is
+    [Feature] of airfield_features.py: with them (and `markings` on, `stands` not false) the stands get their paint, see
+    airfield_stands.py."""
     config = context.config.get("airfield")
     if not config:
         return []
     nodes, ways, relations = document
     yellow_width = yellow_line_width(context, to_metric, config)
     white_width = white_line_width(context, to_metric, config)
-    out, runway_shapes, taxiway_lines, taxiway_cover = [], [], [], {}
+    out, runway_shapes, taxiway_lines, taxiway_cover, taxilane_lines = [], [], [], {}, []
     for key, way in sorted(ways.items()):
         tags = _tags(way)
         kind = tags.get("aeroway")
-        if kind not in ("runway", "taxiway", "apron"):
+        if kind not in ("runway", "taxiway", "apron", "taxilane"):
             continue
         url = f"https://www.openstreetmap.org/way/{key}"
         if kind == "apron":
@@ -783,17 +815,21 @@ def airfield_surfaces(context, document, to_metric, holding=None):
         width = length_m(tags.get("width"))
         wstatus = "Observed"
         if not width:
-            width = float(config.get("taxiway_width_m", 18) if kind == "taxiway" else config.get("runway_width_m", 45))
+            width = float(config.get("taxiway_width_m", 18) if kind == "taxiway" else
+                          config.get("taxilane_width_m", TAXILANE_WIDTH_M) if kind == "taxilane" else config.get("runway_width_m", 45))
             wstatus = "Estimated"
         cap = "flat" if kind == "runway" else "round"
         # A runway drawn as a closed way is an area: its ring is the surface, with no centre line to paint on.
         poly = _valid_area(Polygon(line)) if closed else line.buffer(width / 2, cap_style=cap, join_style="round")
         if poly is None:
             continue
-        cover = RUNWAY_COVER.get(tags.get("surface"), "asphalt")
+        cover = RUNWAY_COVER.get(tags.get("surface"), config.get("apron_cover", "concrete") if kind == "taxilane" else "asphalt")
         out.append((f"airfield-way-{key}", dict(cover=cover, materialStatus="Observed" if tags.get("surface") else "Estimated",
                     geometryStatus=f"Derived (centre line buffered by {width:g} m, width {wstatus})", sourceTag=f"aeroway={kind}",
-                    sourceUrl=url), poly, PRIORITY[kind]))
+                    sourceUrl=url), poly, PRIORITY["taxiway" if kind == "taxilane" else kind]))
+        if kind == "taxilane":
+            taxilane_lines.append((key, line, width))          # paved and lined, but not part of the junction rules
+            continue
         if closed:
             continue
         (runway_shapes if kind == "runway" else taxiway_lines).append((key, line, width, tags) if kind == "runway" else (key, line, width))
@@ -977,4 +1013,48 @@ def airfield_surfaces(context, document, to_metric, holding=None):
                         markingRule="ICAO Annex 14 5.2.10 pattern A", holdingPositions=len(used),
                         sourceTag="aeroway=holding_position", sourceUrl="https://www.openstreetmap.org/"),
                         union_all(bars), PRIORITY["marking_yellow"]))
+        apron_paint = _apron_paint(out, taxilane_lines, taxiway_lines, features, config, yellow_width, white)
+        out.extend(apron_paint)
     return out
+
+
+def _apron_paint(out, taxilane_lines, taxiway_lines, features, config, yellow_width, white):
+    """Paint of the apron: the yellow centre lines of `aeroway=taxilane` ways (`airfield-taxilane-markings`) and, with
+    stand features and `stands` not false, each stand's lead-in line and stop bar (`airfield-stand-lead-ins`) and number
+    (`airfield-stand-numbers`), all clipped to the pavement and never over white paint."""
+    pavement = union_all([row[2] for row in out if row[1].get("cover") in ("asphalt", "concrete")] or [Polygon()])
+    keep = lambda shape: shape.intersection(pavement.buffer(.05)).difference(white)       # noqa: E731
+    rows = []
+    if taxilane_lines:
+        lines = union_all([line.buffer(yellow_width / 2, cap_style="flat") for _, line, _ in taxilane_lines])
+        note = "Derived (yellow centre line of the mapped taxilane, 2 texels wide)"
+        painted = keep(lines)
+        if not painted.is_empty:
+            rows.append(("airfield-taxilane-markings", dict(cover="marking_yellow", materialStatus=note, geometryStatus=note,
+                         markingRule="ICAO Annex 14 5.2.8 taxilane centre line", sourceTag="aeroway=taxilane",
+                         sourceUrl="https://www.openstreetmap.org/"), painted, PRIORITY["marking_yellow"]))
+    if features is not None and config.get("stands", True):
+        from .airfield_stands import derive_stands, stand_paint
+
+        taxi = [(line, width) for _, line, width in (*taxiway_lines, *taxilane_lines)]
+        stands, _ = derive_stands([f for f in features if f.role == "stand"], taxi,
+                                  [f.geometry for f in features if f.role == "terminal"], config)
+        leads, numbers, skipped = stand_paint(stands, yellow_width, pavement, config)
+        if leads:
+            note = ("Derived (yellow lead-in line and stop bar of each mapped stand, `aeroway=parking_position`: the mapped "
+                    "way, else the straight run from the nearest taxi centre line)")
+            painted = union_all([p for p in leads if not p.is_empty] or [Polygon()]).difference(white)
+            if not painted.is_empty:
+                rows.append(("airfield-stand-lead-ins", dict(cover="marking_yellow", materialStatus=note, geometryStatus=note,
+                             markingRule="stand lead-in line and stop bar", stands=len(stands), sourceTag="aeroway=parking_position",
+                             sourceUrl="https://www.openstreetmap.org/"), painted, PRIORITY["marking_yellow"]))
+        if numbers:
+            note = (f"Derived (stand number from `ref`, {config.get('stand_number_height_m', 5.5):g} m characters in the stroke font, "
+                    "beside the lead-in line where it leaves the taxi line)")
+            painted = union_all(numbers).difference(white)
+            if not painted.is_empty:
+                rows.append(("airfield-stand-numbers", dict(cover="marking_yellow", materialStatus=note, geometryStatus=note,
+                             markingRule="stand number", numbers=len(numbers), skipped=dict(skipped),
+                             sourceTag="aeroway=parking_position", sourceUrl="https://www.openstreetmap.org/"),
+                             painted, PRIORITY["marking_yellow"]))
+    return rows

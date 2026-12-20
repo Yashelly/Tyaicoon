@@ -190,6 +190,24 @@ def airfield_lights(context, slots, args):
         slots["airfield_lights"] = layer
 
 
+@stage("airfield-objects", version=1, reads=("metrics", "buildings", "geography"), writes=("metrics", "airfield_objects"))
+def airfield_objects(context, slots, args):
+    """Control tower, windsocks, jet bridges, floodlight masts, fence and ground vehicles of an area with an `airfield`
+    block (harness/airfield_objects.py)."""
+    if not context.config.get("airfield"):
+        return
+    from .airfield_objects import blocked_areas, object_layer
+    from .buildings import projection
+    from .geography_osm import area_document
+
+    metres, wgs84 = projection(context.bbox)
+    layer = object_layer(context, area_document(context), metres, wgs84,
+                         blocked_areas(slots["buildings"], slots["geography"], metres))
+    if layer:
+        slots["metrics"]["airfield_objects"] = layer.pop("summary")
+        slots["airfield_objects"] = layer
+
+
 @stage("architecture", version=2, reads=(ALL,), writes=(ALL,))
 def architecture(context, slots, args):
     from .architecture import compile_architecture
@@ -285,10 +303,11 @@ def scene_of(state, config):
     scene = {key: value for key, value in state.items() if not key.startswith("_")}
     lanes = state.get("_lanes")
     if config["source"]["status"] == "Synthetic":
-        legend = (scene.get("airfield_lights") or {}).get("statuses")      # rows index it: it must stay three words
-        scene = mark_synthetic(scene, config["source"])
-        if legend:
-            scene["airfield_lights"]["statuses"] = legend
+        legends = {name: (scene.get(name) or {}).get("statuses") for name in ("airfield_lights", "airfield_objects")}
+        scene = mark_synthetic(scene, config["source"])          # rows index the legends: they must keep their own words
+        for name, legend in legends.items():
+            if legend:
+                scene[name]["statuses"] = legend
         cover = scene["metrics"]["land_cover"]["areaBySourceM2"]
         if "OSM" in cover:
             cover["Synthetic"] = cover.pop("OSM")

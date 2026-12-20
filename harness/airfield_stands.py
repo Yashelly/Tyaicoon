@@ -1,0 +1,372 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Stands of an airfield: where each one is, which way the nose points, how big an aircraft it takes, and its paint.
+
+A stand is an `aeroway=parking_position` node or way (an area counts as a node at its centre). This module turns them
+into `Stand` records for two readers: `airfield.py` paints the yellow lead-in line, the stop bar and the stand number
+into the ground raster (`stand_paint`), and `airfield_objects.py` parks the ground equipment around each stand. Both
+use the same geometry, so a vehicle never stands on the line the paint draws.
+
+Position, heading, size class and the lead-in each carry a status:
+
+- position: the mapped node, or the last node of the mapped way (the nose wheel stop). Observed.
+- heading, as the nose points when parked: along the last stretch of a mapped way (`HEADING_SPAN_M`) from the end nearer
+  a taxi line to the end farther from it (Observed: it is the mapped geometry); for a node, towards the nearest face of a
+  terminal when that is nearer than a taxi centre line (nose-in), else away from the nearest taxi centre line (Derived);
+  a node with neither within reach has no heading and is skipped.
+- lead-in: a mapped way (Observed), else the straight run back from the stop position to the nearest taxi centre line,
+  `LEAD_IN_MAX_M` at most (Derived), else a run of `LEAD_IN_DEFAULT_M` (Estimated).
+- size class (ICAO code letter B, C, D or E, see `SIZE_CLASSES`): from `maxspan` or `wingspan` where the stand has the tag
+  (Observed); else from the spacing to the nearest neighbouring stand across the row, less `WINGTIP_CLEARANCE_M`
+  (Derived); else the configured `airfield.stand_class` (default C, Estimated).
+
+All numbers are constants below; `airfield.stand_number_height_m` and `airfield.stand_class` are the two config keys.
+"""
+
+import math
+from collections import Counter
+from dataclasses import dataclass, field
+
+from shapely import STRtree, union_all
+from shapely.geometry import LineString, Point, Polygon, box
+from shapely.ops import nearest_points, substring
+
+from .osm_values import length_m
+
+STATUSES = ("Observed", "Derived", "Estimated", "Synthetic")
+MIN_WAY_M = 2.0                  # a stand way shorter than this has no direction of its own: it is a node
+HEADING_SPAN_M = 8.0             # the heading of a mapped way is read over this length from its stop end
+TERMINAL_REACH_M = 120.0         # a terminal face further than this does not orient a stand
+TAXI_REACH_M = 200.0             # nor does a taxi centre line
+LEAD_IN_MAX_M = 160.0            # the longest run from the stop position back to a taxi centre line
+LEAD_IN_DEFAULT_M = 30.0         # the run drawn where no taxi centre line is in reach
+LEAD_IN_JOIN_M = 40.0            # a mapped lead-in that starts within this of a taxi line is joined to it
+LEAD_IN_MIN_HIT_M = 3.0          # a taxi line closer than this behind the stop position is not the lead-in's start
+# Aircraft by ICAO code letter, the size a stand takes: length, wingspan, fuselage width in metres (typical members:
+# B regional turboprop, C A320/737, D 767/A310, E 777/A330/787). The stand's own envelope and the ground vehicles'
+# places follow from these (`envelope`).
+SIZE_CLASSES = {
+    "B": dict(length=24.0, span=24.0, fuselage=2.9),
+    "C": dict(length=37.5, span=35.0, fuselage=4.0),
+    "D": dict(length=54.0, span=48.0, fuselage=5.2),
+    "E": dict(length=64.0, span=62.0, fuselage=6.2),
+}
+CLASS_ORDER = tuple(SIZE_CLASSES)
+WINGTIP_CLEARANCE_M = 6.0        # clear space between the wingtips of two aircraft on neighbouring stands (Annex 14 3.13: 4.5 to 7.5)
+SPACING_ALONG_M = 20.0           # a neighbour is "across the row" when it is no further along the heading than this
+SPACING_MIN_M, SPACING_MAX_M = 15.0, 120.0   # nearer is the same stand mapped twice (12L, 12R); further is another row
+DEFAULT_CLASS = "C"
+# The aircraft on a stand, in the stand frame (f ahead of the nose wheel, l to the left of the heading), as fractions
+# of its length from the nose tip: nose wheel 12 % behind the tip, wing root leading edge 35 %, tip leading edge 50 %,
+# tip trailing edge 58 %, root trailing edge 52 % (an A320, rounded). The wing envelope grows by WING_MARGIN_M.
+NOSE_WHEEL_FRACTION = 0.12
+WING_FRACTIONS = (0.35, 0.50, 0.58, 0.52)
+WING_MARGIN_M = 0.8
+# Paint. The stop bar crosses the heading at the nose wheel position; the number is read by a pilot looking along the
+# heading, beside the lead-in line where it leaves the taxi line. 5.5 m high on the 0.625 m ground texel is 8.8 texels
+# (a character 3.6 m wide, 1.0 m strokes: 1.6 texels, so a stroke never drops under a texel).
+STOP_BAR_M = 4.0
+NUMBER_HEIGHT_M, NUMBER_WIDTH_M, NUMBER_STROKE_M, NUMBER_GAP_M = 5.5, 3.6, 1.0, 1.4
+NUMBER_LINE_GAP_M = 1.6          # between the lead-in line and the number
+NUMBER_FROM_TAXI_M = 2.5         # between the taxi line's edge and the foot of the number
+NUMBER_MAX_CHARS = 5
+NUMBER_SMALL_SCALE = 0.7         # the second try where the first overlaps a neighbouring lead-in line
+LEAD_BUFFER_M = 1.5              # a lead-in line keeps this half width clear of vehicles and other paint
+
+
+@dataclass
+class Stand:
+    """One stand in metres: its id (`n12`, `w34`), `ref`, nose wheel stop `xy`, unit heading `direction`, and the statuses
+    of each derived value; `lead` runs from the taxi line (or its default start) to `xy`."""
+    id: str
+    ref: str
+    xy: tuple
+    direction: tuple
+    heading_status: str
+    lead: LineString
+    lead_status: str
+    lead_width: float            # the width of the taxi line the lead-in leaves: where the number starts
+    cls: str
+    size_status: str
+    source: str                  # "way", "node" or "area": what was mapped
+    tags: dict = field(default_factory=dict)
+
+    @property
+    def size(self):
+        return SIZE_CLASSES[self.cls]
+
+    def to_world(self, f, l):
+        """The point `f` m ahead and `l` m to the left of the nose wheel stop."""
+        dx, dy = self.direction
+        return (self.xy[0] + f * dx - l * dy, self.xy[1] + f * dy + l * dx)
+
+    def box(self, f0, f1, l0, l1):
+        """The rectangle f0..f1 ahead and l0..l1 to the left, as a polygon."""
+        return Polygon([self.to_world(f, l) for f, l in ((f0, l0), (f1, l0), (f1, l1), (f0, l1))])
+
+    @property
+    def bearing(self):
+        return math.degrees(math.atan2(self.direction[0], self.direction[1])) % 360.0
+
+
+def _unit(dx, dy):
+    norm = math.hypot(dx, dy)
+    return (dx / norm, dy / norm) if norm > 1e-9 else None
+
+
+def parse_ref(ref):
+    """The characters of a stand ref that the stroke font draws ("5A", "101L", "B-12" gives "B12"): upper case letters and
+    digits, at most NUMBER_MAX_CHARS. Empty when nothing is drawable."""
+    chars = [c for c in str(ref or "").upper() if c.isascii() and c.isalnum()]
+    return "".join(chars[:NUMBER_MAX_CHARS])
+
+
+def size_from_span(span):
+    """The code letter whose typical span is nearest to `span` metres."""
+    return min(CLASS_ORDER, key=lambda c: (abs(SIZE_CLASSES[c]["span"] - span), c))
+
+
+def _taxi_distance(point, lines):
+    """(distance, nearest point on a line, line index) of the nearest of `lines` [(LineString, width)], or None."""
+    best = None
+    for index, (line, _) in enumerate(lines):
+        distance = line.distance(point)
+        if best is None or distance < best[0] - 1e-9:
+            best = (distance, nearest_points(line, point)[0], index)
+    return best
+
+
+def _terminal_face(point, terminals):
+    """(distance, nearest point of a terminal's outline) of the nearest of `terminals` [polygon]."""
+    best = None
+    for polygon in terminals:
+        outline = polygon.boundary if polygon.geom_type in {"Polygon", "MultiPolygon"} else polygon
+        distance = outline.distance(point)
+        if best is None or distance < best[0] - 1e-9:
+            best = (distance, nearest_points(outline, point)[0])
+    return best
+
+
+def _way_stand(feature, taxi):
+    line = feature.geometry
+    if line.geom_type == "MultiLineString":
+        line = max(line.geoms, key=lambda g: g.length)
+    ends = [Point(line.coords[0]), Point(line.coords[-1])]
+    near = [(_taxi_distance(p, taxi) or (math.inf,))[0] for p in ends]
+    if near[0] > near[1] + 1.0 and math.isfinite(near[0]):
+        line = LineString(list(line.coords)[::-1])        # drawn from the stop end towards the taxi line: turned round
+    elif not math.isfinite(near[0]) and not math.isfinite(near[1]):
+        pass
+    stop = Point(line.coords[-1])
+    span = min(HEADING_SPAN_M, line.length / 2)
+    tail = line.interpolate(line.length - span)
+    direction = _unit(stop.x - tail.x, stop.y - tail.y)
+    return line, (stop.x, stop.y), direction
+
+
+def derive_stands(features, taxi, terminals, config=None):
+    """([Stand], dropped Counter) for the `stand` features [Feature] of an area. `taxi` is [(centre line, width)] of
+    the taxiways and taxilanes, `terminals` [polygon]. Stands are processed in id order, so the order of the input never
+    matters; a stand with no heading is dropped and counted. See the module docstring for the rules."""
+    config = config or {}
+    dropped = Counter()
+    default_class = str(config.get("stand_class", DEFAULT_CLASS)).upper()
+    if default_class not in SIZE_CLASSES:
+        raise ValueError(f"airfield.stand_class must be one of {', '.join(CLASS_ORDER)}, not {config['stand_class']!r}")
+    stands = []
+    for feature in sorted(features, key=lambda f: f.id):
+        geometry = feature.geometry
+        tags = feature.tags
+        source = "node"
+        lead, lead_status = None, "Derived"
+        if geometry.geom_type in {"LineString", "MultiLineString"}:
+            length = geometry.length if geometry.geom_type == "LineString" else max(g.length for g in geometry.geoms)
+            if length >= MIN_WAY_M:
+                lead, xy, direction = _way_stand(feature, taxi)
+                if direction is None:
+                    dropped["no heading"] += 1
+                    continue
+                heading_status, source, lead_status = "Observed", "way", "Observed"
+            else:
+                geometry = geometry.representative_point() if geometry.geom_type == "LineString" else geometry.centroid
+        if lead is None:
+            if geometry.geom_type in {"Polygon", "MultiPolygon"}:
+                geometry, source = geometry.representative_point(), "area"
+            elif geometry.geom_type != "Point":
+                dropped["not a point, line or area"] += 1
+                continue
+            xy = (geometry.x, geometry.y)
+            point = Point(xy)
+            terminal = _terminal_face(point, terminals)
+            line_hit = _taxi_distance(point, taxi)
+            toward = None
+            if terminal and terminal[0] <= TERMINAL_REACH_M and terminal[0] > 0.5 and (
+                    not line_hit or terminal[0] <= line_hit[0] + 1e-9 or line_hit[0] > TAXI_REACH_M):
+                toward = _unit(terminal[1].x - xy[0], terminal[1].y - xy[1])
+            elif line_hit and 0.5 < line_hit[0] <= TAXI_REACH_M:
+                toward = _unit(xy[0] - line_hit[1].x, xy[1] - line_hit[1].y)
+            if toward is None:
+                dropped["no heading"] += 1
+                continue
+            direction, heading_status = toward, "Derived"
+            lead, lead_status = _lead_in(xy, direction, taxi)
+        else:
+            joined = _join(lead, taxi)
+            if joined is not lead:
+                lead = joined
+        width = 0.0
+        start = Point(lead.coords[0])
+        hit = _taxi_distance(start, taxi)
+        if hit and hit[0] <= 1.0:
+            width = taxi[hit[2]][1]
+        stands.append(Stand(id=feature.id, ref=str(tags.get("ref") or ""), xy=xy, direction=direction,
+                            heading_status=heading_status, lead=lead, lead_status=lead_status, lead_width=width,
+                            cls=default_class, size_status="Estimated", source=source, tags=tags))
+    _classify(stands, default_class)
+    return stands, dropped
+
+
+def _lead_in(xy, direction, taxi):
+    """(line, status) of the straight run from the nearest taxi centre line to the stop position along `direction`."""
+    behind = LineString([xy, (xy[0] - direction[0] * LEAD_IN_MAX_M, xy[1] - direction[1] * LEAD_IN_MAX_M)])
+    best = None
+    for line, _ in taxi:
+        hit = behind.intersection(line)
+        for part in getattr(hit, "geoms", [hit]):
+            if part.is_empty or part.geom_type != "Point":
+                continue
+            distance = math.hypot(part.x - xy[0], part.y - xy[1])
+            if distance >= LEAD_IN_MIN_HIT_M and (best is None or distance < best[0]):
+                best = (distance, (part.x, part.y))
+    if best:
+        return LineString([best[1], xy]), "Derived"
+    return LineString([(xy[0] - direction[0] * LEAD_IN_DEFAULT_M, xy[1] - direction[1] * LEAD_IN_DEFAULT_M), xy]), "Estimated"
+
+
+def _join(lead, taxi):
+    """The mapped lead-in with a straight connector from the nearest taxi centre line, when it starts near one but not on it."""
+    start = Point(lead.coords[0])
+    hit = _taxi_distance(start, taxi)
+    if hit and 1.0 < hit[0] <= LEAD_IN_JOIN_M:
+        return LineString([(hit[1].x, hit[1].y)] + list(lead.coords))
+    return lead
+
+
+def _classify(stands, default_class):
+    """Set `cls` and `size_status` of every stand: tags, then the spacing across the row, then the default."""
+    for stand in stands:
+        value = next((length_m(stand.tags.get(k)) for k in ("maxspan", "wingspan") if length_m(stand.tags.get(k))), None)
+        if value:
+            stand.cls, stand.size_status = size_from_span(value), "Observed"
+    tree = STRtree([Point(s.xy) for s in stands]) if stands else None
+    for stand in stands:
+        if stand.size_status == "Observed":
+            continue
+        dx, dy = stand.direction
+        best = None
+        for index in tree.query(Point(stand.xy).buffer(SPACING_MAX_M)):
+            other = stands[index]
+            if other is stand:
+                continue
+            rx, ry = other.xy[0] - stand.xy[0], other.xy[1] - stand.xy[1]
+            along, across = abs(rx * dx + ry * dy), abs(-rx * dy + ry * dx)
+            if along <= SPACING_ALONG_M and SPACING_MIN_M <= across <= SPACING_MAX_M and (best is None or across < best):
+                best = across
+        if best is not None:
+            stand.cls, stand.size_status = size_from_span(best - WINGTIP_CLEARANCE_M), "Derived"
+        else:
+            stand.cls = default_class
+
+
+# ---------------------------------------------------------------------------------------------- the aircraft's place
+
+
+def envelope(stand):
+    """The polygon an aircraft of the stand's class sweeps: the fuselage, and the wings grown by WING_MARGIN_M. Ground
+    vehicles never stand in it, so a vehicle never ends up under the nose, in a wing or on the fuselage."""
+    size = stand.size
+    length, span, half = size["length"], size["span"], size["fuselage"] / 2
+    nose = NOSE_WHEEL_FRACTION * length
+    root_le, tip_le, tip_te, root_te = (nose - x * length for x in WING_FRACTIONS)
+    fuselage = stand.box(nose - length, nose, -half, half)
+    wing = Polygon([stand.to_world(f, l) for f, l in (
+        (root_le, half), (tip_le, span / 2), (tip_te, span / 2), (root_te, half),
+        (root_te, -half), (tip_te, -span / 2), (tip_le, -span / 2), (root_le, -half))]).buffer(WING_MARGIN_M, join_style="mitre")
+    return union_all([fuselage, wing])
+
+
+def lead_zone(stand):
+    """The lead-in line's clear strip: the line with LEAD_BUFFER_M on each side, with the stop bar."""
+    return stand.lead.buffer(LEAD_BUFFER_M, cap_style="flat").union(_stop_bar(stand, LEAD_BUFFER_M))
+
+
+# ---------------------------------------------------------------------------------------------- paint
+
+
+def _stop_bar(stand, width):
+    return stand.box(-width / 2, width / 2, -STOP_BAR_M / 2, STOP_BAR_M / 2)
+
+
+def _text(stand, text, height, width, stroke, gap, side, lead_s):
+    """The number as one polygon, in front of a pilot looking along the lead-in at distance `lead_s` along it, on the
+    `side` (+1 right of the line, -1 left)."""
+    from .airfield import _frame_transform, _glyph
+
+    here = stand.lead.interpolate(lead_s)
+    ahead = stand.lead.interpolate(min(stand.lead.length, lead_s + 2.0))
+    along = _unit(ahead.x - here.x, ahead.y - here.y) or stand.direction
+    total = len(text) * width + (len(text) - 1) * gap
+    start = NUMBER_LINE_GAP_M if side > 0 else -NUMBER_LINE_GAP_M - total
+    pieces = []
+    for i, char in enumerate(text):
+        from shapely.affinity import translate
+
+        pieces.append(translate(_glyph(char, width, height, stroke), start + i * (width + gap), 0.0))
+    return _frame_transform(union_all(pieces), (here.x, here.y), along)
+
+
+def stand_paint(stands, yellow_width, pavement, config=None):
+    """([lead-in and stop bar polygons], [number polygons], Counter of what was left out) for the stands.
+
+    The lead-in line is yellow `yellow_width` wide; the stop bar STOP_BAR_M across at the stop position; the number
+    sits beside the line a taxi half width and NUMBER_FROM_TAXI_M from where the line leaves the taxi line, on the right
+    of it, else on the left; it is left out where neither fits entirely on `pavement` clear of the other stands'
+    lead-ins, with a second try at NUMBER_SMALL_SCALE. Paint is clipped to the pavement."""
+    config = config or {}
+    height = float(config.get("stand_number_height_m", NUMBER_HEIGHT_M))
+    scale = height / NUMBER_HEIGHT_M
+    width, stroke, gap = NUMBER_WIDTH_M * scale, max(0.8, NUMBER_STROKE_M * scale), NUMBER_GAP_M * scale
+    left_out = Counter()
+    leads, numbers = [], []
+    zones = [lead_zone(s) for s in stands]
+    tree = STRtree(zones) if zones else None
+    ground = pavement.buffer(0.05) if pavement is not None and not pavement.is_empty else None
+    for index, stand in enumerate(stands):
+        bar_start = max(0.0, stand.lead.length - yellow_width / 2)
+        line = substring(stand.lead, 0, bar_start) if bar_start > 0.05 else None
+        parts = [stand.lead.buffer(yellow_width / 2, cap_style="flat") if line is None else line.buffer(yellow_width / 2, cap_style="flat"),
+                 _stop_bar(stand, yellow_width)]
+        paint = union_all(parts)
+        leads.append(paint.intersection(ground) if ground is not None else paint)
+        text = parse_ref(stand.ref)
+        if not text:
+            left_out["no drawable ref"] += 1
+            continue
+        placed = None
+        for factor in (1.0, NUMBER_SMALL_SCALE):
+            h, w, st, g = height * factor, width * factor, max(0.8, stroke * factor), gap * factor
+            foot = max(NUMBER_FROM_TAXI_M, stand.lead_width / 2 + NUMBER_FROM_TAXI_M)
+            if foot + h + 2.0 + STOP_BAR_M / 2 > stand.lead.length:
+                continue
+            for side in (1, -1):
+                shape = _text(stand, text, h, w, st, g, side, foot)
+                near = [zones[i] for i in tree.query(shape.buffer(0.5)) if i != index]
+                if (ground is None or shape.within(ground)) and not any(shape.intersects(z) for z in near) and not shape.intersects(zones[index]):
+                    placed = shape
+                    break
+            if placed is not None:
+                break
+        if placed is None:
+            left_out["number does not fit"] += 1
+        else:
+            numbers.append(placed)
+    return leads, numbers, left_out
