@@ -1,4 +1,5 @@
 // Build an optional scene copy with a validated, offline flight schedule.
+import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, realpathSync, statSync } from 'node:fs';
 import { resolve, dirname, basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -227,7 +228,8 @@ export function main(args) {
       throw Error('Output must differ from inputs and other outputs');
   }
   const read = path => JSON.parse(readFileSync(path, 'utf8'));
-  const scene = read(scenePath), schedule = cleanSchedule(read(schedulePath));
+  const source = readFileSync(scenePath,'utf8').trimEnd();
+  const scene = JSON.parse(source), schedule = cleanSchedule(read(schedulePath));
   const options = cleanOptions(flags['--options'] ? read(flags['--options']) : {});
   const network = cleanNetwork(flags['--network'] ? read(flags['--network']) : scene.airfield_network);
   if(scene.origin && network.origin && Array.isArray(scene.origin) &&
@@ -237,20 +239,44 @@ export function main(args) {
   const days = dates.map(date => {
     const opts = { ...options, date };
     const plan = planFlightDay(schedule, network, opts);
-    checkFlightDay(schedule, plan, opts);
-    return { date, movements: plan.movements.length,
+    checkFlightDay(schedule, plan, {...opts,allowDropped:true});
+    return { date, movements: plan.movements.length, dropped:plan.dropped, issues:plan.issues,
       shifts: plan.movements.filter(m => m.shiftSeconds !== 0).length,
       pairs: plan.movements.filter(m => m.direction === 'arrival' && m.pair !== null).length,
       withoutStand: plan.movements.filter(m => !m.stand).length,
       assignments:plan.movements.map(m=>({sourceIndex:m.sourceIndex,scheduled:m.scheduledTime,
         time:m.time,shift:m.shiftSeconds,type:m.type,typeStatus:m.typeStatus,typeReason:m.typeReason,
-        stand:m.stand?.id??null,standReason:m.standReason,pair:m.pair,runway:m.end.designator})),
+        stand:m.stand?.id??null,standReason:m.standReason,pair:m.pair,runway:m.end.designator,
+        visualType:m.visualType??m.type,overflow:m.stand?null:'Synthetic holding position',
+        exit:m.exit?.id??null,exitSpeed:m.exitSpeed??null})),
       assumptions: plan.assumptions };
   });
   const report = { version: 1, airport: schedule.airport, days };
   const write = (path, data) => writeFileSync(path, JSON.stringify(data, null, 2) + '\n');
-  if (flags['--out']) write(flags['--out'], { ...scene, airfield_network: network,
-    flight_day: { schedule, options } });
+  const dropped=days.reduce((n,d)=>n+d.dropped.length,0);
+  if(dropped) {
+    if (flags['--report']) write(flags['--report'],report);
+    throw Error('Flight counts differ: '+dropped+' dropped movements. '+days.find(d=>d.dropped.length).dropped[0].reason);
+  }
+  if (flags['--out']) {
+    const payload = JSON.stringify({ schedule, options }) + '\n';
+    const hash = createHash('sha256').update(payload).digest('hex');
+    const file = 'flight-day-' + hash.slice(0,16) + '.json';
+    const path = join(dirname(flags['--out']),file);
+    if ([...inputs,...outputs].some(p=>sameFile(p,path))) throw Error('Flight file must differ from inputs and outputs');
+    const flight_day={version:1,file,sha256:hash,bytes:Buffer.byteLength(payload)};
+    // Keep every original JSON number, including trailing .0 in the facts
+    // fingerprint. Only append extension keys to the original manifest.
+    const addNetwork=!scene.airfield_network;
+    if(addNetwork) flight_day.addedNetwork=true;
+    const replace=Object.hasOwn(scene,'flight_day') || (!addNetwork && flags['--network']);
+    if(replace && scene.facts) throw Error('Use the original district manifest and its own airfield network');
+    const extra=JSON.stringify(addNetwork?{airfield_network:network,flight_day}:{flight_day});
+    const manifest=replace ? JSON.stringify({...scene, airfield_network:network,flight_day})
+      : source.slice(0,-1)+(Object.keys(scene).length?',':'')+extra.slice(1);
+    writeFileSync(path,payload);
+    writeFileSync(flags['--out'],manifest+'\n');
+  }
   if (flags['--report']) write(flags['--report'], report);
   return report;
 }

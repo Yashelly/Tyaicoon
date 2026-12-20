@@ -1,6 +1,8 @@
 // A day is planned in local seconds. All choices are stable for the same input.
 const DAY = 86400;
-const defaults = { intervalSeconds: 90, minimumTurnSeconds: 1200, unpairedSeconds: 3600 };
+import {flightSpeeds, arrivalFinalSeconds, flightMinRunway} from './flight-speeds.js';
+
+const defaults = { intervalSeconds: 90, minimumTurnSeconds: 1200, unpairedSeconds: 900 };
 const spans = {
   A319: 35.8, A320: 35.8, A321: 35.8, A319S: 35.8, A320S: 35.8, A321S: 35.8,
   A19N: 35.8, A20N: 35.8, A21N: 35.8, A318: 35.8,
@@ -15,6 +17,9 @@ const classes = 'ABCDEF';
 const finite = n => typeof n === 'number' && Number.isFinite(n);
 const validPosition = p => Array.isArray(p) && p.length === 2 && p.every(finite)
   && Math.abs(p[0]) <= 180 && Math.abs(p[1]) <= 90;
+const compareText = (a,b) => String(a??'').localeCompare(String(b??''), 'en');
+const flightKey = f => [f.flight_number,f.callsign,f.airline,f.type,f.direction,f.other_airport,
+  f.origin,f.destination,f.stand,f.gate].map(v=>String(v??'')).join('|');
 
 function dateValue(s) {
   if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) throw Error('Expected ISO service date');
@@ -95,33 +100,35 @@ function selectEnd(airport, schedule, cfg, date) {
   const matches = row => row.runway === chosen.runway.id && row.end === chosen.end.designator;
   const hold = airport.holds.filter(matches).sort((a,b)=>
     Math.abs(a.distance_m??0)-Math.abs(b.distance_m??0))[0];
-  const exits = airport.exits.filter(matches).filter(e => e.usable!==false && finite(e.distance_m) && e.distance_m > 0);
-  const viable = exits.filter(e => !finite(chosen.runway.length_m) || e.distance_m >= chosen.runway.length_m * .65);
-  const exit = viable.length ? viable.sort((a, b) =>
-    (a.kind === 'rapid' ? 0 : 1) - (b.kind === 'rapid' ? 0 : 1) || a.distance_m - b.distance_m)[0]
-    : exits.sort((a, b) => b.distance_m - a.distance_m)[0];
-  return { ...chosen, hold, exit, reason };
+  const exits = airport.exits.filter(matches).filter(e => e.usable!==false && finite(e.distance_m) && e.distance_m > 0)
+    .sort((a,b)=>a.distance_m-b.distance_m || compareText(a.id,b.id));
+  return { ...chosen, hold, exits, reason };
 }
 
 function inputRows(schedule, ctx) {
   const { date, weekday, cfg } = ctx;
-  return schedule.flights.flatMap((f, index) => {
-    if (!f || typeof f !== 'object') throw Error('Invalid flight');
-    if ((f.date != null && f.date !== date) || (f.weekday != null && f.weekday !== weekday)) return [];
+  const rows=[], dropped=[];
+  schedule.flights.forEach((f, index) => {
+    const reject=reason=>dropped.push({sourceIndex:index,flightNumber:f?.flight_number??null,reason});
+    if (!f || typeof f !== 'object') { reject('Invalid flight'); return; }
+    if ((f.date != null && f.date !== date) || (f.weekday != null && f.weekday !== weekday)) return;
     if (!Number.isInteger(f.minute) || f.minute < 0 || f.minute >= 1440
-        || !['arrival', 'departure'].includes(f.direction)) throw Error('Invalid flight time or direction');
+        || !['arrival', 'departure'].includes(f.direction)) { reject('Invalid flight time or direction'); return; }
     const label=f.airline_name;
     const airline = f.airline ?? (label && Object.hasOwn(cfg.brands??{},label)?cfg.brands[label]:null);
     const status={...f.status};
     if(!f.airline && airline) status.airline='Estimated';
     const fleet = cfg.fleets?.[airline];
     const candidates = Array.isArray(fleet) ? fleet : [];
-    const type = f.type || candidates[index % candidates.length] || 'A320';
-    if (typeof type !== 'string' || !/^[A-Z][A-Z0-9]{1,4}$/.test(type)) throw Error('Invalid aircraft type');
+    let hash=0;
+    for (const ch of flightKey(f)) hash=(Math.imul(hash,31)+ch.charCodeAt(0))>>>0;
+    const type = f.type || candidates[hash % candidates.length] || 'A320';
+    if (typeof type !== 'string' || !/^[A-Z][A-Z0-9]{1,4}$/.test(type)) { reject('Invalid aircraft type'); return; }
+    if (!flightSpeeds(type)) { reject('Aircraft requires a separate helipad model'); return; }
     const other = f.other_airport ?? (f.direction === 'arrival' ? f.origin : f.destination) ?? null;
     const pos = f.other_position ?? cfg.airports?.[other] ?? null;
     const origin = schedule.position ?? cfg.position;
-    return [{
+    rows.push({
       ...f, status,airline, type, other_airport: other, other_position: validPosition(pos) ? pos : null,
       otherBearing: bearing(origin, pos), scheduledMinute: f.minute,
       scheduledTime: f.minute * 60, sourceIndex: index,
@@ -129,11 +136,39 @@ function inputRows(schedule, ctx) {
       typeStatus: f.type ? (status.type ?? schedule.fields?.type?.status ?? 'Estimated') : 'Estimated',
       typeReason: f.type ? null : candidates.length ? 'carrier fleet' : 'default A320',
       sourceType: f.type ?? null, requestedStand: f.stand ?? f.gate ?? null,
-    }];
-  }).sort((a, b) => a.scheduledTime - b.scheduledTime || a.sourceIndex - b.sourceIndex);
+    });
+  });
+  rows.sort((a,b)=>a.scheduledTime-b.scheduledTime || compareText(a.flight_number,b.flight_number)
+    || compareText(flightKey(a),flightKey(b)) || a.sourceIndex-b.sourceIndex);
+  return {rows,dropped};
 }
 
-// Subtract the required gap, then fit a nondecreasing sequence of seconds.
+// Admit only rows that fit the hour and gate constraints. Offsets turn runway
+// and final-gate separation into a nondecreasing sequence of seconds.
+function admit(rows, interval, dropped) {
+  const accepted=[];
+  let lastArrival=null, earliest=0, offset=0;
+  const perHour=new Map();
+  for (const r of rows) {
+    const hour=Math.floor(r.scheduledTime/3600), n=perHour.get(hour)??0;
+    const nextOffset=accepted.length ? Math.max(offset+interval,
+      r.direction==='arrival' && lastArrival
+        ? lastArrival.offset+Math.ceil(interval+r.finalSeconds-lastArrival.finalSeconds-1e-8) : 0) : 0;
+    const first=Math.max(hour*3600, accepted.length ? earliest+nextOffset-offset : 0);
+    const capacity=Math.max(1,Math.floor(3600/interval));
+    if(n>=capacity || first>Math.min(hour*3600+3599,DAY-interval)) {
+      dropped.push({sourceIndex:r.sourceIndex,flightNumber:r.flight_number??null,
+        reason:n>=capacity?'Hourly runway capacity exceeded':'Runway or final-gate separation exceeds hour'});
+      continue;
+    }
+    offset=nextOffset; earliest=first; r.separationOffset=offset;
+    if(r.direction==='arrival') lastArrival={offset,finalSeconds:r.finalSeconds};
+    perHour.set(hour,n+1); accepted.push(r);
+  }
+  return accepted;
+}
+
+// Subtract the required gaps, then fit a nondecreasing sequence of seconds.
 // Pool adjacent violations within the hour bounds to spread a bank of equal
 // times on both sides of the board minute. Reserve a gap before midnight.
 function separate(rows, interval) {
@@ -141,7 +176,8 @@ function separate(rows, interval) {
   const value=p=>Math.max(p.lo,Math.min(p.hi,Math.round(p.sum/p.n)));
   for(let i=0;i<rows.length;i++) {
     const t=rows[i].scheduledTime, h=Math.floor(t/3600)*3600;
-    const p={sum:t-i*interval,n:1,lo:h-i*interval,hi:Math.min(h+3599,DAY-interval)-i*interval};
+    const offset=rows[i].separationOffset;
+    const p={sum:t-offset,n:1,lo:h-offset,hi:Math.min(h+3599,DAY-interval)-offset};
     while(pools.length && value(pools.at(-1))>value(p)) {
       const prev=pools.pop();
       p.lo=Math.max(p.lo,prev.lo); p.hi=Math.min(p.hi,prev.hi);
@@ -154,11 +190,37 @@ function separate(rows, interval) {
   for(const p of pools) {
     for(let n=0;n<p.n;n++,i++) {
       const row=rows[i];
-      row.time=value(p)+i*interval;
+      row.time=value(p)+row.separationOffset;
       row.shiftSeconds=row.time-row.scheduledTime;
       row.timeStatus=row.shiftSeconds?'Estimated':(row.status?.time??row.status?.minute??'Estimated');
     }
   }
+}
+
+function prepareRows(rows, selected, airport, dropped) {
+  const ready=[];
+  for (const r of rows) {
+    const reject=reason=>dropped.push({sourceIndex:r.sourceIndex,flightNumber:r.flight_number??null,reason});
+    const length=selected.runway.length_m;
+    const minimum=Math.max({A:600,B:1000,C:1500,D:1800,E:2100,F:2600}[r.sizeClass],flightMinRunway(r.type));
+    if (finite(length) && length<minimum) { reject('Runway too short for size class'); continue; }
+    const speeds=flightSpeeds(r.type);
+    if (r.direction==='arrival') {
+      // Touchdown is approximately 300 m past the threshold. Allow 2.5 m/s²
+      // braking to the exit speed, using the network's usable exits in order.
+      const exit=selected.exits.find(e=>{
+        const touch=Math.min(300,e.distance_m*.45);
+        const exitSpeed=Math.min(speeds.touchdown,e.kind==='rapid'?25:8);
+        return e.distance_m>=touch+(speeds.touchdown**2-exitSpeed**2)/5;
+      });
+      if (!exit) { reject('No usable exit within braking distance'); continue; }
+      r.exit=exit;
+      r.exitSpeed=Math.min(speeds.touchdown,exit.kind==='rapid'?25:8);
+      r.finalSeconds=arrivalFinalSeconds(r.type,Math.min(300,exit.distance_m*.45));
+    } else if (!selected.hold) { reject('Missing runway hold'); continue; }
+    ready.push(r);
+  }
+  return ready;
 }
 
 function pairRows(rows, minimum) {
@@ -169,8 +231,8 @@ function pairRows(rows, minimum) {
     for (let j = i + 1; j < rows.length; j++) {
       const d = rows[j];
       if (d.direction === 'departure' && d.pair === null && d.airline === a.airline
-          && d.type === a.type && d.time - a.time >= minimum) {
-        a.pair = j; d.pair = i; break;
+          && d.sizeClass === a.sizeClass && d.time - a.time >= minimum) {
+        a.pair = j; d.pair = i; a.visualType=a.type; d.visualType=a.type; break;
       }
     }
   }
@@ -180,15 +242,21 @@ function assignStands(rows, stands, cfg) {
   const unpaired = cfg.unpairedSeconds;
   const used = new Map(stands.map(s => [s.id, []]));
   const jobs = [];
+  function job(i, partner=null) {
+    const r=rows[i];
+    const start=r.direction==='arrival'?r.time:Math.max(0,r.time-unpaired);
+    const end=partner?partner.time:r.direction==='arrival'?Math.min(DAY,r.time+unpaired):r.time;
+    return {i,partner,start,end};
+  }
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i];
     if (r.pair !== null && r.pair < i) continue;
     const partner = r.pair === null ? null : rows[r.pair];
-    const start = r.direction === 'arrival' ? r.time : Math.max(0,r.time - unpaired);
-    const end = partner ? partner.time : r.direction === 'arrival' ? Math.min(DAY,r.time + unpaired) : r.time;
-    jobs.push({ i, partner, start, end });
+    jobs.push(job(i,partner));
   }
-  for (const { i, partner, start, end } of jobs) {
+  while(jobs.length) {
+    jobs.sort((a,b)=>a.start-b.start || a.i-b.i);
+    const {i,partner,start,end}=jobs.shift();
     const r = rows[i];
     const requested = r.requestedStand ?? partner?.requestedStand;
     const preference = r.standPreference ?? r.stand_preference
@@ -197,37 +265,86 @@ function assignStands(rows, stands, cfg) {
     const bridge = preference !== 'remote';
     const candidates = stands.filter(s => s.connected!==false && typeof s.size_class === 'string' && /^[A-F]$/.test(s.size_class)
       && classes.indexOf(s.size_class) >= classes.indexOf(r.sizeClass)
-      && !used.get(s.id).some(([a, b]) => start < b && a < end))
+      && !used.get(s.id).some(([a, b]) => start < b && a < end)
+      && fitsRoute(s,r,partner,cfg))
       .sort((a, b) => Number(b.id === requested || b.ref === requested) - Number(a.id === requested || a.ref === requested)
         || Number(Boolean(b.bridge) === bridge) - Number(Boolean(a.bridge) === bridge)
         || classes.indexOf(a.size_class) - classes.indexOf(b.size_class)
         || String(a.id).localeCompare(String(b.id), 'en'));
     const stand = end>start ? candidates[0]??null : null;
+    if(!stand && partner) {
+      const j=r.pair;
+      r.pair=null; partner.pair=null; delete r.visualType; delete partner.visualType;
+      jobs.push(job(i),job(j));
+      continue;
+    }
     if (stand) used.get(stand.id).push([start, end]);
     for (const item of partner ? [r, partner] : [r]) {
       item.stand = stand;
       item.occupancy = stand ? { start, end } : null;
       item.standReason = stand ? null : 'No compatible free stand';
       item.standPreferenceUsed = preference;
+      if(stand && item.direction==='departure' && cfg.network?.holdFor)
+        item.hold=cfg.network.holdFor(item.runway.id,item.end.designator,stand.id)??item.hold;
     }
   }
+}
+
+function fitsRoute(stand, movement, partner, cfg) {
+  try { return reachable(stand,movement,partner,cfg); }
+  catch { return false; } // A malformed route affects this stand only.
+}
+
+function reachable(stand, movement, partner, cfg) {
+  const network=cfg.network;
+  const arrival=movement.direction==='arrival'?movement:partner;
+  const departure=movement.direction==='departure'?movement:partner;
+  let distance=0;
+  if(network?.route) {
+    if(arrival) {
+      const route=network.route(arrival.exit,stand.id);
+      if(!route) return false;
+      distance+=route.length??0;
+    }
+    if(departure) {
+      const hold=network.holdFor?.(departure.runway.id,departure.end.designator,stand.id)??departure.hold;
+      const route=hold&&network.route(stand.id,hold);
+      if(!route) return false;
+      distance+=route.length??0;
+    }
+  } else {
+    const stop=stand.stop, a=arrival?.exit && cfg.fieldNodes?.[arrival.exit.node],
+      d=departure?.hold && cfg.fieldNodes?.[departure.hold.node];
+    if(stop && a) distance+=Math.hypot(stop[0]-a[0],stop[1]-a[1]);
+    if(stop && d) distance+=Math.hypot(stop[0]-d[0],stop[1]-d[1]);
+  }
+  // Reserve time for runway exit, taxi, parking, pushback and lineup.
+  return partner ? partner.time-movement.time >= 180+distance/4.5
+    : cfg.unpairedSeconds >= 90+distance/4.5;
 }
 
 export function planFlightDay(schedule, field, options = {}) {
   const ctx = settings(schedule, field, options);
   const { airport, cfg, date } = ctx;
-  const rows = inputRows(schedule, ctx);
+  const input = inputRows(schedule, ctx);
+  const {dropped}=input;
   const selected = selectEnd(airport, schedule, cfg, date);
-  if (rows.some(r => r.direction === 'arrival') && !selected.exit) throw Error('Missing runway exit');
-  if (rows.some(r => r.direction === 'departure') && !selected.hold) throw Error('Missing runway hold');
+  const ready=prepareRows(input.rows,selected,airport,dropped);
+  const rows=admit(ready,cfg.intervalSeconds,dropped);
   separate(rows, cfg.intervalSeconds);
+  for(const r of rows) {
+    r.runway=selected.runway; r.end=selected.end;
+    r.hold=r.direction==='departure'?selected.hold:null;
+    if(r.direction==='arrival') r.exit??=null;
+  }
   pairRows(rows, cfg.minimumTurnSeconds);
-  assignStands(rows, airport.stands, cfg);
-  const movements = rows.map(r => ({
-    ...r, runway: selected.runway, end: selected.end,
-    exit: r.direction === 'arrival' ? selected.exit : null,
-    hold: r.direction === 'departure' ? selected.hold : null
-  }));
+  assignStands(rows, airport.stands, {...cfg,fieldNodes:airport.nodes});
+  const movements=rows.map(r=>({...r,exit:r.exit??null,hold:r.hold??null}));
+  const issues=[
+    ...dropped.map(d=>({...d,kind:'dropped'})),
+    ...movements.filter(r=>!r.stand).map(r=>({kind:'stand overflow',sourceIndex:r.sourceIndex,
+      flightNumber:r.flight_number??null,reason:r.standReason}))
+  ];
   const assumptions = [
     { kind: 'runway', end: selected.end.designator, reason: selected.reason, status: 'Estimated' },
     { kind: 'spacing', seconds: cfg.intervalSeconds, status: 'Synthetic' },
@@ -236,7 +353,7 @@ export function planFlightDay(schedule, field, options = {}) {
     { kind: 'stands', preference: 'contact unless requested remote', remoteAirlines: cfg.remoteAirlines ?? [],
       status: 'Estimated' }
   ];
-  return { date, movements, assumptions };
+  return { date, movements, assumptions, dropped, issues };
 }
 
 export function checkFlightDay(schedule, plan, options = {}) {
@@ -246,23 +363,41 @@ export function checkFlightDay(schedule, plan, options = {}) {
   const minimum = options.minimumTurnSeconds ?? defaults.minimumTurnSeconds;
   const expected = new Map(), actual = new Map();
   const add = (map, key) => map.set(key, (map.get(key) ?? 0) + 1);
-  for (const f of schedule.flights) {
-    if ((f.date != null && f.date !== date) || (f.weekday != null && f.weekday !== weekday)) continue;
+  const dropped=plan.dropped??[];
+  if(dropped.length && !options.allowDropped) throw Error('Flight day has dropped movements');
+  const excluded=new Set(dropped.map(d=>d.sourceIndex));
+  if(excluded.size!==dropped.length || [...excluded].some(i=>!Number.isInteger(i)||i<0||i>=schedule.flights.length))
+    throw Error('Invalid dropped flight');
+  const sources=new Set();
+  for (const [i,f] of schedule.flights.entries()) {
+    if (f && ((f.date != null && f.date !== date) || (f.weekday != null && f.weekday !== weekday))) continue;
+    if(excluded.has(i)) continue;
+    sources.add(i);
+    if(!f || !Number.isInteger(f.minute)) throw Error('Invalid scheduled flight');
     add(expected, Math.floor(f.minute / 60) + '/' + f.direction);
   }
   if (plan.date !== date || !Array.isArray(plan.movements)) throw Error('Invalid day plan');
   const rows = plan.movements;
   const seen = new Set(), occupied = new Map();
+  let lastGate=null;
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i];
     if (!Number.isInteger(r.time) || r.time < 0 || r.time > DAY-interval
         || (i && r.time - rows[i - 1].time < interval)) throw Error('Runway separation violated');
-    if (seen.has(r.sourceIndex)) throw Error('Duplicate source flight');
+    if (seen.has(r.sourceIndex) || !sources.has(r.sourceIndex)) throw Error('Duplicate or unknown source flight');
     seen.add(r.sourceIndex);
+    const source=schedule.flights[r.sourceIndex];
+    if(r.scheduledMinute!==source.minute || r.direction!==source.direction) throw Error('Source flight differs');
+    if(r.direction==='arrival') {
+      if(!r.exit) throw Error('Missing arrival exit');
+      const gate=r.time-arrivalFinalSeconds(r.type,Math.min(300,r.exit.distance_m*.45));
+      if(lastGate!==null && gate-lastGate<interval-1e-8) throw Error('Final gate separation violated');
+      lastGate=gate;
+    }
     add(actual, Math.floor(r.time / 3600) + '/' + r.direction);
     if (r.pair !== null) {
       const p = rows[r.pair];
-      if (!p || p.pair !== i || p.airline !== r.airline || !r.airline || p.type !== r.type
+      if (!p || p.pair !== i || p.airline !== r.airline || !r.airline || p.sizeClass !== r.sizeClass
           || p.direction === r.direction || p.stand?.id !== r.stand?.id
           || Math.abs(p.time - r.time) < minimum
           || (r.direction === 'arrival' && p.time <= r.time)
@@ -278,6 +413,7 @@ export function checkFlightDay(schedule, plan, options = {}) {
       intervals.push([start, end]); occupied.set(r.stand.id, intervals);
     }
   }
+  if(seen.size!==sources.size) throw Error('Flight counts differ from source');
   if (expected.size !== actual.size || [...expected].some(([k, v]) => actual.get(k) !== v))
     throw Error('Hourly flight counts differ from schedule');
   return true;

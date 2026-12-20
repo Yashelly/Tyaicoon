@@ -51,11 +51,11 @@ const network={route(from,to) {
   const [x,z]=airport.stands.find(s=>s.id===(arrival?to:from)).stop;
   const [hx,hz]=airport.nodes[(arrival?from:to).node];
   const points=[[hx,hz],[90,hz],[90,z],[x,z]];
-  return {points:arrival?points:points.reverse()};
+  return {points:arrival?points:points.reverse(),length:Math.abs(hx-90)+Math.abs(hz-z)+Math.abs(x-90)};
 }};
 const layer=createFlightLayer({scene,block:{schedule,options:{runway:'18'}},airfields,profile,network});
 scene.getObjectByName('Scheduled aircraft').castShadow=true;
-const shotsAt={lamps:43198.04,final:43193.08,touchdown:43200.08,takeoff:44139.08,above:43500.08,cockpit:43183.08};
+const shotsAt={lamps:43198.04,final:43193.08,touchdown:43200.08,takeoff:44139.08,above:43500.08,cockpit:43164.08};
 let seconds,night=false,playing=false,previous=0;
 function lighting(value) {
   night=value;
@@ -83,12 +83,12 @@ function shot(key) {
   }
   const portrait=innerWidth<innerHeight;
   const pos={
-    lamps:[-6,5,-1044,0,3,-1187,22],
-    final:[-88,9,-1482,0,19,-1555,31],
+    lamps:[-6,5,-1044,0,5,-1187,22],
+    final:[-88,9,-1455,0,28,-1523,31],
     touchdown:[-76,4,-991,0,3,-1050,25],
     takeoff:[-100,7,533,0,14,372,20],
     above:[-530,820,320,210,0,0,47],
-    cockpit:[0,0,0,0,0,0,19]
+    cockpit:[0,0,0,0,0,0,10]
   }[key];
   camera.position.fromArray(pos);
   controls.target.fromArray(pos,3);

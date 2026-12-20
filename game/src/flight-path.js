@@ -1,22 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Estimated motion model. Speeds are representative still-air values in m/s,
 // not aircraft performance data. All positions use scene metres, Y up.
+import {flightAirframe, flightSpeeds} from './flight-speeds.js';
+export {flightSpeeds, flightSpeedStatus, arrivalFinalSeconds, flightMinRunway} from './flight-speeds.js';
 const rad = Math.PI / 180;
 const tau = 2 * Math.PI;
+// Derived from the lowest non-gear vertex aft of the main axle, with
+// clearance across all three detail levels. Verified against generated meshes.
+const groundPitchDegrees = {B738:6.4,B38M:6.4,E190:7,E195:6.6,AT76:6.9,CRJ9:4.5,C25C:6.9,C172:6.5};
 const slope = Math.tan(3 * rad);
-// Synthetic eye is 14 m forward and 4.4 m above the model origin.
-// Align the eye with the 1 m high PAPI at the aiming point during final.
-const eyeOffset = 14 + (4.4-1)/slope;
-const speeds = {
-  A319: [72, 65, 72, 110], A320: [75, 68, 75, 115], A321: [77, 70, 78, 115],
-  A319S: [72, 65, 72, 110], A320S: [75, 68, 75, 115], A321S: [77, 70, 78, 115],
-  B738: [75, 68, 75, 115], B38M: [75, 68, 75, 115], BCS3: [72, 65, 72, 110],
-  E190: [69, 62, 69, 105], E195: [71, 64, 71, 105], CRJ9: [70, 63, 70, 105],
-  AT76: [58, 52, 58, 85], DH8D: [60, 54, 60, 90], A333: [82, 75, 84, 125],
-  C25C: [65, 59, 65, 105], C172: [32, 28, 32, 48]
-};
-// [approach, touchdown, rotation, climb]. Rotorcraft require a separate helipad model.
-export const flightSpeedStatus = 'Estimated';
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const smooth = t => t * t * (3 - 2 * t);
 const smoother = t => t * t * t * (10 + t * (-15 + t * 6));
@@ -88,8 +80,12 @@ export function createFlightPath(movement, field) {
   const grade = Number.isFinite(otherEnd?.elevation_m) && runwayLength > 0
     ? (otherEnd.elevation_m - elevation) / runwayLength : 0;
   const ground = s => elevation + grade * clamp(s, 0, runwayLength);
-  const [app, touchdown, rotate, climb] = Object.hasOwn(speeds, movement.type)
-    ? speeds[movement.type] : speeds.A320;
+  const speeds = flightSpeeds(movement.type);
+  if (!speeds) throw new Error('Rotorcraft require a helipad path');
+  const {approach:app,touchdown,rotation:rotate,initialClimb,climb} = speeds;
+  const frame = flightAirframe(movement.visualType??movement.type);
+  const pivot = (frame.mainGear-.5)*frame.length;
+  const pitchLimit = (groundPitchDegrees[frame.type]??8)*rad;
   const bearing = Number.isFinite(movement.otherBearing) ? movement.otherBearing * rad
     : heading + (direction === 'arrival' ? Math.PI : 0);
   const scratch = {};
@@ -107,7 +103,13 @@ export function createFlightPath(movement, field) {
   }
   function pose(out, y, pitch, speed, phase, gear, landing, strobe) {
     const p = scratch, norm2 = p.dx*p.dx + p.dz*p.dz;
-    out.x = p.x; out.y = y; out.z = p.z;
+    // Rotate around the main-wheel contact point. The path describes the
+    // unpitched model origin, so compensate the origin for the rotation.
+    const shift = pivot*(1-Math.cos(pitch));
+    const heading = Math.atan2(p.dx, -p.dz);
+    out.x = p.x - Math.sin(heading)*shift;
+    out.y = y + pivot*Math.sin(pitch);
+    out.z = p.z + Math.cos(heading)*shift;
     out.ground=ground((p.x-cx)*dx+(p.z-cz)*dz);
     out.grade=grade;
     out.heading = (Math.atan2(p.dx, -p.dz) + tau) % tau;
@@ -135,15 +137,17 @@ export function createFlightPath(movement, field) {
     add(arc.length/app, (t, out) => {
       arc.at(t*app, scratch);
       const s = (scratch.x-cx)*dx+(scratch.z-cz)*dz;
-      const agl = (touchS+Math.hypot(scratch.x-cx, scratch.z-cz)-eyeOffset)*slope;
-      pose(out, ground(s)+Math.max(0, agl), rad, app, 'approach', true, true, true);
+      const agl = (touchS+Math.hypot(scratch.x-cx, scratch.z-cz))*slope;
+      pose(out, ground(s)+Math.max(0, agl), rad, app, 'approach', 0, true, true);
     });
-    const finalHeight = (touchS-flareS-eyeOffset)*slope;
+    const finalHeight = (touchS-flareS)*slope;
     add((flareS-finalStart)/app, (t, out) => {
       const s = finalStart + t*app;
       line(s);
-      pose(out, ground(s)+(touchS-s-eyeOffset)*slope, rad, app, 'final', true, true, true);
+      const gear = smooth(clamp((10000+s)/1000,0,1));
+      pose(out, ground(s)+(touchS-s)*slope, rad, app, 'final', gear, true, true);
     });
+    const flarePitch = Math.min(5*rad,pitchLimit);
     const flareTime = 2*(touchS-flareS)/(app+touchdown);
     add(flareTime, (t, out) => {
       const speed = app + (touchdown-app)*t/flareTime;
@@ -152,24 +156,33 @@ export function createFlightPath(movement, field) {
       const h = (2*u*u*u-3*u*u+1)*finalHeight
         + (u*u*u-2*u*u+u)*(-slope)*(touchS-flareS);
       line(s);
-      pose(out, ground(s)+Math.max(0,h), (1+4*smooth(u))*rad, speed, 'flare', true, true, true);
+      pose(out, ground(s)+Math.max(0,h), rad+(flarePitch-rad)*smooth(u), speed, 'flare', 1, true, true);
     });
     const endDX = node[0] - (cx+dx*exitS), endDZ = node[1] - (cz+dz*exitS);
     const lateral=endDX* -dz + endDZ*dx;
     // Ignore round-off on nominally collinear exit nodes. Diverge only near the exit.
-    const side = Math.abs(lateral)<.01 ? 0 : Math.sign(lateral);
-    const ex = dx*.82 - dz*side*.57, ez = dz*.82 + dx*side*.57;
-    const control = Math.min(60, Math.max(5, (exitS-touchS)*.28));
-    const roll = cubicCurve(cx+dx*touchS, cz+dz*touchS,
-      cx+dx*(touchS+control), cz+dz*(touchS+control),
+    const offset = Math.abs(lateral)<.01 ? 0 : lateral;
+    const tangent = Number.isFinite(movement.exitTangent) ? movement.exitTangent
+      : heading + Math.atan2(offset,Math.max(60,Math.abs(offset)*1.5));
+    const ex = Math.sin(tangent), ez = -Math.cos(tangent);
+    // Keep the rollout on the centreline until the turnout begins.
+    const turnS = Math.max(touchS, exitS-Math.max(100, Math.abs(lateral)*2.5));
+    const turnLength = exitS-turnS;
+    const control = Math.max(1, Math.min(60, turnLength*.35));
+    const roll = cubicCurve(cx+dx*turnS, cz+dz*turnS,
+      cx+dx*(turnS+control), cz+dz*(turnS+control),
       node[0]-ex*control, node[1]-ez*control, node[0], node[1]);
-    const rollTime = 2*roll.length/(touchdown+5);
+    const straight = turnS-touchS, rollLength = straight+roll.length;
+    const exitSpeed = Number.isFinite(movement.exitSpeed) ? clamp(movement.exitSpeed, 1, touchdown) : 5;
+    const rollTime = 2*rollLength/(touchdown+exitSpeed);
     add(rollTime, (t, out) => {
-      const speed = touchdown+(5-touchdown)*t/rollTime;
-      roll.at(touchdown*t+.5*(5-touchdown)*t*t/rollTime, scratch);
+      const speed = touchdown+(exitSpeed-touchdown)*t/rollTime;
+      const distance = touchdown*t+.5*(exitSpeed-touchdown)*t*t/rollTime;
+      if (distance < straight) line(touchS+distance);
+      else roll.at(distance-straight, scratch);
       const s = (scratch.x-cx)*dx+(scratch.z-cz)*dz;
-      pose(out, ground(s), (5*(1-smooth(clamp(t/3,0,1))))*rad,
-        speed, t > rollTime*.8 ? 'exit' : 'rollout', true, true, t < rollTime*.8);
+      pose(out, ground(s), flarePitch*(1-smooth(clamp(t/3,0,1))),
+        speed, distance > straight ? 'exit' : 'rollout', 1, true, distance < straight);
     });
     const endTime = time + rollTime;
     const startTime = endTime - duration;
@@ -186,11 +199,15 @@ export function createFlightPath(movement, field) {
   const lz = lineDistance ? (rz-node[1])/lineDistance : dz;
   const lineup = cubicCurve(node[0], node[1], node[0]+lx*handle, node[1]+lz*handle,
     rx-dx*handle, rz-dz*handle, rx, rz);
-  const lineupTime = lineup.length/4.5;
+  const lineupAccelTime = Math.min(3, 2*lineup.length/4.5);
+  const lineupTime = lineup.length/4.5 + lineupAccelTime/2;
   add(lineupTime, (t, out) => {
-    lineup.at(4.5*t, scratch);
+    const u = Math.min(t, lineupAccelTime);
+    const speed = lineupAccelTime ? 4.5*u/lineupAccelTime : 4.5;
+    const distance = .5*speed*u + 4.5*Math.max(0,t-lineupAccelTime);
+    lineup.at(distance, scratch);
     const s = (scratch.x-cx)*dx+(scratch.z-cz)*dz;
-    pose(out, ground(s), 0, 4.5, 'lineup', true, true, false);
+    pose(out, ground(s), 0, speed, 'lineup', 1, true, false);
   });
   const a = 2, rollTime = (rotate-4.5)/a;
   const rotationTime = 2, rollDistance = (rotate*rotate-4.5*4.5)/(2*a);
@@ -198,37 +215,44 @@ export function createFlightPath(movement, field) {
   if (liftS > runwayLength) throw new Error('Runway too short for estimated takeoff');
   add(rollTime, (t, out) => {
     line(rollS+4.5*t+.5*a*t*t);
-    pose(out, ground(rollS+4.5*t+.5*a*t*t), 0, 4.5+a*t, 'takeoff-roll', true, true, true);
+    pose(out, ground(rollS+4.5*t+.5*a*t*t), 0, 4.5+a*t, 'takeoff-roll', 1, true, true);
   });
   add(rotationTime, (t, out) => {
     const s = rollS+rollDistance+rotate*t;
     line(s);
-    pose(out, ground(s), 8*smooth(t/rotationTime)*rad, rotate, 'rotation', true, true, true);
+    pose(out, ground(s), pitchLimit*smooth(t/rotationTime), rotate, 'rotation', 1, true, true);
   });
   const straightEnd = Math.max(liftS+1500, 6000);
-  const climbA = (climb-rotate)/20;
-  const accelDistance = (rotate+climb)*10;
   const straightDistance = straightEnd-liftS;
-  const climbTime = straightDistance < accelDistance
-    ? (Math.sqrt(rotate*rotate+2*climbA*straightDistance)-rotate)/climbA
-    : 20+(straightDistance-accelDistance)/climb;
-  const climbSlope = Math.tan(8*rad);
-  const climbHeight = d => climbSlope*(d-350*(1-Math.exp(-d/350)));
-  add(climbTime, (t, out) => {
-    const u = Math.min(t, 20), d = rotate*u+.5*climbA*u*u + Math.max(0,t-20)*climb;
-    const s = liftS+d, speed = rotate+climbA*u;
-    line(s);
-    pose(out, ground(s)+climbHeight(d), (8+3*smooth(clamp(t/5,0,1)))*rad,
-      speed, 'climb', t < 25, true, true);
-  });
+  const climbSlope = Math.tan(7*rad);
+  const climbHeight = d => climbSlope*(d-250*(1-Math.exp(-d/250)));
   const arc = radialCurve(cx, cz, straightEnd, 35000, heading, bearing);
-  const startHeight = ground(straightEnd)+climbHeight(straightDistance);
-  const arcTime = arc.length/climb;
-  add(arcTime, (t, out) => {
-    arc.at(t*climb, scratch);
-    const d = t*climb;
-    pose(out, startHeight+climbSlope*d, 11*rad, climb, 'turn', false,
-      startHeight+climbSlope*d-elevation < 3048, true);
+  // Hold the initial climb speed until 900 m AGL, then accelerate.
+  const accel = .6, d1 = (initialClimb*initialClimb-rotate*rotate)/(2*accel);
+  let lo=0, hi=10000;
+  for(let i=0;i<40;i++) {
+    const mid=(lo+hi)/2;
+    if(climbHeight(mid)<900) lo=mid; else hi=mid;
+  }
+  const d2=Math.max(d1,hi), d3=d2+(climb*climb-initialClimb*initialClimb)/(2*accel);
+  const dEnd=straightDistance+arc.length;
+  const climbTime=(initialClimb-rotate)/accel + (d2-d1)/initialClimb
+    + (climb-initialClimb)/accel + Math.max(0,dEnd-d3)/climb;
+  add(climbTime, (t, out) => {
+    const t1=(initialClimb-rotate)/accel, t2=t1+(d2-d1)/initialClimb, t3=t2+(climb-initialClimb)/accel;
+    let d, speed;
+    if(t<t1) { speed=rotate+accel*t; d=rotate*t+.5*accel*t*t; }
+    else if(t<t2) { speed=initialClimb; d=d1+speed*(t-t1); }
+    else if(t<t3) {
+      const u=t-t2; speed=initialClimb+accel*u; d=d2+initialClimb*u+.5*accel*u*u;
+    } else { speed=climb; d=d3+climb*(t-t3); }
+    if(d<straightDistance) line(liftS+d);
+    else arc.at(d-straightDistance, scratch);
+    const s=(scratch.x-cx)*dx+(scratch.z-cz)*dz;
+    const agl=climbHeight(d);
+    const gear=1-smooth(clamp((t-3)/3,0,1));
+    const pitch=pitchLimit+(11*rad-pitchLimit)*smooth(clamp(t/5,0,1));
+    pose(out, ground(s)+agl, pitch, speed, d<straightDistance?'climb':'turn', gear, agl<3048, true);
   });
   const startTime = time-lineupTime;
   return makeSampler(startTime, startTime+duration, segments);

@@ -67,3 +67,36 @@ test('the network can return packed scene coordinates',()=>{
   near(p.x,120);
   near(p.z,-80);
 });
+
+test('mapped corners slow the aircraft and keep its centre on the painted line',()=>{
+  const terminal={...stand,stop:[160,-80]};
+  const network={poseAt(){},route:()=>({points:new Float32Array([0,0,80,0,80,-80,160,-80])})};
+  const path=createGroundPath({...arrival,stand:terminal},field,network,air('arrival'),14);
+  let min=Infinity, max=0;
+  const p={};
+  for(let t=path.start;t<path.end;t+=.1) {
+    path.sample(t,p);
+    if(p.z < -5 && p.z > -75) near(p.x,80);
+    if(Math.hypot(p.x-80,p.z)<4) min=Math.min(min,p.speed);
+    max=Math.max(max,p.speed);
+  }
+  assert.ok(min<5 && max>=6.9);
+  path.sample(path.end,p);
+  near(p.x+14,160);
+});
+
+test('taxi comes to rest for six seconds at the hold before line-up',()=>{
+  const still={start:100,sample(t,out){air('departure').sample(t,out);out.speed=0;}};
+  const path=createGroundPath(departure,field,null,still);
+  for(const time of [94.1,97,99.9]) {
+    const p=path.sample(time,{});
+    assert.equal(p.phase,'hold');
+    near(p.speed,0); near(p.x,0); near(p.z,0);
+  }
+});
+
+test('a stand behind the runway exit does not force an instant reversal',()=>{
+  const path=createGroundPath({...arrival,stand:{...stand,stop:[-650,180]}},field,null,air('arrival'));
+  const early=path.sample(path.start+3,{});
+  assert.ok(Math.abs(early.heading-Math.PI/2)<.15);
+});

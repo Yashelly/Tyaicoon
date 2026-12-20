@@ -1,3 +1,4 @@
+import {flightPayload,flightWorld} from './flight-frame.js';
 import './flight-card.css';
 import {createFlightLayer as createLayer} from './flight-layer.js';
 
@@ -10,4 +11,10 @@ export function createFlightLayer(args) {
   const network=args.network??(field?.edges?.[0]?.length===8
     ?networkModule?.createAirfieldNetwork(args.airfields,{airfield:id}):null);
   return createLayer({...args,network});
+}
+
+export async function loadFlightLayer(args) {
+  const block=await flightPayload(args.block,new URL(args.baseUrl,location.href));
+  const airfields=flightWorld(args.airfields,args.frame);
+  return createFlightLayer({...args,block,airfields});
 }

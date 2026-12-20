@@ -38,10 +38,10 @@ test('same minute bank, midnight clearance and true offline weekly source slots'
   const weekly={...schedule,flights:rows,date:undefined,fields:{type:{status:'Observed'}}};
   const options={date:schedule.date,intervalSeconds:120};
   const plan=planFlightDay(weekly,airfields,options);
-  assert.deepEqual(plan.movements.map(m=>m.time/60),[0,562,564,566,568,1438]);
+  assert.deepEqual(plan.movements.map(m=>m.time),[0,33717,33837,33964,34084,86280]);
   assert.ok(checkFlightDay(weekly,plan,options));
   plan.movements[0].direction='departure';
-  assert.throws(()=>checkFlightDay(weekly,plan,options),/counts/);
+  assert.throws(()=>checkFlightDay(weekly,plan,options),/Source flight differs/);
   const service=compileService({schedule:weekly,options},airfields);
   assert.equal(service.plan.movements.length,6);
 });
@@ -55,7 +55,8 @@ test('mixed aircraft use one bounded body buffer and one light draw, with stable
   const g=body.geometry;
   assert.equal(layer.stats().visible,9);
   assert.equal(body.parent.children.length,2);
-  assert.equal(new Set(g.attributes.flightIndex.array).size,9);
+  const live=g.index.array.subarray(0,g.drawRange.count);
+  assert.equal(new Set(Array.from(live,i=>g.attributes.flightIndex.getX(i))).size,9);
   layer.frame(camera,43501,true);
   assert.equal(body.geometry,g);
   layer.frame(camera,3600,true);
@@ -81,4 +82,39 @@ test('a straight rollout does not swerve at a north-south heading',()=>{
     trip.sample(t,p);
     assert.ok(Math.abs(p.x)<.001);
   }
+});
+
+test('bad legs and overflow remain local to the service, with a timed hold',()=>{
+  const field=structuredClone(airfields);
+  field.airfields[0].stands=[];
+  const flights=[{minute:420,direction:'arrival',type:'A320'},
+    {minute:480,direction:'departure',type:'R44'},
+    {minute:520,direction:'departure',type:'A320'}];
+  const service=compileService({...block,schedule:{...schedule,flights}},field);
+  assert.equal(service.trips.length,2);
+  assert.equal(service.plan.dropped.length,1);
+  for(const trip of service.trips) {
+    assert.equal(trip.m.overflow,'Synthetic holding position');
+    const p={};
+    trip.sample(trip.arrival?trip.end-1:trip.start+1,p);
+    assert.equal(p.phase,'hold');
+    assert.equal(p.speed,0);
+  }
+  field.airfields[0].exits[0].node=999;
+  const broken=compileService({...block,schedule:{...schedule,flights}},field);
+  assert.equal(broken.trips.length,1);
+  assert.ok(broken.plan.issues.some(i=>i.kind==='path unavailable'));
+});
+
+test('the aircraft view extends beyond a short city far plane without changing it',()=>{
+  const scene=new T.Scene(),camera=new T.PerspectiveCamera(54,1,.5,200);
+  camera.position.set(200,850,0);camera.lookAt(200,0,0);
+  const old=camera.projectionMatrix.clone();
+  const layer=createFlightLayer({scene,block,airfields,elevation:()=>12,atlas:()=>new T.Texture()});
+  layer.frame(camera,43500,true);
+  assert.equal(layer.stats().visible,9);
+  assert.ok(layer.stats().aircraft.every(p=>p.y===12));
+  assert.equal(camera.far,200);
+  assert.ok(camera.projectionMatrix.equals(old));
+  layer.dispose();
 });

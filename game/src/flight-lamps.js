@@ -55,6 +55,7 @@ export function flightLamps(capacity) {
           gl_Position.xy+=v*size/resolution*gl_Position.w;
           gl_Position.z-=.000022*gl_Position.w;
         }
+        gl_Position.z=min(gl_Position.z,gl_Position.w*.9999999);
       }`,
     fragmentShader:`
       varying vec2 v;
@@ -87,7 +88,7 @@ export function flightLamps(capacity) {
     const {index,lights:l,matrix,batch,airframe:a}=h;
     const lamps=batch.geometry.userData.lamps;
     const first=index*slots;
-    const m=matrix.elements,scale=Math.hypot(m[0],m[2])||1;
+    const m=matrix.elements,scale=Math.sqrt(m[0]*m[0]+m[2]*m[2])||1;
     const dx=-m[0]/scale,dz=-m[2]/scale;
     let pool=first+10;
     for(let i=0;i<slots;i++) anchor.setW(first+i,0);
@@ -104,7 +105,7 @@ export function flightLamps(capacity) {
         axis.setXYZW(pool++,dx,dz,l.grade,l.wash);
       }
     }
-    if(h.gear && (l.taxi||l.landing) && a.mount!=='rotor') {
+    if(h.gear>.95 && (l.taxi||l.landing) && a.mount!=='rotor') {
       p.set((a.noseGear-.5)*a.length-.065*a.diameter,a.diameter*.29,0).applyMatrix4(matrix);
       anchor.setXYZW(first+9,p.x,p.y,p.z,7);
       axis.setXYZW(first+9,dx,dz,0,0);

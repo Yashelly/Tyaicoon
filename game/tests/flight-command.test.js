@@ -37,11 +37,12 @@ function fixture(t) {
   };
   put('scene', { title: 'Unchanged', airfield_network: network() });
   put('schedule', schedule);
-  return { file, put, read, schedule };
+  const payload = () => JSON.parse(readFileSync(join(dir,read('out').flight_day.file),'utf8'));
+  return { file, put, read, schedule, payload };
 }
 
-test('build validates and embeds only planner fields and writes a separate report', t => {
-  const { file, put, read, schedule } = fixture(t);
+test('build validates and separates only planner fields and writes a separate report', t => {
+  const { file, put, read, schedule, payload } = fixture(t);
   put('options', { runway: '18', registration: 'PRIVATE-REG' });
   const result = main([file('scene'), file('schedule'), '--options', file('options'),
     '--out', file('out'), '--report', file('report')]);
@@ -49,9 +50,11 @@ test('build validates and embeds only planner fields and writes a separate repor
   assert.equal(result.days[0].pairs, 1);
   const scene = read('out');
   assert.equal(scene.title, 'Unchanged');
-  assert.equal(scene.flight_day.options.runway, '18');
-  assert.equal(scene.flight_day.schedule.flights.length, schedule.flights.length);
-  assert.doesNotMatch(JSON.stringify(scene.flight_day), /PRIVATE/);
+  assert.equal(scene.flight_day.schedule,undefined);
+  assert.match(scene.flight_day.file,/^flight-day-[a-f0-9]{16}\.json$/);
+  assert.equal(payload().options.runway, '18');
+  assert.equal(payload().schedule.flights.length, schedule.flights.length);
+  assert.doesNotMatch(JSON.stringify(payload()), /PRIVATE/);
   assert.deepEqual(read('report'), result);
   assert.equal(read('scene').flight_day, undefined);
 });
@@ -73,7 +76,7 @@ test('weekly schedules validate every weekday and accept an external network', t
 });
 
 test('real sources require attribution, license, URL and date', t => {
-  const { file, put, schedule } = fixture(t);
+  const { file, put, schedule, payload } = fixture(t);
   schedule.status = 'Derived';
   put('schedule', schedule);
   assert.throws(() => main([file('scene'), file('schedule')]), /source/);
@@ -81,7 +84,7 @@ test('real sources require attribution, license, URL and date', t => {
     attribution: 'Fictional provider', license: 'CC0', registration: 'PRIVATE-REG' }];
   put('schedule', schedule);
   main([file('scene'), file('schedule'), '--out', file('out')]);
-  const source = JSON.stringify(JSON.parse(readFileSync(file('out'))).flight_day.schedule.sources);
+  const source = JSON.stringify(payload().schedule.sources);
   assert.doesNotMatch(source, /PRIVATE/);
   schedule.sources[0].url = 'https://example.org/?token=secret';
   put('schedule', schedule);
@@ -99,4 +102,13 @@ test('rejects outputs that alias inputs or one another before writing', t => {
     { encoding: 'utf8' });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /option/);
+});
+
+test('overcapacity writes a failure report without publishing an incomplete scene',t=>{
+  const {file,put,read,schedule}=fixture(t);
+  schedule.flights=Array.from({length:41},(_,i)=>({...schedule.flights[0],flight_number:'QZ'+i}));
+  put('schedule',schedule);
+  assert.throws(()=>main([file('scene'),file('schedule'),'--out',file('out'),'--report',file('report')]),/dropped/);
+  assert.equal(read('report').days[0].dropped.length,1);
+  assert.equal(existsSync(file('out')),false);
 });

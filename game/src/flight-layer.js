@@ -13,6 +13,8 @@ export function flightDetails(m) {
   if(m.typeStatus!=='Observed') estimates.unshift(m.type+' model');
   if(m.stand&&!m.standReason) estimates.push('stand '+(m.stand.ref??m.stand.id));
   if(m.status?.airline==='Estimated'||m.status?.airline==='Derived') estimates.push('carrier');
+  if(m.visualType && m.visualType!==m.type) estimates.push(m.visualType+' stand-in');
+  if(m.standReason) estimates.push(m.standReason);
   const title=m.flight_number||m.callsign||(arrival?'Arrival':'Departure');
   return [title,(labels||'Carrier unknown')+' · '+m.type,
     (arrival?'From ':'To ')+(m.other_airport||m.other_iata||'unknown')+' · '+
@@ -37,43 +39,77 @@ function openCard(m) {
   return card;
 }
 
-export function createFlightLayer({scene,block,airfields,network=null,date,profile={},atlas}) {
+// Flat plane coefficients avoid allocating boxed intermediates in Three's
+// sphere/plane helpers on every candidate. The flight pass alone can see
+// beyond the city far plane. Its shaders clamp only the distant depth.
+function setPlanes(planes,m,extra) {
+  for(let i=0;i<6;i++) {
+    const j=i>>1, s=i%2?1:-1, k=i*4;
+    const x=m[3]+s*m[j],y=m[7]+s*m[4+j],z=m[11]+s*m[8+j];
+    const scale=1/Math.sqrt(x*x+y*y+z*z);
+    planes[k]=x*scale;
+    planes[k+1]=y*scale;
+    planes[k+2]=z*scale;
+    planes[k+3]=(m[15]+s*m[12+j])*scale+(i===4?extra:0);
+  }
+}
+function intersects(planes,x,y,z,radius) {
+  for(let i=0;i<24;i+=4)
+    if(planes[i]*x+planes[i+1]*y+planes[i+2]*z+planes[i+3] < -radius) return false;
+  return true;
+}
+
+export function createFlightLayer({scene,block,airfields,network=null,date,profile={},atlas,elevation=null}) {
   const capacity=40;
   let service=compileService(block,airfields,network,date);
   const bodies=mixedBodies(capacity,atlas), fleet=createAircraftLayer({capacity,bodies,lamps:flightLamps});
-  const frustum=new T.Frustum(), vp=new T.Matrix4(), sphere=new T.Sphere();
-  const possible=new Array(capacity),shown=new Array(capacity);
+  function prepare() {
+    bodies.prepare(service.descriptors);
+  }
+  prepare();
+  const planes=new Float64Array(24),vp=new T.Matrix4();
+  const possible=new Array(capacity),shown=new Array(capacity),distances=new Float64Array(capacity);
   const phone=profile.name==='low'||profile.name==='minimal';
   let count=0,card=null,lastNight=null;
   scene.add(fleet.group);
 
   function frame(camera,time,night,localDate) {
-    if(localDate && !block.options?.date && !block.schedule.date && service.plan.date!==localDate)
+    if(localDate && !block.options?.date && !block.schedule.date && service.plan.date!==localDate) {
       service=compileService(block,airfields,network,localDate);
+      prepare();
+    }
     if(lastNight!==night) { fleet.setNight(night); lastNight=night; }
     const seconds=((time%86400)+86400)%86400;
     const candidates=service.buckets[Math.floor(seconds/bucketSeconds)];
     camera.updateMatrixWorld();
-    frustum.setFromProjectionMatrix(vp.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
+    const reach=night?24000:18000;
+    vp.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
+    setPlanes(planes,vp.elements,Math.max(0,reach-camera.far));
     let visible=0;
     for(let i=0;i<candidates.length;i++) {
       const c=candidates[i];
       if(seconds<c.start||seconds>=c.end) continue;
-      sphere.center.set(c.x,c.y,c.z); sphere.radius=c.radius;
-      if(!frustum.intersectsSphere(sphere)) continue;
+      if(!intersects(planes,c.x,c.y,c.z,c.radius)) continue;
       const r=c.target,p=r.pose;
       r.m=r.trip.sample(seconds-r.offset,p);
-      sphere.center.set(p.x,p.y,p.z); sphere.radius=46;
-      if(!frustum.intersectsSphere(sphere)) continue;
-      const d=camera.position.distanceTo(sphere.center);
-      if(d>Math.min(camera.far,night?24000:18000)) continue;
-      r.distance=d;
+      if(elevation && p.y-p.ground<150) {
+        const surface=elevation(p.x,p.z);
+        if(Number.isFinite(surface)) {
+          const weight=Math.min(1,(150-(p.y-p.ground))/100);
+          p.y+=(surface-p.ground)*weight;
+          p.ground=surface;
+        }
+      }
+      if(!intersects(planes,p.x,p.y,p.z,46)) continue;
+      const dx=camera.position.x-p.x,dy=camera.position.y-p.y,dz=camera.position.z-p.z;
+      const d=dx*dx+dy*dy+dz*dz;
+      if(d>reach*reach) continue;
       let j=visible;
-      while(j>0 && possible[j-1].distance>d) {
-        if(j<capacity) possible[j]=possible[j-1];
+      while(j>0 && distances[j-1]>d) {
+        if(j<capacity) { possible[j]=possible[j-1]; distances[j]=distances[j-1]; }
         j--;
       }
-      if(j<capacity) { possible[j]=r; visible=Math.min(capacity,visible+1); }
+      if(j<capacity) { possible[j]=r; distances[j]=d; visible=Math.min(capacity,visible+1); }
     }
     const changed=count>0||visible>0;
     for(let i=0;i<visible;i++) possible[i].retain=true;
@@ -86,9 +122,9 @@ export function createFlightLayer({scene,block,airfields,network=null,date,profi
     for(let i=0;i<count;i++) {
       const r=shown[i]=possible[i],p=r.pose,m=r.m;
       r.retain=false;
-      const level=i<(phone?6:12)&&r.distance<(phone?350:650)?'near':
-        i<(phone?18:32)&&r.distance<(phone?1500:2400)?'mid':'far';
-      if(!r.handle) r.handle=fleet.createAircraft(m.type,m.airline,level);
+      const level=i<(phone?6:12)&&distances[i]<(phone?350:650)**2?'near':
+        i<(phone?18:32)&&distances[i]<(phone?1500:2400)**2?'mid':'far';
+      if(!r.handle) r.handle=fleet.createAircraft(m.visualType??m.type,m.airline,level);
       else r.handle.setLevel(level);
       const l=r.lights;
       l.navigation=p.nav; l.beacon=p.beacon; l.strobe=p.strobe; l.landing=p.landing; l.logo=night;
@@ -97,9 +133,7 @@ export function createFlightLayer({scene,block,airfields,network=null,date,profi
       l.grade=p.grade??0;
       const agl=Math.max(0,p.y-l.ground);
       l.wash=night?(l.taxi?.36:.52)*Math.max(0,1-agl/45)**2:0;
-      r.handle.setGear(p.gear);
-      r.handle.setLights(l);
-      r.handle.setPose(p,p.heading,p.pitch,p.bank);
+      r.handle.setPose(p,p.heading,p.pitch,p.bank,p.gear,l);
     }
     fleet.setTime(seconds);
     return changed;
@@ -110,11 +144,12 @@ export function createFlightLayer({scene,block,airfields,network=null,date,profi
     let hit=null,best=Infinity;
     for(let i=0;i<count;i++) {
       const r=shown[i],p=r.pose;
-      if(r.distance>maxDistance+5) continue;
+      const distance=Math.sqrt(distances[i]);
+      if(distance>maxDistance+5) continue;
       point.set(p.x,p.y+2,p.z).project(camera);
-      if(Math.abs(point.z)>1) continue;
+      if(point.z < -1 || point.z>1 && distance<=camera.far) continue;
       const error=Math.hypot((position.x-point.x)*canvas.clientWidth,(position.y-point.y)*canvas.clientHeight)/2;
-      const size=r.handle.airframe.length*.5*camera.projectionMatrix.elements[5]*canvas.clientHeight/(2*r.distance);
+      const size=r.handle.airframe.length*.5*camera.projectionMatrix.elements[5]*canvas.clientHeight/(2*distance);
       if(error<=padding+size && error<best) { best=error; hit=r; }
     }
     if(!hit) return false;
@@ -122,8 +157,8 @@ export function createFlightLayer({scene,block,airfields,network=null,date,profi
     return true;
   }
   return {frame,pick,get service(){return service;},
-    stats:()=>({visible:count,drawCalls:count?2:0,triangles:count?bodies.mesh.geometry.index.count/3:0,
-      paintBytes:bodies.mesh.material.map.userData.bytes??0,
+    stats:()=>({visible:count,drawCalls:count?2:0,triangles:bodies.stats().triangles,
+      paintBytes:bodies.stats().paintBytes,issues:service.plan.issues,dropped:service.plan.dropped,
       movements:service.plan.movements.length,day:service.plan.date,
       aircraft:shown.slice(0,count).map(r=>({number:r.m.flight_number,...r.pose}))}),
     dispose(){card?.remove(); fleet.dispose();}};

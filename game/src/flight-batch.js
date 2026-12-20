@@ -1,44 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Different silhouettes share one draw. Repack only on a change of occupants or detail.
-// In steady motion only the fixed-size pose texture and the aircraft layer's point buffer change.
+// One mixed draw. Templates and paint are prepared before the visible set changes.
 import * as T from 'three';
 import {aircraftMaterial} from './aircraft.js';
 import {airframeGeometry} from './aircraft-geometry.js';
 import {paintAtlas} from './aircraft-paint.js';
 
-// Copy each active template once, straight into its final ranges. Keeping this
-// local avoids splitting a shared geometry utility out of the city's startup bundle.
-function pack(active) {
-  let vertices=0,indices=0;
-  for(const h of active) {
-    vertices+=h.batch.geometry.attributes.position.count;
-    indices+=h.batch.geometry.index.count;
-  }
-  const mesh=new T.BufferGeometry();
-  const index=vertices>65535?new Uint32Array(indices):new Uint16Array(indices);
-  const slots=new Uint8Array(vertices);
-  const columns=['position','normal','uv','gear'];
-  for(const key of columns) {
-    const n=active[0].batch.geometry.attributes[key].itemSize;
-    mesh.setAttribute(key,new T.BufferAttribute(new Float32Array(vertices*n),n));
-  }
-  let v=0,i=0;
-  for(const h of active) {
-    const g=h.batch.geometry;
-    for(const key of columns) {
-      const attr=g.attributes[key];
-      mesh.attributes[key].array.set(attr.array,v*attr.itemSize);
-    }
-    slots.fill(h.index,v,v+g.attributes.position.count);
-    for(let k=0;k<g.index.count;k++) index[i++]=v+g.index.array[k];
-    v+=g.attributes.position.count;
-  }
-  mesh.setIndex(new T.BufferAttribute(index,1));
-  mesh.setAttribute('flightIndex',new T.BufferAttribute(slots,1));
-  return mesh;
-}
+const levels=['near','mid','far'];
+const columns=['position','normal','uv','gear'];
 
 export function mixedBodies(capacity, atlas=paintAtlas) {
+  if(!Number.isInteger(capacity) || capacity<1 || capacity>256) throw Error('Invalid aircraft capacity');
   const values=new Float32Array(capacity*16);
   const texture=new T.DataTexture(values,4,capacity,T.RGBAFormat,T.FloatType);
   texture.needsUpdate=true;
@@ -58,49 +29,129 @@ export function mixedBodies(capacity, atlas=paintAtlas) {
   mesh.customDepthMaterial=depth;
   mesh.frustumCulled=false;
   mesh.visible=false;
-  const templates=new Map();
-  let dirty=false;
+  const templates=new Map(), paints=new Map(), rows=[];
+  let dirty=false, maxVertices=0, maxIndices=0, allocatedVertices=0, allocatedIndices=0;
+  let slotTemplates=new Array(capacity), slotIndices=null, indexCount=0, triangles=0;
+
+  function ensureType(airframe) {
+    if(templates.has(airframe.type)) return;
+    const set={};
+    for(const lod of levels) {
+      const geometry=airframeGeometry(airframe,lod);
+      set[lod]={lod,geometry};
+      maxVertices=Math.max(maxVertices,geometry.attributes.position.count);
+      maxIndices=Math.max(maxIndices,geometry.index.count);
+    }
+    templates.set(airframe.type,set);
+  }
+
+  // Fixed vertex space per aircraft. Only changed slots are copied to the GPU.
+  // Indices remain compact so a far aircraft does not pay for a near template.
+  function allocate() {
+    if(maxVertices<=allocatedVertices && maxIndices<=allocatedIndices) return;
+    allocatedVertices=maxVertices; allocatedIndices=maxIndices;
+    const geometry=new T.BufferGeometry(), vertices=capacity*allocatedVertices;
+    for(const [key,n] of [['position',3],['normal',3],['uv',2],['gear',1]])
+      geometry.setAttribute(key,new T.BufferAttribute(new Float32Array(vertices*n),n)
+        .setUsage(T.DynamicDrawUsage));
+    const slots=new Uint8Array(vertices);
+    for(let i=0;i<capacity;i++) slots.fill(i,i*allocatedVertices,(i+1)*allocatedVertices);
+    geometry.setAttribute('flightIndex',new T.BufferAttribute(slots,1));
+    const Index=vertices>65535?Uint32Array:Uint16Array;
+    geometry.setIndex(new T.BufferAttribute(new Index(capacity*allocatedIndices),1).setUsage(T.DynamicDrawUsage));
+    geometry.setDrawRange(0,0);
+    slotIndices=new Index(capacity*allocatedIndices);
+    slotTemplates=new Array(capacity);
+    mesh.geometry.dispose();
+    mesh.geometry=geometry;
+    dirty=true;
+  }
+
+  function prepare(descriptors) {
+    let repaint=false;
+    for(const {airframe,livery} of descriptors) {
+      ensureType(airframe);
+      const key=airframe.type+'/'+livery.code;
+      if(paints.has(key)) continue;
+      const row=rows.length;
+      paints.set(key,row);
+      rows.push({airframe,livery,batch:templates.get(airframe.type).near});
+      repaint=true;
+    }
+    allocate();
+    if(repaint) {
+      // One atlas for the entire prepared fleet. A single paint row is shared
+      // by every level of detail of the same type.
+      const map=atlas(null,null,rows.map(r=>r.livery),'near',null,rows);
+      map.repeat.y=1/rows.length;
+      material.map.dispose(); material.map=map;
+      dirty=true;
+    }
+  }
+
   function update(h) {
-    // The affine matrix's otherwise unused last row carries the gear, paint row and fin light.
+    // Standalone callers may omit prepare. The scheduled layer prepares the
+    // complete fleet before the first frame.
+    if(h.paint===undefined) {
+      const key=h.airframe.type+'/'+h.livery.code;
+      if(!paints.has(key)) prepare([h]);
+      h.paint=paints.get(key);
+    }
     const offset=h.index*16;
     h.matrix.toArray(values,offset);
     values[offset+3]=Number(h.gear);
-    values[offset+7]=h.paint??0;
+    values[offset+7]=h.paint;
     values[offset+11]=Number(!!h.lights.logo);
     texture.needsUpdate=true;
   }
+
+  function copySlot(slot, template) {
+    const source=template.geometry, geometry=mesh.geometry;
+    const v=slot*allocatedVertices;
+    for(const key of columns) {
+      const from=source.attributes[key], to=geometry.attributes[key];
+      to.array.set(from.array,v*from.itemSize);
+      to.addUpdateRange(v*from.itemSize,from.array.length);
+      to.needsUpdate=true;
+    }
+    const base=slot*allocatedIndices, src=source.index.array;
+    for(let i=0;i<src.length;i++) slotIndices[base+i]=v+src[i];
+    slotTemplates[slot]=template;
+  }
+
   return {
-    mesh,update,
+    mesh,update,prepare,
     template(airframe,lod) {
-      const key=airframe.type+'/'+lod;
-      if(!templates.has(key)) templates.set(key,{lod,geometry:airframeGeometry(airframe,lod)});
-      return templates.get(key);
+      if(!templates.has(airframe.type)) { ensureType(airframe); allocate(); }
+      return templates.get(airframe.type)[lod];
     },
     invalidate() { dirty=true; },
     commit(active) {
       if(!dirty) return;
       dirty=false;
       mesh.visible=active.length>0;
-      if(!mesh.visible) return;
-      const rows=[], paints=new Map();
-      let level='far';
+      indexCount=0; triangles=0;
       for(const h of active) {
-        const key=h.airframe.type+'/'+h.livery.code;
-        if(!paints.has(key)) { paints.set(key,rows.length); rows.push(h); }
-        h.paint=paints.get(key);
-        update(h);
-        if(h.batch.lod==='near' || level==='far') level=h.batch.lod;
+        const slot=h.index, template=h.batch;
+        if(slotTemplates[slot]!==template) copySlot(slot,template);
+        const count=template.geometry.index.count, base=slot*allocatedIndices;
+        mesh.geometry.index.array.set(slotIndices.subarray(base,base+count),indexCount);
+        indexCount+=count;
+        triangles+=count/3;
       }
-      mesh.geometry.dispose();
-      mesh.geometry=pack(active);
-      material.map.dispose();
-      material.map=atlas(null,null,rows.map(h=>h.livery),level,null,rows);
-      material.map.repeat.y=1/rows.length;
+      mesh.geometry.setDrawRange(0,indexCount);
+      if(indexCount) {
+        mesh.geometry.index.addUpdateRange(0,indexCount);
+        mesh.geometry.index.needsUpdate=true;
+      }
+    },
+    stats() {
+      return {drawCalls:mesh.visible?1:0,triangles,paintBytes:material.map.userData.bytes??0};
     },
     dispose() {
       mesh.geometry.dispose(); material.map.dispose(); material.dispose(); depth.dispose(); texture.dispose();
-      for(const b of templates.values()) b.geometry.dispose();
-      templates.clear();
+      for(const set of templates.values()) for(const lod of levels) set[lod].geometry.dispose();
+      templates.clear(); paints.clear(); rows.length=0;
     }
   };
 }
