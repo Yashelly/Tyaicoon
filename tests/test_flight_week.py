@@ -166,6 +166,17 @@ class FlightWeekTests(unittest.TestCase):
             self.assertEqual(check_week(week, ref, exact=True), [])
             self.assertTrue(check_week(week * 2, ref, exact=True))
 
+    def test_two_services_straddling_an_hour_fill_both_slots_without_a_repeat(self):
+        days = self.days[::7]
+        rows = []
+        for i, d in enumerate(days):
+            for j, call in enumerate(("ZZZ1", "ZZZ2")):
+                rows.append(dict(movement(d, 538 if (i + j) % 2 else 540), callsign=call))
+        week = typical_week(rows, days)
+        self.assertEqual(sorted(r["callsign"] for r in week), ["ZZZ1", "ZZZ2"])
+        self.assertEqual([r["minute"] for r in week], [539, 540])
+        self.assertEqual(check_week(week, reference_profile(rows, days), exact=True), [])
+
     def test_distinct_same_day_occurrences_get_separate_times(self):
         days = self.days[::7]
         rows = [

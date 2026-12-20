@@ -112,7 +112,7 @@ def _boundary_times(rows):
         if first // 60 == last // 60 or last - first > 20:
             continue
         if len({r["date"] for r in group}) == len(group):
-            times[key] = _rounded(median(minutes))
+            times[key] = (_rounded(median(minutes)), last // 60)
     return times
 
 
@@ -128,8 +128,9 @@ def _boundary_balance(rows, times):
     balance = Counter()
     for w, row in rows:
         direction = row["direction"]
-        minute = times.get((w, direction, _service(row)))
-        if minute is not None and row["minute"] // 60 != minute // 60:
+        crossing = times.get((w, direction, _service(row)))
+        if crossing and row["minute"] // 60 != crossing[0] // 60:
+            minute = crossing[0]
             balance[_slot(w, row["minute"], direction)] -= 1
             balance[_slot(w, minute, direction)] += 1
     return balance
@@ -191,11 +192,11 @@ def _tie(row):
 class _Candidate(NamedTuple):
     minute: int
     derived: bool
-    preferred: bool
+    priority: int
     observations: list
 
 
-def _candidates(rows, w, times):
+def _candidates(rows, w, times, used):
     """Match the nth occurrence of a service on each date within this directional hour."""
     daily = defaultdict(Counter)
     groups = defaultdict(list)
@@ -223,14 +224,24 @@ def _candidates(rows, w, times):
     for group in groups.values():
         minute = _rounded(median(r["minute"] for r, _ in group))
         row = group[0][0]
-        across = times.get((w, row["direction"], _service(row)))
-        preferred = across is None or across // 60 == minute // 60
-        if across is not None and preferred:
-            minute = across
-        derived = across is not None or any(r["minute"] != minute for r, _ in group)
+        key = (w, row["direction"], _service(row))
+        priority = 0
+        derived = any(r["minute"] != minute for r, _ in group)
+        if key in times:
+            representative, last_hour = times[key]
+            # Fill the current hour from services that cannot be used later.
+            # Defer a flexible service when possible. Repeat it only if the
+            # independent hourly counts leave no unused choice.
+            if key in used:
+                priority = 3
+            elif minute // 60 < last_hour:
+                priority = 1 if representative // 60 == minute // 60 else 2
+            if representative // 60 == minute // 60:
+                minute = representative
+            derived = True
         # Keep all observed combinations available for mix balancing. Selecting
         # any one removes this occurrence on all dates from the candidate pool.
-        yield _Candidate(minute, derived, preferred, group)
+        yield _Candidate(minute, derived, priority, group)
 
 
 def typical_week(movements, days, coverage=None):
@@ -250,6 +261,7 @@ def typical_week(movements, days, coverage=None):
         selected = {k: Counter() for k in MIX_FIELDS}
         selected_count = 0
         chosen = []
+        used = set()
         for hour in range(24):
             observed = [d for d in dates if dates[d] == w and hour in coverage[d]]
             if not observed:
@@ -261,7 +273,7 @@ def typical_week(movements, days, coverage=None):
                 target = _target(median(per_date[d] for d in observed), slot, boundary)
                 if not target:
                     continue
-                groups = list(_candidates(pool, w, times))
+                groups = list(_candidates(pool, w, times, used))
                 slot_mix = {k: Counter(_mix_value(r, k) for r in pool) for k in MIX_FIELDS}
                 local = {k: Counter() for k in MIX_FIELDS}
                 chosen_minutes = Counter()
@@ -277,7 +289,7 @@ def typical_week(movements, days, coverage=None):
                             value += (local_goal - local[field][v]) + (day_goal - selected[field][v])
                         minute = groups[i].minute
                         return (
-                            not groups[i].preferred,
+                            groups[i].priority,
                             -value,
                             chosen_minutes[minute],
                             chosen_minutes[minute - 1] + chosen_minutes[minute + 1],
@@ -289,6 +301,7 @@ def typical_week(movements, days, coverage=None):
                         ((i, r, tie) for i, g in enumerate(groups) for r, tie in g.observations), key=score
                     )
                     group = groups.pop(i)
+                    used.add((w, direction, _service(row)))
                     chosen.append((row, group.minute, group.derived))
                     chosen_minutes[group.minute] += 1
                     for field in MIX_FIELDS:
