@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import json
+import math
 import tempfile
 import unittest
 from pathlib import Path
@@ -390,6 +391,73 @@ class AirfieldLightRows(unittest.TestCase):
         kept = dedupe_rows([a, b, c, d])
         self.assertEqual([r[0] for r in kept], ["rwe-n77", "rwe-n78", "txe-n5"])       # Observed wins over the rule light
         self.assertEqual([r[0] for r in dedupe_rows([b, a, d, c])], [r[0] for r in kept])   # whatever the order
+
+    def two_lamps_one_fixture(self):
+        """(lights, summary, wgs84) of a fictional 900 m runway with two mapped edge lights 0.5 m apart, in the frame of
+        the synthetic scene (x east, y north in metres; the scene's z runs south)."""
+        from shapely.geometry import LineString
+
+        from harness.airfield_lights import Mapped, Runway, airfield_lights
+
+        runway = Runway("10", LineString([(100, -100), (1000, -100)]), 45, {"lit": "yes", "surface": "asphalt"})
+        mapped = [Mapped("1", "rwe", [(500.0, -76.5)]), Mapped("2", "rwe", [(500.5, -76.5)]),    # the same lamp, mapped twice
+                  Mapped("3", "tdz", [(300.0, -100.0)])]                                              # a light that stays in a leaf tile
+        lights, summary = airfield_lights([runway], [], mapped, {}, (-50, -950, 1450, 50))
+        return lights, summary, lambda x, y: at(x, -y)
+
+    def layer_scene(self, rows, summary=None):
+        scene = synthetic()
+        scene["airfield_lights"] = dict(version=1, columns=self.COLUMNS, kinds=["rwe", "rwc", "rwt", "tdz", "txe", "txc", "als", "papi"],
+                                        colours=["none", "white", "yellow", "red", "green", "blue"],
+                                        statuses=["Observed", "Derived", "Estimated"], rows=rows)
+        return scene
+
+    def test_two_mapped_lights_within_a_metre_are_one_row_when_built_and_the_tiles_equal_the_scene(self):
+        from harness.airfield_lights import dedupe_rows, encode, one_row_per_fixture
+        from harness.validation import verify
+
+        lights, summary, wgs84 = self.two_lamps_one_fixture()
+        twins = [l["id"] for l in lights if l["id"] in ("rwe-n1", "rwe-n2")]
+        self.assertEqual(sorted(twins), ["rwe-n1", "rwe-n2"])                       # the rules leave both mapped lights alone
+        raw = encode(lights, wgs84)
+        with tempfile.TemporaryDirectory() as directory:                            # the defect: the export alone removed one
+            export(self.layer_scene(raw), directory)
+            with self.assertRaisesRegex(ValueError, "Tile round trip changed airfield_lights"):
+                verify(directory, self.layer_scene(raw))
+        rows, kept, fixed = one_row_per_fixture(lights, summary, wgs84)
+        self.assertEqual(len(rows), len(raw) - 1)
+        self.assertEqual([r[0] for r in rows if r[0] in ("rwe-n1", "rwe-n2")], ["rwe-n1"])       # lowest id, both Observed
+        self.assertEqual((fixed["count"], fixed["mapped"], fixed["rules"]), (summary["count"] - 1, 2, summary["rules"]))
+        self.assertEqual(fixed["byKind"]["rwe"], summary["byKind"]["rwe"] - 1)
+        self.assertEqual(fixed["dropped"]["within 1 m of the same kind"], 1)
+        self.assertEqual(len(kept), len(rows))
+        self.assertEqual(dedupe_rows(rows), sorted(rows, key=lambda r: str(r[0])))    # a second pass changes nothing
+        scene = self.layer_scene(rows)
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = export(scene, directory)
+            verify(directory, scene)                                                 # tiled scene == monolithic scene
+            self.assertEqual(manifest["airfield_lights"]["count"], len(rows))
+            far = manifest["airfield_lights"]["far"]
+            in_tiles = [row for _, render, _ in tiles.load_bundle(directory)[1] for row in render.get("airfield_lights", [])]
+            self.assertTrue(far and in_tiles)
+            self.assertEqual(sorted(r[0] for r in far + in_tiles), sorted(r[0] for r in rows))   # far set + leaf rows = the full set
+            self.assertEqual(tiles.reassemble_rows(directory)["airfield_lights"], {r[0]: r for r in rows})
+
+    def test_deduping_an_already_deduped_list_changes_nothing_whatever_the_latitude(self):
+        from harness.airfield_lights import dedupe_rows
+
+        for lat in (0.0, 38.0, 54.7, 69.0):
+            rows = []
+            for i in range(30):                                       # pairs 0.9 to 1.2 m apart, east-west, on one kind
+                lon = 5.0 + i * 0.001
+                rows.append([f"a{i}", lon, lat, 0, 90.0, 1, 1, None, 2, None])
+                step = (0.9 + 0.01 * i) / (111320.0 * math.cos(math.radians(lat)))
+                rows.append([f"b{i}", lon + step, lat, 0, 90.0, 1, 1, None, 2, None])
+            once = dedupe_rows(rows)
+            self.assertEqual(dedupe_rows(once), once, lat)
+            self.assertEqual(dedupe_rows(once[::2] + once[1::2]), once, lat)
+            self.assertEqual(dedupe_rows(rows[::-1]), once, lat)
+            self.assertTrue(any(r[0].startswith("b") for r in once) and any(r[0].startswith("a") for r in once))
 
     def test_a_scene_without_lights_has_no_trace_of_them(self):
         with tempfile.TemporaryDirectory() as directory:

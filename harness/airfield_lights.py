@@ -801,23 +801,51 @@ def _frame(rows):
     return lambda lon, lat: (lon * kx, lat * 110574.0)
 
 
+def _apart_m(a, b):
+    """Distance in metres between rows [id, lon, lat, ...], from the two rows alone: whether a pair is a duplicate must not
+    depend on which other rows are in the list (a layer deduped when built stays as it is when tiled and joined)."""
+    k = 111320.0 * math.cos(math.radians((a[2] + b[2]) / 2))
+    return math.hypot((a[1] - b[1]) * k, (a[2] - b[2]) * 110574.0)
+
+
 def dedupe_rows(rows):
-    """The light rows of windows that overlap, one row per fixture: rows of one kind within DEDUPE_M of each other are
-    one light, the one with the better position status (Observed first) and the lowest id stays. Sorted by id."""
+    """The light rows of one fixture each: rows of one kind within DEDUPE_M of each other are one light, the one with
+    the better position status (Observed first) and the lowest id stays. Sorted by id. The stage that makes the rows
+    runs this once (`one_row_per_fixture`), and the tile export runs it again on rows of windows that overlap; the
+    result depends only on the rows, so on an already deduped list the second run changes nothing."""
     rows = list(rows)
     if not rows:
         return []
-    xy = _frame(rows)
+    xy = _frame(rows)                                  # only buckets the rows: the distance test is _apart_m
+    cell = 2.0 * DEDUPE_M
     grid, kept = {}, []
     for row in sorted(rows, key=lambda r: (r[_COLUMN["status"]], str(r[0]))):
         x, y = xy(row[1], row[2])
-        cx, cy, kind = math.floor(x / DEDUPE_M), math.floor(y / DEDUPE_M), row[_COLUMN["kind"]]
-        if any(math.hypot(x - ox, y - oy) <= DEDUPE_M for i in (-1, 0, 1) for j in (-1, 0, 1)
-               for ox, oy in grid.get((kind, cx + i, cy + j), ())):
+        cx, cy, kind = math.floor(x / cell), math.floor(y / cell), row[_COLUMN["kind"]]
+        if any(_apart_m(row, other) <= DEDUPE_M for i in (-1, 0, 1) for j in (-1, 0, 1)
+               for other in grid.get((kind, cx + i, cy + j), ())):
             continue
-        grid.setdefault((kind, cx, cy), []).append((x, y))
+        grid.setdefault((kind, cx, cy), []).append(row)
         kept.append(row)
     return sorted(kept, key=lambda r: str(r[0]))
+
+
+def one_row_per_fixture(lights, summary, wgs84):
+    """(rows, lights, summary) with each fixture once: the encoded rows of `lights`, deduped by `dedupe_rows` (two mapped
+    nodes of one kind within DEDUPE_M are one light). The lights and the summary counts follow, and `dropped` counts
+    what was merged. Done here, where the rows are made, so the scene, its tiles and its far set are one list."""
+    rows = encode(lights, wgs84)
+    kept = {row[0] for row in dedupe_rows(rows)}
+    if len(kept) == len(rows):
+        return rows, lights, summary
+    mapped, gone = summary["mapped"], [(n, l) for n, l in enumerate(lights) if l["id"] not in kept]
+    lights = [l for l in lights if l["id"] in kept]
+    summary = dict(summary, count=len(lights), mapped=mapped - sum(1 for n, _ in gone if n < mapped))
+    summary["rules"] = summary["count"] - summary["mapped"]
+    summary["byKind"] = {k: sum(1 for l in lights if l["kind"] == k) for k in KINDS if any(l["kind"] == k for l in lights)}
+    summary["byStatus"] = {STATUSES[i]: sum(1 for l in lights if l["status"] == i) for i in range(3) if any(l["status"] == i for l in lights)}
+    summary["dropped"] = dict(sorted(dict(summary["dropped"], **{"within 1 m of the same kind": len(gone)}).items()))
+    return [row for row in rows if row[0] in kept], lights, summary
 
 
 def _clusters(rows, xy):
@@ -938,5 +966,6 @@ def light_layer(context, document, to_metric, wgs84, blocked=None):
     lights, summary = airfield_lights(runways, taxiways, mapped, config, (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)), blocked)
     if not lights:
         return None
+    rows, lights, summary = one_row_per_fixture(lights, summary, wgs84)
     return dict(version=VERSION, columns=list(COLUMNS), kinds=list(KINDS), colours=list(COLOURS), statuses=list(STATUSES),
-                rows=encode(lights, wgs84), summary=summary)
+                rows=rows, summary=summary)

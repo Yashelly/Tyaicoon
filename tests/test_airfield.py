@@ -388,6 +388,177 @@ class RunwayPaintTest(SceneHelpers):
             self.assertEqual(holding_positions(context), {"1": {"aeroway": "holding_position", "ref": "A1"}})
 
 
+def bent(kinks, length=2500.0):
+    """Vertices of a fictional way from (0, 0) heading north, turning by each angle (degrees, positive to the east) at the
+    given distances from the start: [(distance, turn)]."""
+    x = y = head = 0.0
+    points, previous = [(0.0, 0.0)], 0.0
+    for at, turn in sorted(kinks) + [(length, 0.0)]:
+        x, y = x + (at - previous) * math.sin(math.radians(head)), y + (at - previous) * math.cos(math.radians(head))
+        points.append((x, y))
+        head, previous = head + turn, at
+    return points
+
+
+def lateral(line, point):
+    """Signed distance of a point from the line, positive to the left of the way's direction."""
+    s = line.project(point)
+    a, b = line.interpolate(max(0.0, s - 2.0)), line.interpolate(min(line.length, s + 2.0))
+    dx, dy = b.x - a.x, b.y - a.y
+    return ((point.x - a.x) * -dy + (point.y - a.y) * dx) / math.hypot(dx, dy)
+
+
+def parts(geometry):
+    return list(getattr(geometry, "geoms", [geometry]))
+
+
+class BentRunwayTest(SceneHelpers):
+    """A way that bends slightly gets the same paint on both sides of its centre line (a parallel offset of a bent way can
+    come back as a MultiLineString, which used to drop that side)."""
+
+    WIDTH = 45
+    # The caller's runway: a 0.5 degree kink 30 m from one end and another in the middle.
+    GENTLE = [(30.0, 0.5), (1250.0, -0.5)]
+    # Kinks that put a vertex next to the edge of the threshold bars (35.5 m from the end) and a two metre last segment.
+    AT_THE_BARS = [(2500.0 - 35.5, -0.5)]
+    JOGGED_ENDS = [(47.61, -0.05), (2498.01, 0.05)]
+    CASES = {"gentle": GENTLE, "at the bars": AT_THE_BARS, "jogged ends": JOGGED_ENDS, "straight": []}
+
+    def paint(self, kinks, **kwargs):
+        points = bent(kinks)
+        out = self.scene([self.runway(points, "01/19", **kwargs)])
+        return LineString(points), {name.replace("airfield-way-10-", ""): poly for name, (_, poly) in out.items()}, out
+
+    @staticmethod
+    def chord(line, end):
+        """(origin, unit direction) of the end frame: the end point and the heading over the first or last 50 m."""
+        a, b = (line.interpolate(0.0), line.interpolate(50.0)) if end == 0 else (line.interpolate(line.length), line.interpolate(line.length - 50.0))
+        norm = math.hypot(b.x - a.x, b.y - a.y)
+        return a, ((b.x - a.x) / norm, (b.y - a.y) / norm)
+
+    def bars(self, marks, line, end):
+        """The threshold bars at one end of the way: 30 x 1.8 m rectangles within 45 m of the end point."""
+        end_point = Point(line.coords[0 if end == 0 else -1])
+        found = [g for g in parts(marks) if g.distance(end_point) < 45 and abs(g.minimum_rotated_rectangle.area - 54.0) < 1.5]
+        self.assertTrue(all(abs(g.area - 54.0) < .5 for g in found))
+        return found
+
+    def test_both_ends_get_every_threshold_bar_and_each_side_mirrors_the_other(self):
+        _, reference, _ = self.paint([])
+        straight = [len(self.bars(reference["markings"], LineString(bent([])), end)) for end in (0, 1)]
+        self.assertEqual(straight[0], straight[1])
+        self.assertGreaterEqual(straight[0], 10)
+        for name, kinks in self.CASES.items():
+            line, marks, _ = self.paint(kinks)
+            for end in (0, 1):
+                found = self.bars(marks["markings"], line, end)
+                self.assertEqual(len(found), straight[end], (name, end))
+                origin, d = self.chord(line, end)
+                frame = lambda g: -(g.centroid.x - origin.x) * d[1] + (g.centroid.y - origin.y) * d[0]   # lateral in the end frame
+                sides = sorted(frame(g) for g in found)
+                left, right = [v for v in sides if v > 0], [-v for v in reversed([v for v in sides if v < 0])]
+                self.assertEqual(len(left), len(right), (name, end))
+                self.assertEqual(len(left) + len(right), straight[end], (name, end))
+                for a, b in zip(left, right):
+                    self.assertAlmostEqual(a, b, delta=1e-6, msg=(name, end))
+                for g in found:                                                   # and no more than the bend off the way's own centre line
+                    self.assertAlmostEqual(abs(frame(g)), abs(lateral(line, g.centroid)), delta=.3, msg=(name, end))
+
+    def test_threshold_bars_stand_on_the_chord_of_the_designation_heading(self):
+        line, marks, _ = self.paint(self.GENTLE)
+        for end in (0, 1):
+            found = self.bars(marks["markings"], line, end)
+            ends = (line.interpolate(0.0), line.interpolate(50.0)) if end == 0 else (line.interpolate(line.length), line.interpolate(line.length - 50.0))
+            dx, dy = ends[1].x - ends[0].x, ends[1].y - ends[0].y
+            norm = math.hypot(dx, dy)
+            for g in found:
+                rectangle = list(g.minimum_rotated_rectangle.exterior.coords)[:4]
+                (x0, y0), (x1, y1) = rectangle[0], rectangle[1]
+                edge = (x1 - x0, y1 - y0) if math.hypot(x1 - x0, y1 - y0) > 10 else (rectangle[2][0] - x1, rectangle[2][1] - y1)
+                self.assertAlmostEqual(abs(edge[0] * dx + edge[1] * dy) / (math.hypot(*edge) * norm), 1.0, places=6)
+                v = (g.centroid.x - ends[0].x) * dx / norm + (g.centroid.y - ends[0].y) * dy / norm
+                self.assertAlmostEqual(v, 21.0, delta=.1)                      # 6 m in, 30 m long
+
+    def test_side_stripes_cover_the_whole_length_on_both_sides(self):
+        for name, kinks in self.CASES.items():
+            line, marks, _ = self.paint(kinks)
+            for side in (1, -1):
+                covered, samples = 0, 0
+                for k in range(0, 251):
+                    s = min(line.length, k * 10.0 + (.5 if k in (0, 250) else 0))
+                    a, b = line.interpolate(max(0, s - 2)), line.interpolate(min(line.length, s + 2))
+                    d = (b.x - a.x, b.y - a.y)
+                    n = math.hypot(*d)
+                    p = line.interpolate(s)
+                    spot = Point(p.x - side * d[1] / n * 21.5, p.y + side * d[0] / n * 21.5)
+                    samples += 1
+                    covered += marks["markings"].distance(spot) < .45
+                self.assertEqual(covered, samples, (name, side))
+
+    def test_a_stripe_that_comes_back_in_parts_is_drawn_not_dropped(self):
+        from harness.airfield import _offset_stripe
+
+        line = LineString(bent(self.JOGGED_ENDS))
+        self.assertEqual(line.parallel_offset(21.5, "right").geom_type, "MultiLineString")      # the case that used to vanish
+        for offset in (21.5, -21.5):
+            drawn = _offset_stripe(line, offset, .9, 0, line.length)
+            self.assertTrue(drawn)
+            self.assertGreater(sum(g.area for g in drawn), .9 * (line.length - 3), offset)
+            self.assertTrue(all(g.geom_type == "Polygon" and g.is_valid for g in drawn))
+
+    def test_aiming_point_and_touchdown_zone_are_symmetric_and_follow_the_centre_line(self):
+        _, reference, _ = self.paint([])
+        straight_line = LineString(bent([]))
+        for name in ("aiming-point", "touchdown-zone"):
+            expected = [len(parts(reference[name])), sorted(round(lateral(straight_line, g.centroid), 1) for g in parts(reference[name]))]
+            for case, kinks in self.CASES.items():
+                line, marks, _ = self.paint(kinks)
+                found = parts(marks[name])
+                self.assertEqual(len(found), expected[0], (name, case))
+                sides = [lateral(line, g.centroid) for g in found]
+                self.assertEqual(sum(v > 0 for v in sides), sum(v < 0 for v in sides), (name, case))
+                self.assertEqual(sorted(round(abs(v), 1) for v in sides), sorted(round(abs(v), 1) for v in expected[1]), (name, case))
+                for g, v in zip(found, sides):                                # on the centre line, however far from the end
+                    self.assertGreater(abs(v), 1.0)
+                    self.assertAlmostEqual(g.minimum_rotated_rectangle.area, g.area, delta=.01)
+
+    def test_a_straight_runway_is_painted_as_before(self):
+        # Rectangles in the end frame are the old parallel offsets of the stretch of centre line, on a straight way.
+        from shapely.ops import substring
+
+        from harness.airfield import _threshold
+
+        line = LineString([(0, 0), (0, 2500)])
+        for at_start, shift in ((True, 0.0), (False, 0.0), (True, 300.0), (False, 120.0)):
+            first, last = 6.0 + shift, 36.0 + shift
+            centre = substring(line, *((first, last) if at_start else (2500 - last, 2500 - first)))
+            old = []
+            for k in range(8):
+                for sign in (1, -1):
+                    off = sign * (3.0 + 3.6 * k + .9)
+                    if off * sign <= 45 / 2 - 3:
+                        old.append(centre.parallel_offset(abs(off), "left" if sign > 0 else "right").buffer(.9, cap_style="flat"))
+            self.assertLess(sym_diff(union_all(old), union_all(_threshold(line, 45, at_start, shift))), 1e-6, (at_start, shift))
+
+    def test_the_edge_lights_run_the_whole_length_on_both_sides(self):
+        from harness.airfield_lights import Runway, airfield_lights
+
+        for name, kinks in self.CASES.items():
+            line = LineString(bent(kinks))
+            lights, _ = airfield_lights([Runway("10", line, 45, {"lit": "yes", "surface": "asphalt"})], [], [], {}, (-5000, -5000, 5000, 7000))
+            edge = {side: sorted((l for l in lights if l["id"].startswith(f"rwe-r10-{side}")), key=lambda l: line.project(Point(l["x"], l["y"])))
+                    for side in ("l", "r")}
+            self.assertEqual(len(edge["l"]), len(edge["r"]), name)
+            self.assertEqual(len(edge["l"]), 2500 // 60, name)
+            for side, sign in (("l", 1), ("r", -1)):
+                along = [line.project(Point(l["x"], l["y"])) for l in edge[side]]
+                self.assertLess(along[0], 60.0, name)                              # from the first 60 m (the pattern is centred) ...
+                self.assertGreater(along[-1], 2500 - 60.0, name)                  # ... to the last
+                self.assertLess(max(b - a for a, b in zip(along, along[1:])), 61.0, name)
+                for l in edge[side]:
+                    self.assertAlmostEqual(lateral(line, Point(l["x"], l["y"])), sign * 23.5, delta=.15, msg=name)
+
+
 class JunctionTest(SceneHelpers):
     """Fillets and turn arcs at taxiway junctions, on fictional geometry (taxiway width 18 m, fillet 13.5 m, turn 22.5 m)."""
 
