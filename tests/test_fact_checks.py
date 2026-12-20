@@ -141,6 +141,7 @@ class Plausibility(unittest.TestCase):
                     recorded=60.0,
                     scene=1200.0,
                     unit="m2",
+                    basis="footprint",
                 )
             ],
         )
@@ -203,9 +204,11 @@ class Plausibility(unittest.TestCase):
         self.assertEqual((report["rejected_records"][0]["recorded"], report["rejected_records"][0]["scene"]), (100.0, 400.0))
         # 2,000 m2 on five storeys is 400 m2 a storey: it fits.
         self.assertIn("a", self.match(features, record(id="a", wall="brick", floors=5, floor_area_m2=2000))[0])
-        # A floor area alone cannot be smaller than the footprint by the ratio, but may be as large as you like.
-        _, report = self.match(features, record(id="a", wall="brick", floor_area_m2=150))
+        self.assertEqual(report["rejected_records"][0]["basis"], "proxy")
+        # A floor area alone cannot be smaller than the footprint by the (proxy) ratio, but may be as large as you like.
+        _, report = self.match(features, record(id="a", wall="brick", floor_area_m2=100))
         self.assertEqual(report["rejected_by"], {"smaller-part": 1})
+        self.assertEqual(report["rejected_by_basis"], {"proxy": 1})
         self.assertIn("a", self.match(features, record(id="a", wall="brick", floor_area_m2=150000))[0])
         # The footprint wins when both are given.
         self.assertIn("a", self.match(features, record(id="a", wall="brick", footprint_m2=400, floors=5, floor_area_m2=500))[0])
@@ -272,6 +275,72 @@ class Plausibility(unittest.TestCase):
             report["records"], report["matched"] + report["unmatched"] + report["ambiguous"] + report["outside"]
         )
         self.assertEqual((report["matched"], report["rejected"], report["buildings"]), (2, 1, 1))
+
+
+class Proxy(unittest.TestCase):
+    """A footprint derived from the floor area is a proxy and gets a wider band; the list of rejections is capped."""
+
+    def house(self, area=400):
+        return [lot("a", (0, 0, 1, 1), kind="house", height=7, area=area, floors=2)]
+
+    def match(self, features, *records, **document):
+        return facts_of(*records, **document).match(features)
+
+    def test_a_detached_house_at_two_to_three_times_the_proxy_is_kept_and_a_footprint_is_not(self):
+        # 320 m2 of floor area on two storeys proxies a 160 m2 footprint: 400 m2 is 2.5 times that.
+        found, report = self.match(self.house(), record(id="a", wall="brick", floors=2, floor_area_m2=320))
+        self.assertIn("a", found)
+        self.assertNotIn("rejected", report)
+        # The same ratio against a recorded footprint is a part of the building.
+        _, report = self.match(self.house(), record(id="a", wall="brick", floors=2, footprint_m2=160))
+        self.assertEqual((report["rejected_by"], report["rejected_by_basis"]), ({"smaller-part": 1}, {"footprint": 1}))
+        # Beyond the proxy band (400 / 100 = 4) it is rejected, and the row says the proxy was used.
+        _, report = self.match(self.house(), record(id="a", wall="brick", floors=2, floor_area_m2=200))
+        self.assertEqual((report["rejected_by"], report["rejected_by_basis"]), ({"smaller-part": 1}, {"proxy": 1}))
+        self.assertEqual(report["rejected_records"][0]["basis"], "proxy")
+        # Below the band the record describes something larger.
+        _, report = self.match(self.house(100), record(id="a", wall="brick", floors=2, floor_area_m2=800))
+        self.assertEqual(report["rejected_records"][0]["reason"], "larger")
+
+    def test_the_proxy_band_is_a_setting(self):
+        record_ = record(id="a", wall="brick", floors=2, floor_area_m2=200)
+        _, report = self.match(self.house(), record_, checks=dict(proxy_area_ratio=[0.2, 5]))
+        self.assertNotIn("rejected", report)
+        # It does not move the band of a recorded footprint.
+        _, report = self.match(
+            self.house(), record(id="a", wall="brick", footprint_m2=100), checks=dict(proxy_area_ratio=[0.2, 5])
+        )
+        self.assertEqual(report["rejected_by_basis"], {"footprint": 1})
+        for bad in ([3, 4], [0.5], "wide"):
+            with self.assertRaisesRegex(ValueError, "proxy_area_ratio must be"):
+                facts_of(record(id="a", wall="brick"), checks=dict(proxy_area_ratio=bad))
+
+    def test_the_counts_by_basis_cover_the_storeys_too_and_add_up(self):
+        features = [lot(f"b{n}", (n, 0, n + 1, 1), kind="house", height=7, area=400, floors=2) for n in range(3)]
+        _, report = self.match(
+            features,
+            record(id="b0", wall="brick", floors=2, footprint_m2=100),
+            record(id="b1", wall="brick", floors=2, floor_area_m2=100),
+            record(id="b2", wall="brick", floors=9),
+        )
+        self.assertEqual(report["rejected"], 3)
+        self.assertEqual(report["rejected_by_basis"], {"footprint": 1, "proxy": 1, "storeys": 1})
+        self.assertEqual(sum(report["rejected_by"].values()), 3)
+
+    def test_the_list_is_capped_by_a_setting_and_the_counts_are_always_complete(self):
+        features = [lot(f"b{n}", (n, 0, n + 1, 1), area=1200) for n in range(4)]
+        records = [record(id=f"b{n}", wall="wood", footprint_m2=60) for n in range(4)]
+        _, report = self.match(features, *records, checks=dict(listed_rejections=2))
+        self.assertEqual((report["rejected"], report["rejected_by"], report["rejected_unlisted"]), (4, {"smaller-part": 4}, 2))
+        self.assertEqual(len(report["rejected_records"]), 2)
+        _, report = self.match(features, *records, checks=dict(listed_rejections=0))
+        self.assertEqual((report["rejected"], report["rejected_by_basis"], report["rejected_unlisted"]), (4, {"footprint": 4}, 4))
+        self.assertNotIn("rejected_records", report)
+        _, report = self.match(features, *records)
+        self.assertNotIn("rejected_unlisted", report)
+        self.assertEqual(CHECK_DEFAULTS["listed_rejections"], 1000)
+        with self.assertRaisesRegex(ValueError, "listed_rejections must be a whole number of at least 0"):
+            facts_of(record(id="a", wall="brick"), checks=dict(listed_rejections=-1))
 
 
 class StoreysConflict(unittest.TestCase):
@@ -384,16 +453,45 @@ class Exterior(unittest.TestCase):
         for finish, family in (("wood", "timber"), ("glass", "office"), ("plaster", "plaster"), ("brick", "brick")):
             self.assertEqual(self.decide(dict(finish=finish))["family"], family, finish)
 
-    def test_a_finish_the_rules_do_not_know_keeps_the_structure_from_deciding(self):
-        # Sandstone cladding over brick: the brick rule must not decide, and no built-in rule knows sandstone.
+    def test_a_finish_no_rule_takes_does_not_displace_the_wall_and_is_counted(self):
+        # Sandstone cladding over brick in a city with no rule for sandstone: the wall still decides, as structure, and
+        # the vocabulary gap is visible.
         fabric = self.decide(dict(wall="brick", finish="sandstone"))
-        self.assertEqual(fabric["rule"], "fallback-brick")
-        self.assertEqual(fabric["facts"]["finish"]["value"], "sandstone")
-        # A city rule may read both.
-        document = dict(rules=[dict(id="stone-clad", when=dict(finish=["sandstone"]), family="plaster", evidence="Estimated")])
-        self.assertEqual(self.decide(dict(wall="brick", finish="sandstone"), document=document)["rule"], "stone-clad")
-        both = dict(rules=[dict(id="clad", when=dict(finish_differs=[True], wall=["brick"]), family="plaster", evidence="Estimated", after="renovated-block-tall")])
+        self.assertEqual((fabric["rule"], fabric["family"], fabric["basis"]), ("wall-brick", "brick", "structure"))
+        self.assertEqual(fabric["facts"]["finish"], dict(value="sandstone", status="Observed", source="survey", unread=True))
+        counts = fabric_metrics([dict(id="a", properties=dict(fabric=fabric)), dict(id="b", properties=dict(fabric=fabric))])
+        self.assertEqual(counts["fabric_unread_finish"], dict(sandstone=2))
+        # A finish a rule takes carries no flag.
+        self.assertNotIn("unread", self.decide(dict(wall="brick", finish="plaster"))["facts"]["finish"])
+        # A finish without a wall decides nothing the wall would have and is flagged all the same.
+        self.assertTrue(self.decide(dict(finish="sandstone"))["facts"]["finish"]["unread"])
+
+    def test_a_profile_that_takes_the_finish_makes_the_wall_stand_down(self):
+        document = dict(
+            rules=[dict(id="stone-clad", when=dict(finish=["sandstone"]), family="plaster", evidence="Estimated", after="office-tall")]
+        )
+        fabric = self.decide(dict(wall="brick", finish="sandstone"), document=document)
+        self.assertEqual((fabric["rule"], fabric["basis"]), ("stone-clad", "finish"))
+        self.assertNotIn("unread", fabric["facts"]["finish"])
+        # A rule may read the derived fact: it is true once some rule of the profile names the finish.
+        both = dict(
+            rules=[
+                dict(id="clad", when=dict(finish_differs=[True], wall=["brick"]), family="hall", evidence="Estimated", after="office-tall"),
+                dict(id="never", when=dict(finish=["sandstone"], area_m2={"lt": 1}), family="hall", evidence="Estimated", after="office-tall"),
+            ]
+        )
         self.assertEqual(self.decide(dict(wall="brick", finish="sandstone"), document=both)["rule"], "clad")
+
+    def test_a_finish_does_not_override_what_the_kind_says(self):
+        # The finish rules stand after the kind-based rules: a mapped warehouse, shop, garage or office stays so.
+        for kind, height, rule in (("warehouse", 8, "hall-kind"), ("garage", 3, "service-kind"), ("office", 25, "office-tall")):
+            feature = lot("a", (0, 0, 1, 1), kind=kind, height=height, area=400)
+            found, _ = facts_of(record(id="a", wall="brick", finish="plaster"), checks={}).match([feature])
+            self.assertEqual(decide(found, feature)["rule"], rule, kind)
+            found, _ = facts_of(record(id="a", finish="plaster"), checks={}).match([feature])
+            self.assertEqual(decide(found, feature)["rule"], rule, kind)
+        # An ordinary house with the same record is plastered.
+        self.assertEqual(self.decide(dict(wall="brick", finish="plaster"))["rule"], "finish-plaster")
 
     def test_a_panel_wall_under_a_finish_is_not_a_panel_block(self):
         fabric = self.decide(dict(wall="panel", finish="plaster"))
@@ -598,10 +696,22 @@ class TownChecks(CityCommands):
         )
         self.assertEqual(scene["metrics"]["buildings"]["fabric_basis"], dict(finish=1, structure=1))
         text = self.cli("fabric-review", self.output / "lindenmere" / "scene.json")
-        self.assertIn("Fact records rejected (2: smaller-part 1, storeys 1)", text)
-        self.assertIn("register row 17, smaller-part, 60 m2, 718.8 m2", text)
-        self.assertIn("register row 18, storeys, 1 storeys, 5 storeys", text)
+        self.assertIn("Fact records rejected (2: smaller-part 1, storeys 1; by basis footprint 1, storeys 1)", text)
+        self.assertIn("register row 17, smaller-part, footprint, 60 m2, 718.8 m2", text)
+        self.assertIn("register row 18, storeys, storeys, 1 storeys, 5 storeys", text)
         self.assertIn("Fact records: 4 in the file, 4 matched", text)
+
+    def test_the_review_shows_the_finish_words_no_rule_takes(self):
+        def records(ids):
+            return [record(id=ids["tower"], wall="brick", finish="sandstone"), record(id=ids["cabin"], wall="wood", finish="plaster")]
+
+        self.build(self.project(records))
+        scene, buildings = self.built()
+        tower = buildings[self.ids["tower"]]["properties"]["fabric"]
+        self.assertEqual((tower["rule"], tower["basis"], tower["facts"]["finish"]["unread"]), ("wall-brick", "structure", True))
+        self.assertEqual(scene["metrics"]["buildings"]["fabric_unread_finish"], dict(sandstone=1))
+        text = self.cli("fabric-review", self.output / "lindenmere" / "scene.json")
+        self.assertIn("Finish words no rule takes (buildings): sandstone 1", text)
 
     def test_a_rebuild_from_the_cache_is_the_same_and_the_check_settings_are_a_cache_dependency(self):
         config = self.project(self.records)
@@ -686,6 +796,89 @@ class RefinePass(unittest.TestCase):
         # A second run over its own result changes nothing.
         self.assertEqual(second["changed"], {})
         self.assertEqual(json.loads(json.dumps(again)), json.loads(json.dumps(scene)))
+
+
+class Bookkeeping(unittest.TestCase):
+    """A scene built before the checked records gains provenance keys in the refine pass: written, never a change."""
+
+    REVIEWED = dict(
+        zones=[dict(context="frontage", bbox=[-1, -1, 1, 1])],
+        reviewed=dict(contexts=["frontage"], allow=["wall-brick", "fallback-brick", "wall-panel"]),
+        rules=[dict(id="frontage-plaster", when=dict(context=["frontage"]), family="plaster", evidence="Estimated", after="context-plaster")],
+    )
+
+    def old_scene(self, facts=None, context="frontage"):
+        """A scene as an older build left it: the same decisions, without the provenance keys of this change."""
+        features = []
+        for name, left in (("a", 0), ("b", 0.001)):
+            properties = dict(props("apartments", 15, 400, floors=5, use="residential"), year_built=1970, register=dict(use="residential"))
+            feature = dict(id=name, geometry=mapping(box(left, 0, left + 0.0002, 0.0002)), properties=properties)
+            found = facts.match([feature])[0].get(name) if facts else None
+            fabric = load_profile(self.REVIEWED).decide(None, context, properties, None, name, found, "register.use")
+            fabric["form"] = "block"
+            for key in ("use", "basis"):
+                fabric.pop(key, None)
+            for entry in (fabric.get("facts") or {}).values():
+                entry.pop("conflict", None)
+            features.append(dict(feature, properties=dict(properties, fabric=fabric)))
+        return dict(bbox=[-1, -1, 1, 1], buildings=dict(type="FeatureCollection", features=features), metrics=dict(buildings={}))
+
+    def refine_with(self, scene, document, **options):
+        from harness.fabric_changes import Changes
+        from harness.visible_fabric import apply as refine
+
+        trace = Changes()
+        with tempfile.TemporaryDirectory() as directory:
+            rules = Path(directory) / "rules.json"
+            rules.write_text(json.dumps(document))
+            log = refine(scene, rules, window="block", trace=trace, **options)
+        return log, trace
+
+    def test_a_use_record_a_basis_and_a_conflict_note_are_written_and_not_counted_as_changes(self):
+        facts = facts_of(record(id="a", wall="brick", floors=3, finish="brick"), checks={})
+        scene = self.old_scene(facts)
+        log, trace = self.refine_with(scene, self.REVIEWED, facts=facts, use_property="register.use")
+        by_id = {f["id"]: f["properties"]["fabric"] for f in scene["buildings"]["features"]}
+        # Written: the use the older scene could not hold, the basis and the conflict note of the supplied storeys.
+        self.assertEqual(by_id["a"]["use"], dict(value="residential", basis="supplied"))
+        self.assertEqual(by_id["a"]["facts"]["floors"]["conflict"], dict(scene=5, basis="floors"))
+        self.assertEqual(by_id["a"]["rule"], "wall-brick")
+        self.assertEqual(by_id["a"]["basis"], "finish")
+        # Counted apart, never a change and never a gated row, inside a reviewed context.
+        self.assertEqual(log["changed"], {})
+        self.assertEqual(log["provenance_added"], 2)
+        self.assertEqual((trace.other, trace.moves, dict(trace.kept), trace.provenance), (0, {}, {}, 2))
+        from harness import fabric_changes
+
+        rows, failures = fabric_changes.judge(trace.all_rows(), fabric_changes.load_transitions([]), trace.reviewed)
+        self.assertEqual((rows, failures), ([], []))
+        self.assertIn("2 more only gained provenance keys", fabric_changes.render(trace, rows, failures, []))
+        self.assertEqual(fabric_changes.document(trace, rows, failures, None)["provenance_added"], 2)
+        self.assertEqual(scene["metrics"]["buildings"]["fabric_basis"], dict(finish=1))
+        # A second pass over its own result changes nothing at all.
+        again, second = self.refine_with(scene, self.REVIEWED, facts=facts, use_property="register.use")
+        self.assertEqual((again["changed"], second.provenance), ({}, 0))
+        self.assertNotIn("provenance_added", again)
+
+    def test_a_real_change_still_counts(self):
+        scene = self.old_scene()
+        document = dict(self.REVIEWED, rules=self.REVIEWED["rules"] + [dict(id="new", when=dict(kind=["apartments"]), family="hall", evidence="Estimated", after="canopy-kind")])
+        document["reviewed"] = dict(contexts=["frontage"], allow=["new"])
+        log, trace = self.refine_with(scene, document, use_property="register.use")
+        self.assertEqual(sorted(log["changed"]), ["a", "b"])
+        self.assertEqual(trace.provenance, 0)
+
+    def test_the_substance_of_a_record_leaves_out_the_bookkeeping_only(self):
+        from harness.fabric_changes import substance
+
+        base = dict(family="plaster", rule="r", evidence="Derived", facts=dict(floors=dict(value=3, status="Observed")))
+        noted = dict(base, use=dict(value="retail", basis="supplied"), basis="finish")
+        noted["facts"] = dict(floors=dict(value=3, status="Observed", conflict=dict(scene=5, basis="floors")))
+        self.assertEqual(substance(noted), substance(base))
+        for key, value in (("family", "brick"), ("roof", "flat"), ("variant", "v"), ("evidence", "Estimated")):
+            self.assertNotEqual(substance(dict(noted, **{key: value})), substance(base), key)
+        changed = dict(base, facts=dict(floors=dict(value=4, status="Observed")))
+        self.assertNotEqual(substance(changed), substance(base))
 
 
 class ExamplesUnchanged(unittest.TestCase):

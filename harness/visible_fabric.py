@@ -17,9 +17,10 @@ from collections import Counter
 
 from shapely.geometry import shape
 
-from .building_fabric import Profile, fabric_metrics
+from .building_fabric import Profile, _dig, fabric_metrics
 from .building_facts import Facts, record_year
 from .building_form import classify_forms
+from .fabric_changes import substance
 from .heritage_gaps import notable_ids
 
 EDUCATION = {"kindergarten", "school", "university", "academic-court"}
@@ -114,6 +115,8 @@ def apply(
     changed, kept, missing, context_kept = {}, Counter(), Counter(), 0
     context_reviewed, context_moves = 0, Counter()
     decided = 0
+    provenance = 0
+    unmapped = Counter()
     own = 0
     if trace is not None:
         trace.reviewed = trace.reviewed | profile.reviewed_contexts
@@ -140,6 +143,10 @@ def apply(
         for fact in ("building_type", "height_m", "footprint_area_m2"):
             if props.get(fact) is None:
                 missing[fact] += 1
+        if getattr(use_property, "values", None) is not None:
+            raw = _dig(props, use_property.path)
+            if isinstance(raw, str) and raw not in use_property.values:
+                unmapped[raw] += 1
         new = profile.decide(
             window, context, props, forms.get(feature["id"]), feature["id"], supplied.get(feature["id"]), use_property
         )
@@ -152,16 +159,22 @@ def apply(
         if (context_before := old.get("context")) != new.get("context"):
             context_moves[f"{context_before}->{new.get('context')}"] += 1
         if merged != old:
-            changed[feature["id"]] = dict(before=_brief(old), after=_brief(new))
             props["fabric"] = merged
-            if trace is not None:
-                trace.record(feature, point, old, merged, window)
+            if substance(merged) == substance(old):
+                # Only bookkeeping (a use record, a basis, a conflict note): written, counted apart, never gated.
+                provenance += 1
+                if trace is not None:
+                    trace.add_provenance()
+            else:
+                changed[feature["id"]] = dict(before=_brief(old), after=_brief(new))
+                if trace is not None:
+                    trace.record(feature, point, old, merged, window)
     if reference is not None:
         for feature in features:
             reference.see(feature["id"], feature["properties"], feature["id"] in models)
     if trace is not None:
         trace.skipped.update(profile.skipped)
-    if changed:
+    if changed or provenance:
         stats = scene.get("metrics", {}).get("buildings")
         if isinstance(stats, dict):
             stats.update(fabric_metrics(features))
@@ -171,6 +184,8 @@ def apply(
         rules=path.name,
         decided=decided,
         changed=changed,
+        **({"provenance_added": provenance} if provenance else {}),
+        **({"use_unmapped": dict(sorted(unmapped.items()))} if unmapped else {}),
         kept=dict(sorted(kept.items())),
         context_kept=context_kept,
         context_reviewed=context_reviewed,

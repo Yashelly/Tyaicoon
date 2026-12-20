@@ -121,8 +121,48 @@ class Same(unittest.TestCase):
         self.assertEqual(use_with_basis(dict(use="unknown", activity=dict(use="office"))), (None, None))
         self.assertEqual(use_of(dict(building_type="retail")), "retail")
 
+    def test_a_value_map_turns_a_hosts_codes_into_uses_and_counts_the_codes_it_lacks(self):
+        from harness.building_fabric import UseProperty
+
+        where = UseProperty("register.code", {"H": "residential", "S": "retail"})
+        self.assertEqual(use_with_basis(dict(use="retail", register=dict(code="H")), where), ("residential", "supplied"))
+        # A code the map lacks is no supplied use: the mapped use stands.
+        self.assertEqual(use_with_basis(dict(use="retail", register=dict(code="Z")), where), ("retail", "mapped"))
+        feature = lot(use="retail", register=dict(code="H"))
+        other = dict(lot(use="retail", register=dict(code="Z")), id="other")
+        document = scene(feature)
+        document["buildings"]["features"].append(other)
+        for item in document["buildings"]["features"]:
+            item["properties"]["fabric"] = dict(family="brick", context="mixed", roof="flat")
+        with tempfile.TemporaryDirectory() as directory:
+            rules = Path(directory) / "rules.json"
+            rules.write_text(json.dumps(RULES))
+            log = refine(document, rules, window="block", use_property=where)
+        fabrics = {f["id"]: f["properties"]["fabric"] for f in document["buildings"]["features"]}
+        self.assertEqual((fabrics["shop"]["rule"], fabrics["shop"]["use"]["value"]), ("housing", "residential"))
+        self.assertEqual((fabrics["other"]["rule"], "use" in fabrics["other"]), ("shop-use", False))
+        self.assertEqual(log["use_unmapped"], dict(Z=1))
+
+    def test_the_value_map_setting_is_validated(self):
+        from harness.visible_city import use_property
+
+        found = use_property(dict(fabric_use_property="register.code", fabric_use_map={"H": "residential"}))
+        self.assertEqual((found.path, found.values), ("register.code", {"H": "residential"}))
+        self.assertIsNone(use_property({}))
+        for settings, message in (
+            (dict(fabric_use_map={"H": "residential"}), "needs fabric_use_property"),
+            (dict(fabric_use_property="a.b", fabric_use_map={"H": "castle"}), "must map values to uses"),
+            (dict(fabric_use_property="a.b", fabric_use_map={}), "must map values to uses"),
+            (dict(fabric_use_property="a.b", fabric_use_map=[]), "must map values to uses"),
+        ):
+            with self.assertRaisesRegex(ValueError, message):
+                use_property(settings)
+
     def test_the_setting_is_validated(self):
-        self.assertEqual(fabric_options(dict(fabric_use_property="register.use"), Path("."), Path("."), "c")["use_property"], "register.use")
+        self.assertEqual(
+            tuple(fabric_options(dict(fabric_use_property="register.use"), Path("."), Path("."), "c")["use_property"]),
+            ("register.use", None),
+        )
         self.assertNotIn("use_property", fabric_options({}, Path("."), Path("."), "c"))
         for bad in ("", "a..b", 3):
             with self.assertRaisesRegex(ValueError, "fabric_use_property"):

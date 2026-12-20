@@ -58,10 +58,31 @@ def process(scene, key, profile, passes, facts=None, fabric=None):
     return logs
 
 
+def use_property(settings):
+    """The place a supplied use is kept in scenes built before `fabric.use` existed (see building_fabric.UseProperty):
+    `fabric_use_property`, a dotted path into the building's properties, and optionally `fabric_use_map`, an object
+    from the values found there to the uses the rules read. None when the settings name no property."""
+    from .building_fabric import UseProperty
+    from .osm_activity import USES
+
+    path, values = settings.get("fabric_use_property"), settings.get("fabric_use_map")
+    if path is None:
+        if values is not None:
+            raise ValueError("fabric_use_map needs fabric_use_property")
+        return None
+    if not isinstance(path, str) or not path or "" in path.split("."):
+        raise ValueError("fabric_use_property must be the dotted name of a building property, such as 'register.use'")
+    if values is not None:
+        if not isinstance(values, dict) or not values or not all(
+            isinstance(k, str) and v in USES for k, v in values.items()
+        ):
+            raise ValueError(f"fabric_use_map must map values to uses ({', '.join(USES)})")
+    return UseProperty(path, values)
+
+
 def fabric_options(settings, config, base, city):
     """The fabric pass keeps the contexts a joined atlas already carries and the notable buildings, unless the settings
-    say `"fabric_context": "derive"` or `"fabric_notable": "derive"`. `fabric_use_property` names the building property
-    (a dotted path) that holds a supplied use in scenes built before the build recorded `fabric.use`. The notable buildings come from the city facts
+    say `"fabric_context": "derive"` or `"fabric_notable": "derive"`. The notable buildings come from the city facts
     bundle: `notable_facts` (relative to the settings file), else `BASE/<city>-facts` when it exists."""
     modes = {}
     for name in ("fabric_context", "fabric_notable"):
@@ -69,10 +90,8 @@ def fabric_options(settings, config, base, city):
         if modes[name] not in ("keep", "derive"):
             raise ValueError(f"{name} must be 'keep' or 'derive'")
     options = dict(derive_context=modes["fabric_context"] == "derive", notable=set())
-    if (use_property := settings.get("fabric_use_property")) is not None:
-        if not isinstance(use_property, str) or not use_property or "" in use_property.split("."):
-            raise ValueError("fabric_use_property must be the dotted name of a building property, such as 'register.use'")
-        options["use_property"] = use_property
+    if (where := use_property(settings)) is not None:
+        options["use_property"] = where
     if modes["fabric_notable"] == "keep":
         folder = facts_folder(settings, config, base, city)
         if settings.get("notable_facts") and not folder.is_dir():

@@ -30,16 +30,35 @@ SIZE_FIELDS = ("footprint_m2", "floor_area_m2")
 RECORD_KEYS = {"id", "lon", "lat", "status", "source", "reference", "note", *FIELDS, *SIZE_FIELDS}
 SOURCE_KEYS = {"name", "url", "license", "licence", "retrieved", "note", "check"}
 DOCUMENT_KEYS = {"version", "sources", "records", "note", "checks"}
-CHECK_KEYS = {"enabled", "area_ratio", "storeys_diff", "storeys_ratio", "storey_height_m", "conflict_diff"}
+CHECK_KEYS = {
+    "enabled",
+    "area_ratio",
+    "proxy_area_ratio",
+    "storeys_diff",
+    "storeys_ratio",
+    "storey_height_m",
+    "conflict_diff",
+    "listed_rejections",
+}
 # How far a record may differ from the building before it is rejected (see Facts.check). `area_ratio` bounds the
-# footprint divided by the record's footprint; storeys are rejected when they differ by more than `storeys_diff` and
-# by more than the factor `storeys_ratio`; a height gives storeys at `storey_height_m` (the engine's own 3.2 m per
-# mapped storey); storeys that differ by `conflict_diff` or more are a conflict (see Facts.match).
+# footprint divided by the record's footprint, and `proxy_area_ratio` does the same when the record's footprint is only
+# a proxy (the floor area over the storeys, which attics, basements and outbuildings spoil). Storeys are rejected when
+# they differ by more than `storeys_diff` and by more than the factor `storeys_ratio`; a height gives storeys at
+# `storey_height_m` (the engine's own 3.2 m per mapped storey); storeys that differ by `conflict_diff` or more are a
+# conflict (see Facts.match). At most `listed_rejections` rejected records are listed per scene; the counts are
+# always complete.
 CHECK_DEFAULTS = dict(
-    enabled=True, area_ratio=(0.5, 2.0), storeys_diff=2, storeys_ratio=2.0, storey_height_m=3.2, conflict_diff=2
+    enabled=True,
+    area_ratio=(0.5, 2.0),
+    proxy_area_ratio=(0.33, 3.0),
+    storeys_diff=2,
+    storeys_ratio=2.0,
+    storey_height_m=3.2,
+    conflict_diff=2,
+    listed_rejections=1000,
 )
 REASONS = ("smaller-part", "larger", "storeys")
-LISTED_REJECTIONS = 1000
+BASES = ("footprint", "proxy", "storeys")
 # A spelling of a wall or finish that the file may use for the value the engine already reads from mapped walls.
 ALIASES = {"timber": "wood", "render": "plaster"}
 # Walls the mapped tags give are Observed. Every other supplied fact stands alone.
@@ -167,16 +186,17 @@ def _checks(block, source):
     checks = dict(CHECK_DEFAULTS, **block)
     if not isinstance(checks["enabled"], bool):
         raise ValueError(f"{where}: enabled must be true or false")
-    ratio = checks["area_ratio"]
-    if (
-        not isinstance(ratio, (list, tuple))
-        or len(ratio) != 2
-        or not all(_number(v) for v in ratio)
-        or not 0 < ratio[0] <= 1 <= ratio[1]
-    ):
-        raise ValueError(f"{where}: area_ratio must be [low, high] with 0 < low <= 1 <= high")
-    checks["area_ratio"] = tuple(ratio)
-    for key, low in (("storeys_diff", 0), ("conflict_diff", 1)):
+    for key in ("area_ratio", "proxy_area_ratio"):
+        ratio = checks[key]
+        if (
+            not isinstance(ratio, (list, tuple))
+            or len(ratio) != 2
+            or not all(_number(v) for v in ratio)
+            or not 0 < ratio[0] <= 1 <= ratio[1]
+        ):
+            raise ValueError(f"{where}: {key} must be [low, high] with 0 < low <= 1 <= high")
+        checks[key] = tuple(ratio)
+    for key, low in (("storeys_diff", 0), ("conflict_diff", 1), ("listed_rejections", 0)):
         if not isinstance(checks[key], int) or isinstance(checks[key], bool) or checks[key] < low:
             raise ValueError(f"{where}: {key} must be a whole number of at least {low}")
     for key, low, high in (("storeys_ratio", 1, 100), ("storey_height_m", 1.5, 10)):
@@ -253,10 +273,10 @@ class Facts:
         """Whether `record` plausibly describes `feature`: None when it does, else the reason it does not, as
         {reason, record, building, unit}. The checks run in this order.
 
-        - `smaller-part`: the footprint is more than `area_ratio[1]` times the record's footprint (`footprint_m2`,
-          else `floor_area_m2` over `floors`; with a floor area alone, a footprint larger than the whole floor area
-          by that factor). The record describes a part of the building, a yard building inside a block, say.
-        - `larger`: the footprint is less than `area_ratio[0]` times the record's footprint.
+        - `smaller-part`: the footprint is more than `area_ratio[1]` times the record's `footprint_m2`. When the
+          record has only a floor area, its footprint is a proxy (`floor_area_m2` over `floors`; with no `floors`, the
+          footprint may not exceed the whole floor area) and `proxy_area_ratio` is the band. The record describes a part of the building, a yard building inside a block, say.
+        - `larger`: the footprint is less than the low end of the band times the record's footprint.
         - `storeys`: the record's `floors` differ from the scene's storeys (see scene_storeys) by more than
           `storeys_diff` and by more than the factor `storeys_ratio`.
 
@@ -272,8 +292,11 @@ class Facts:
         expected = sizes.get("footprint_m2") or (
             sizes["floor_area_m2"] / floors if floors and "floor_area_m2" in sizes else None
         )
-        low, high = checks["area_ratio"]
         area = footprint_area(feature) if expected or sizes else None
+        # The footprint itself is firm; a footprint derived from the floor area is a proxy and gets the wider band.
+        proxy = "footprint_m2" not in sizes
+        low, high = checks["proxy_area_ratio" if proxy else "area_ratio"]
+        basis = "proxy" if proxy else "footprint"
         if expected:
             ratio = area / expected
             if ratio > high or ratio < low:
@@ -282,13 +305,20 @@ class Facts:
                     recorded=round(expected, 1),
                     scene=round(area, 1),
                     unit="m2",
+                    basis=basis,
                 )
         elif "floor_area_m2" in sizes and area / sizes["floor_area_m2"] > high:
-            return dict(reason="smaller-part", recorded=round(sizes["floor_area_m2"], 1), scene=round(area, 1), unit="m2")
+            return dict(
+                reason="smaller-part",
+                recorded=round(sizes["floor_area_m2"], 1),
+                scene=round(area, 1),
+                unit="m2",
+                basis=basis,
+            )
         if floors:
             found = scene_storeys(props, record["facts"]["floors"]["status"], checks["storey_height_m"])
             if found and self._storeys_differ(floors, found[0], reject=True):
-                return dict(reason="storeys", recorded=floors, scene=found[0], unit="storeys")
+                return dict(reason="storeys", recorded=floors, scene=found[0], unit="storeys", basis="storeys")
         return None
 
     def _storeys_differ(self, recorded, scene, reject=False):
@@ -367,11 +397,16 @@ class Facts:
             rejected.sort(key=lambda row: (row["id"], row["record"], row["reason"]))
             counts["rejected"] = len(rejected)
             counts["rejected_by"] = {reason: reasons[reason] for reason in REASONS if reasons[reason]}
+            counts["rejected_by_basis"] = {
+                basis: n for basis in BASES if (n := sum(1 for row in rejected if row["basis"] == basis))
+            }
             if parts := sum(1 for row in rejected if row["reason"] == "smaller-part" and row["id"] in applied):
                 counts["parts"] = parts
-            counts["rejected_records"] = rejected[:LISTED_REJECTIONS]
-            if len(rejected) > LISTED_REJECTIONS:
-                counts["rejected_unlisted"] = len(rejected) - LISTED_REJECTIONS
+            listed = self.checks["listed_rejections"]
+            if listed:
+                counts["rejected_records"] = rejected[:listed]
+            if len(rejected) > listed:
+                counts["rejected_unlisted"] = len(rejected) - listed
         return found, counts
 
     def credits(self, used):

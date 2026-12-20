@@ -184,6 +184,15 @@ def report(features, fact_records=None):
         facts=facts_metrics(features),
         fact_records=fact_records,
         conflicts=conflicts,
+        unread_finish=dict(
+            sorted(
+                Counter(
+                    fabric["facts"]["finish"]["value"]
+                    for _, fabric in decided
+                    if (fabric.get("facts") or {}).get("finish", {}).get("unread")
+                ).items()
+            )
+        ),
         review=review,
     )
 
@@ -223,16 +232,22 @@ def render(result, limit=50):
         )
     if records and records.get("rejected"):
         by = ", ".join(f"{reason} {n}" for reason, n in records.get("rejected_by", {}).items())
+        if records.get("rejected_by_basis"):
+            by += "; by basis " + ", ".join(f"{basis} {n}" for basis, n in records["rejected_by_basis"].items())
         parts = f", {records['parts']} of them parts of a building another record described" if records.get("parts") else ""
-        lines.append(f"Fact records rejected ({records['rejected']}: {by}{parts}): building, record, reference, reason, record value, scene value")
+        lines.append(f"Fact records rejected ({records['rejected']}: {by}{parts}): building, record, reference, reason, basis, record value, scene value")
         listed = records.get("rejected_records", [])
         for row in listed[:limit] if limit else listed:
             lines.append(
-                f"  {row['id']}, {row['record']}, {row.get('reference') or '-'}, {row['reason']}, "
+                f"  {row['id']}, {row['record']}, {row.get('reference') or '-'}, {row['reason']}, {row.get('basis') or '-'}, "
                 f"{row['recorded']} {row['unit']}, {row['scene']} {row['unit']}"
             )
         if limit and len(listed) > limit:
             lines.append(f"  ... and {records['rejected'] - limit} more (--limit 0 lists all)")
+    if unread := result.get("unread_finish"):
+        lines.append(
+            "Finish words no rule takes (buildings): " + ", ".join(f"{word} {n}" for word, n in unread.items())
+        )
     if conflicts := result.get("conflicts"):
         lines.append(f"Storeys conflicts ({len(conflicts)}): building, recorded storeys, scene storeys, basis, rule")
         for row in conflicts[:limit] if limit else conflicts:
