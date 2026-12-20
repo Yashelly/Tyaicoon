@@ -102,20 +102,18 @@ function lightLayer(capacity) {
     }
     positions.needsUpdate=kinds.needsUpdate=true;
   }
-  return {points,write,clock};
+  return {points,write,clock,resize(count){g.setDrawRange(0,count*slots);}};
 }
 
-function batchFor(a,lod,capacity,atlas) {
-  const geometry=airframeGeometry(a,lod);
-  const handles=[], schemes=[];
-  let dirty=false;
-  const state=new T.InstancedBufferAttribute(new Float32Array(capacity*3),3);
-  geometry.setAttribute('aircraftState',state);
+// The single-model catalogue and the mixed day use identical gear and paint shaders.
+export function aircraftMaterial(combined) {
   const material=new T.MeshStandardMaterial({map:new T.Texture(),side:T.DoubleSide,roughness:.58,metalness:.09});
   // Clip whole gear triangles for retracted gear, including the shadow pass.
   const depth=new T.MeshDepthMaterial({depthPacking:T.RGBADepthPacking,side:T.DoubleSide});
   for(const m of [material,depth]) m.onBeforeCompile=shader=>{
-    shader.vertexShader='attribute float gear; attribute vec3 aircraftState;\n'+shader.vertexShader
+    if (combined) combined(shader);
+    else shader.vertexShader='attribute vec3 aircraftState;\n'+shader.vertexShader;
+    shader.vertexShader='attribute float gear;\n'+shader.vertexShader
       .replace('#include <project_vertex>',`#include <project_vertex>
         if (gear > aircraftState.x) gl_Position = vec4(2.,2.,2.,1.);`);
     if(m===material) {
@@ -142,6 +140,16 @@ function batchFor(a,lod,capacity,atlas) {
         }`);
     }
   };
+  return {material,depth};
+}
+
+function batchFor(a,lod,capacity,atlas) {
+  const geometry=airframeGeometry(a,lod);
+  const handles=[], schemes=[];
+  let dirty=false;
+  const state=new T.InstancedBufferAttribute(new Float32Array(capacity*3),3);
+  geometry.setAttribute('aircraftState',state);
+  const {material,depth}=aircraftMaterial();
   const mesh=new T.InstancedMesh(geometry,material,capacity);
   mesh.customDepthMaterial=depth;
   mesh.count=0;
@@ -184,13 +192,15 @@ function batchFor(a,lod,capacity,atlas) {
   };
 }
 
-export function createAircraftLayer({capacity=40,catalogue=liveries,atlas=paintAtlas}={}) {
+export function createAircraftLayer({capacity=40,catalogue=liveries,atlas=paintAtlas,bodies=null,lamps=lightLayer}={}) {
   const group=new T.Group(), batches=new Map(), active=[];
-  const light=lightLayer(capacity);
+  const light=lamps(capacity);
   group.add(light.points);
+  if(bodies) group.add(bodies.mesh);
   const pivot=new T.Vector3(), rotation=new T.Euler(), q=new T.Quaternion(), unit=new T.Vector3(1,1,1);
   let night=false;
   function upload(h) {
+    if(bodies) { bodies.update(h); light.write(h); return; }
     const {batch,slot,matrix,gear,paint}=h;
     batch.mesh.setMatrixAt(slot,matrix);
     batch.mesh.instanceMatrix.needsUpdate=true;
@@ -199,6 +209,7 @@ export function createAircraftLayer({capacity=40,catalogue=liveries,atlas=paintA
     light.write(h);
   }
   function detach(h) {
+    if(bodies) { bodies.invalidate(); return; }
     const {batch,slot}=h, last=batch.handles.pop();
     if(h!==last) {
       batch.handles[slot]=last;
@@ -213,6 +224,7 @@ export function createAircraftLayer({capacity=40,catalogue=liveries,atlas=paintA
     }
   }
   function attach(h,lod) {
+    if(bodies) { h.batch=bodies.template(h.airframe,lod); bodies.invalidate(); upload(h); return; }
     const key=h.airframe.type+'/'+lod;
     if(!batches.has(key)) {
       const batch=batchFor(h.airframe,lod,capacity,atlas);
@@ -232,7 +244,7 @@ export function createAircraftLayer({capacity=40,catalogue=liveries,atlas=paintA
     if(disposed || active.length>=capacity) return null;
     const h={...lookupAircraft(type,airline,catalogue),index:active.length,matrix:new T.Matrix4(),gear:true,lights:{}};
     active.push(h);
-    light.points.geometry.setDrawRange(0,active.length*slots);
+    light.resize(active.length);
     light.points.visible=true;
     attach(h,['near','mid','far'].includes(lod)?lod:'near');
     return {
@@ -255,18 +267,20 @@ export function createAircraftLayer({capacity=40,catalogue=liveries,atlas=paintA
       setGear(down) {
         if(h.index<0) return;
         h.gear=!!down;
+        if(bodies) { bodies.update(h); return; }
         h.batch.state.setX(h.slot,Number(h.gear));
         h.batch.state.needsUpdate=true;
       },
       setLights(state) {
         if(h.index<0) return;
         h.lights=state===true?{navigation:true,beacon:true,strobe:true,landing:true,logo:true}:state||{};
+        if(bodies) { bodies.update(h); light.write(h); return; }
         h.batch.state.setZ(h.slot,h.lights.logo ? 1 : 0);
         h.batch.state.needsUpdate=true;
         light.write(h);
       },
       setLevel(level) {
-        if(h.index<0 || h.batch.lod===level || !['near','mid','far'].includes(level)) return;
+        if(h.index<0 || h.batch.lod===level || (level!=='near' && level!=='mid' && level!=='far')) return;
         detach(h); attach(h,level);
       },
       dispose() {
@@ -276,16 +290,17 @@ export function createAircraftLayer({capacity=40,catalogue=liveries,atlas=paintA
         if(last!==h) {
           active[h.index]=last;
           last.index=h.index;
+          if(bodies) bodies.update(last);
           light.write(last);
         }
         h.index=-1;
         light.points.visible=active.length>0;
-        light.points.geometry.setDrawRange(0,active.length*slots);
+        light.resize(active.length);
       }
     };
   }
   return {group,createAircraft,
-    setTime(seconds) { light.clock.value=seconds; },
+    setTime(seconds) { light.clock.value=seconds; bodies?.commit(active); },
     setNight(value) {
       night=!!value;
       for(const b of batches.values()) if(b.lod==='far') b.mesh.material.color.setScalar(night ? .42 : 1);
@@ -297,6 +312,7 @@ export function createAircraftLayer({capacity=40,catalogue=liveries,atlas=paintA
       active.length=0;
       for(const b of batches.values()) b.dispose();
       batches.clear();
+      bodies?.dispose();
       light.points.geometry.dispose();
       light.points.material.dispose();
       group.clear(); group.removeFromParent();

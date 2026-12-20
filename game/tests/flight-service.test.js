@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import * as T from 'three';
+import {airframes} from '../src/airframes.js';
+import {compileService} from '../src/flight-service.js';
+import {createFlightLayer, flightDetails} from '../src/flight-layer.js';
+import {planFlightDay,checkFlightDay} from '../src/flight-plan.js';
+
+const fixture=name=>JSON.parse(readFileSync(new URL('./fixtures/'+name+'.json',import.meta.url)));
+const schedule=fixture('flights'), airfields=fixture('flight-network');
+const block={schedule,options:{runway:'18'}};
+
+test('a clock seek traverses both halves of a turn and one parked pose',()=>{
+  const service=compileService(block,airfields);
+  const trip=service.trips[0],p={};
+  assert.equal(service.trips.length,9);
+  const m=trip.sample(43500,p);
+  assert.equal(p.phase,'parked');
+  assert.equal(p.speed,0);
+  assert.equal(p.heading,Math.PI/2);
+  const frame=airframes[m.type];
+  assert.ok(Math.abs(p.x+(.5-frame.noseGear)*frame.length-m.stand.stop[0])<1e-5);
+  assert.equal(p.z,m.stand.stop[1]);
+  const first={...p};
+  trip.sample(44160,p);
+  assert.equal(p.phase,'climb');
+  trip.sample(43500,p);
+  assert.deepEqual(p,first);
+  trip.sample(40700,p);
+  assert.equal(p.phase,'final');
+  assert.match(flightDetails(m).join(' '),/QA101.*BCS3.*To ZZQA.*12:15.*Modelled/);
+});
+
+test('same minute bank, midnight clearance and true offline weekly source slots',()=>{
+  const rows=[0,565,565,565,565,1439].map((minute,i)=>({...schedule.flights[i],minute,weekday:0}));
+  const weekly={...schedule,flights:rows,date:undefined,fields:{type:{status:'Observed'}}};
+  const options={date:schedule.date,intervalSeconds:120};
+  const plan=planFlightDay(weekly,airfields,options);
+  assert.deepEqual(plan.movements.map(m=>m.time/60),[0,562,564,566,568,1438]);
+  assert.ok(checkFlightDay(weekly,plan,options));
+  plan.movements[0].direction='departure';
+  assert.throws(()=>checkFlightDay(weekly,plan,options),/counts/);
+  const service=compileService({schedule:weekly,options},airfields);
+  assert.equal(service.plan.movements.length,6);
+});
+
+test('mixed aircraft use one bounded body buffer and one light draw, with stable pose storage',()=>{
+  const scene=new T.Scene(),camera=new T.PerspectiveCamera(54,1,.5,20000);
+  camera.position.set(200,850,0);camera.lookAt(200,0,0);
+  const layer=createFlightLayer({scene,block,airfields,profile:{name:'low'},atlas:()=>new T.Texture()});
+  layer.frame(camera,43500,false);
+  const body=scene.getObjectByName('Scheduled aircraft');
+  const g=body.geometry;
+  assert.equal(layer.stats().visible,9);
+  assert.equal(body.parent.children.length,2);
+  assert.equal(new Set(g.attributes.flightIndex.array).size,9);
+  layer.frame(camera,43501,true);
+  assert.equal(body.geometry,g);
+  layer.frame(camera,3600,true);
+  assert.equal(body.visible,false);
+  layer.frame(camera,43500,false);
+  assert.equal(layer.stats().visible,9);
+  layer.dispose();
+  assert.equal(scene.children.length,0);
+});
+
+test('unusable exits and disconnected stands do not get assigned',()=>{
+  const airport=structuredClone(airfields.airfields[0]);
+  airport.stands[0].connected=false;
+  airport.exits.unshift({...airport.exits[0],node:0,kind:'rapid',usable:false});
+  const m=planFlightDay(schedule,airport,block.options).movements[0];
+  assert.notEqual(m.stand.id,'S1');
+  assert.equal(m.exit.node,1);
+});
+
+test('a straight rollout does not swerve at a north-south heading',()=>{
+  const trip=compileService(block,airfields).trips.at(-1),p={};
+  for(let t=43200;t<43240;t+=.1) {
+    trip.sample(t,p);
+    assert.ok(Math.abs(p.x)<.001);
+  }
+});

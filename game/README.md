@@ -19,6 +19,10 @@ Open [the harbor](http://127.0.0.1:8000/?time=13:30&speed=1). The clock is local
 
 [`play`](../harness/engine.py) compiles the profile, exports tiles, stages a site in a temporary directory, builds the browser application with the chosen manifest URL and serves that site on loopback. Keep a permanent copy with `./city package harbor-tiles --engine --out ../harbor-release`. Keep the whole release together. The game expects HTTP and paths rooted at the host.
 
+## Flights in motion
+
+[Replay a service day](../docs/FLIGHT-DAY.md) from the city clock. Run `npm run build:flights` here for the fictional practice field, with approach, landing, take-off, lighting and apron cameras.
+
 ## Aircraft gallery
 
 Open `/aircraft.html` on the Vite development server to compare airframes, liveries and light phases on a synthetic apron. The normal city build excludes the catalogue. To build the [standalone gallery](../docs/AIRCRAFT.md), run `npm --prefix game run build:aircraft` from the repository root. Serve `game/output/aircraft-site` over HTTP and open `/aircraft.html`. The [paint guide](../docs/LIVERIES.md) covers airline withdrawal and checking missing codes.

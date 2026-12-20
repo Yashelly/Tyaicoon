@@ -204,13 +204,18 @@ export function atlasLayout(count,lod) {
   return {row,width,height,bytes};
 }
 
-export function paintAtlas(a, nose, schemes, lod, fin) {
+export function paintAtlas(a, nose, schemes, lod, fin, templates=null) {
   const canvas=document.createElement('canvas');
   const {row,width,height,bytes}=atlasLayout(schemes.length,lod);
   canvas.width=width;
   canvas.height=height;
   const c=canvas.getContext('2d');
-  for(const l of schemes) {
+  for(let n=0;n<schemes.length;n++) {
+    const l=schemes[n];
+    if(templates) {
+      a=templates[n].airframe;
+      ({nose,fin}=templates[n].batch.geometry.userData);
+    }
     for(let i=0;i<2;i++) {
       c.save();
       c.translate(0,i*row/2);

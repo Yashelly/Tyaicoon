@@ -1,0 +1,9 @@
+.flight-card {
+  position:fixed; z-index:90; left:50%; bottom:max(5rem,env(safe-area-inset-bottom));
+  transform:translateX(-50%); width:min(21rem,calc(100vw - 2rem)); box-sizing:border-box;
+  background:rgba(13,31,43,.96); color:#eef6fa; border:1px solid #ffffff36; padding:15px 18px;
+  border-radius:14px; box-shadow:0 6px 24px #0003; font:14px/1.5 system-ui; overflow-wrap:anywhere;
+}
+.flight-card strong { display:block; font-size:19px; color:#f1ce89 }
+.flight-card small { display:block; margin-top:7px; color:#c0d0da }
+.flight-card button { float:right; color:inherit; border:0; background:none; cursor:pointer; padding:0 7px; font:24px/1.2 system-ui }

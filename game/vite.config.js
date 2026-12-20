@@ -82,7 +82,7 @@ function startPageScript(postcard, clock) {
   return {
     name: 'start-page',
     async transformIndexHtml(html, context) {
-      if (context.path.endsWith('/aircraft.html')) return;
+      if (context.path.endsWith('/aircraft.html') || context.path.endsWith('/flight-day.html')) return;
       if (!code) {
         const root = dirname(fileURLToPath(import.meta.url));
         const configs = join(root, '..', 'configs');
@@ -152,8 +152,10 @@ export default defineConfig(({command,mode}) => {
   const initialClock = clock && {timeZone:clock.timeZone,date:clock.date,latitude:clock.latitude,longitude:clock.longitude};
   return {
     // The catalogue is a separate opt-in site. City packages only build the game.
-    ...(mode === 'aircraft' ? {publicDir:false} : {}),
-    build: mode === 'aircraft'
+    ...(['aircraft','flights'].includes(mode) ? {publicDir:false} : {}),
+    build: mode === 'flights'
+      ? {outDir:'output/flight-site',rollupOptions:{input:{flights:'flight-day.html'}}}
+      : mode === 'aircraft'
       ? {outDir:'output/aircraft-site', rollupOptions:{input:{aircraft:'aircraft.html'}}}
       : {},
     server: {host:'127.0.0.1'},

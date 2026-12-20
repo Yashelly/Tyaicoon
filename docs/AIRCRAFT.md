@@ -9,7 +9,7 @@ npm --prefix game run build:aircraft
 python3 -m http.server 8287 --bind 127.0.0.1 --directory game/output/aircraft-site
 ```
 
-The gallery needs no district, airline service, map or schedule. It is also available at `/aircraft.html` on the Vite development server. The normal city build and `./city package --engine` exclude the catalogue and its assets. Drag to orbit and scroll to zoom. Pick **Full apron** to see a column per airframe and a row per paint scheme, including neutral. This view uses mid detail for every combination, even at night. Select an individual view to compare the three levels. Pairings are illustrative. Tyaicoon has no airline affiliation. Names and marks belong to their owners.
+The gallery needs no district, airline service, map or schedule. It is also available at `/aircraft.html` on the Vite development server. The normal city build excludes the gallery. The optional [flight layer](FLIGHT-DAY.md) loads the aircraft and paint on demand for scheduled scenes. Drag to orbit and scroll to zoom. Pick **Full apron** to see a column per airframe and a row per paint scheme, including neutral. This view uses mid detail for every combination, even at night. Select an individual view to compare the three levels. Pairings are illustrative. Tyaicoon has no airline affiliation. Names and marks belong to their owners.
 
 Use `?type=B738&airline=RYR&photo=front&time=22:00&landing=true` to face a 737 with landing lights. Gallery photo presets are `side`, `quarter`, `front`, `above`, `fin` (left), `reverse` (right) and `all`. Light presets are 13:30, 18:30 and 22:00. Add `shots=1` for a fixed phase without controls, or `profile=low` or `profile=minimal` for the phone pixel ratio caps. These named photo presets apply only to the gallery. The map retains its geographic camera format.
 
@@ -77,4 +77,4 @@ Headless Chrome on Apple M4 Pro with ANGLE Metal, 390 × 844 CSS pixels at devic
 | minimal | Mid | 3 | 13,362 | 1,658,740 | 0.24 / 0.93 |
 | minimal | Far | 3 | 1,522 | 511,924 | 0.19 / 1.40 |
 
-On devices without the timer extension the report marks GPU time unavailable. These desktop measurements do not establish physical phone performance or a mixed-airport frame budget. Independent expert recognition and live flight integration remain unverified. Propellers and rotors are parked. A scheduler and distance policy belong to the flight driver.
+On devices without the timer extension the report marks GPU time unavailable. These desktop measurements do not establish physical phone performance or a mixed-airport frame budget. Independent expert recognition and live flight integration remain unverified. Propellers and rotors are parked. The optional service-day driver supplies scheduling and distance policies.
