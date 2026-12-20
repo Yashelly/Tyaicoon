@@ -15,6 +15,7 @@ export function flightDetails(m) {
   if(m.status?.airline==='Estimated'||m.status?.airline==='Derived') estimates.push('carrier');
   if(m.visualType && m.visualType!==m.type) estimates.push(m.visualType+' stand-in');
   if(m.standReason) estimates.push(m.standReason);
+  if(m.unassigned_service) estimates.push('hourly sample without a service number');
   const title=m.flight_number||m.callsign||(arrival?'Arrival':'Departure');
   return [title,(labels||'Carrier unknown')+' · '+m.type,
     (arrival?'From ':'To ')+(m.other_airport||m.other_iata||'unknown')+' · '+

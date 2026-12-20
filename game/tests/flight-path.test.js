@@ -92,6 +92,9 @@ test('type aliases use shared model families and rotorcraft cannot enter a runwa
     assert.equal(flightAirframe(alias), flightAirframe(model));
     assert.equal(arrivalFinalSeconds(alias), arrivalFinalSeconds(model));
   }
+  assert.equal(flightSpeeds('A19N'),flightSpeeds('A319'));
+  assert.equal(flightSpeeds('A21N'),flightSpeeds('A321'));
+  assert.ok(flightSpeeds('A21N').rotation>flightSpeeds('A20N').rotation);
   assert.ok(flightSpeeds('AT72').approach < 57);
   assert.ok(flightSpeeds('A333').approach < 73);
   assert.ok(flightSpeeds('B789').approach > flightSpeeds('A333').approach);

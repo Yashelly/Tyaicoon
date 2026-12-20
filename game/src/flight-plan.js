@@ -227,10 +227,10 @@ function pairRows(rows, minimum) {
   for (const r of rows) r.pair = null;
   for (let i = 0; i < rows.length; i++) {
     const a = rows[i];
-    if (a.direction !== 'arrival' || !a.airline) continue;
+    if (a.direction !== 'arrival' || !a.airline || a.unassigned_service) continue;
     for (let j = i + 1; j < rows.length; j++) {
       const d = rows[j];
-      if (d.direction === 'departure' && d.pair === null && d.airline === a.airline
+      if (d.direction === 'departure' && !d.unassigned_service && d.pair === null && d.airline === a.airline
           && d.sizeClass === a.sizeClass && d.time - a.time >= minimum) {
         a.pair = j; d.pair = i; a.visualType=a.type; d.visualType=a.type; break;
       }

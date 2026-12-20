@@ -181,3 +181,11 @@ test('short taxi turnarounds are split and stand shortages reported', () => {
   assert.ok(p.issues.some(i=>i.kind==='stand overflow'));
   assert.equal(checkFlightDay(s,p,{minimumTurnSeconds:0}),true);
 });
+
+test('a count-only sample cannot establish a turnaround identity',()=>{
+  const s=schedule([flight(600,'arrival',{unassigned_service:true}),flight(660,'departure')]);
+  const plan=planFlightDay(s,field());
+  assert.equal(plan.movements.length,2);
+  assert.ok(plan.movements.every(r=>r.pair===null));
+  assert.equal(checkFlightDay(s,plan),true);
+});

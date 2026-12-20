@@ -99,6 +99,7 @@ function cleanSchedule(raw) {
     ]) if (row[key] != null && (typeof row[key] !== 'string' || !pattern.test(row[key])))
       throw Error('Invalid flight field ' + key);
     const f = scalars(pick(row, flightKeys.filter(k => k !== 'other_position')), flightKeys);
+    if (row.unassigned_service===true) f.unassigned_service=true;
     if (row.other_position != null) f.other_position = position(row.other_position);
     if (row.status && typeof row.status === 'object') {
       f.status = {};

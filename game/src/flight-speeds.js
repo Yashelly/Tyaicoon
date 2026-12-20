@@ -34,10 +34,8 @@ export function flightSpeeds(type) {
   const key=code(type);
   if(rotor(key)) return null;
   const id=Object.hasOwn(aliases,key)?aliases[key]:key;
+  if(id==='A319S' || id==='A320S' || id==='A321S') return profiles[id.slice(0,4)];
   if(Object.hasOwn(profiles,id)) {
-    if(id.startsWith('A319')) return profiles.A319;
-    if(id.startsWith('A320')) return profiles.A320;
-    if(id.startsWith('A321')) return profiles.A321;
     if(id==='A333' && /^(A35|A38|B7[478]|B77)/.test(key)) return profiles.WIDE;
     return profiles[id];
   }
