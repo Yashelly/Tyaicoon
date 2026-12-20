@@ -44,6 +44,10 @@ export const PROFILES = Object.freeze({
     vehicleFarCapacity: 512,          // cars drawn as far boxes, per body family
     transitNearCapacity: 16,          // scheduled vehicles drawn as full models; farther ones as far boxes
     liveTransitMinInterval: 0,        // live vehicle positions polled at most this often (s; 0: the scene's interval)
+    // A still camera (unmoved for afterMs) redraws the scenery that animates on its own (water, fountains, fades, far
+    // traffic boxes) at most every nearMs within nearMetres of its target, every farMs beyond; vehicles and a moving
+    // camera every road tick (40 ms). main.js.
+    idleFrames: Object.freeze({afterMs: 1500, nearMetres: 300, nearMs: 50, farMs: 100}),
     leanTiles: false,                 // drop CPU copies only Survey reads (height-mode colours)
     airfieldLights: 12000,            // airfield lights drawn at most, one draw call whatever the airfield (airfield-lights.js)
     traffic: true,                    // road traffic simulation and vehicles
@@ -61,6 +65,7 @@ export const PROFILES = Object.freeze({
   low: Object.freeze({
     name: 'low',
     liveTransitMinInterval: 30,
+    idleFrames: Object.freeze({afterMs: 1000, nearMetres: 300, nearMs: 66, farMs: 125}),
     pixelRatioMax: 1.5,
     loadRadius: Object.freeze({min: 1200, perDistance: 3, max: 4000}),
     // ?detailRadius=short (main.js): with the city massing drawn, the detailed tiles only near the camera and no HLOD
@@ -105,6 +110,7 @@ export const PROFILES = Object.freeze({
   minimal: Object.freeze({
     name: 'minimal',
     liveTransitMinInterval: 30,
+    idleFrames: Object.freeze({afterMs: 1000, nearMetres: 300, nearMs: 66, farMs: 125}),
     pixelRatioMax: 1,
     loadRadius: Object.freeze({min: 800, perDistance: 2, max: 2500}),
     massingDetail: Object.freeze({loadRadius: Object.freeze({min: 600, perDistance: 1, max: 1200}), maxParentLevel: 0}),
