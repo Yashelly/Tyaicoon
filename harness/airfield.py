@@ -14,6 +14,8 @@ An area with `airfield` in its configuration adds, before any other mapped surfa
   - on each runway a dashed centre line, side stripes and threshold bars (`airfield-way-ID-markings`);
   - the designation at each end, read from `ref` ("09L/27R"): two numerals and an optional letter, 9 m high, 12 m
     beyond the threshold bars and upright for a pilot on approach (`-designators`);
+  - only on paved runways (grass and dirt get the surface and nothing else; a closed way is an area, surface only), and each
+    marking only where it fits between the thresholds: bars need 72 m, the designations about 126 m, and:
   - on paved runways with a landing distance of at least 1,200 m, the aiming point (`-aiming-point`) and the
     touchdown zone pairs (`-touchdown-zone`), sized by AIMING_POINT_TABLE and TDZ_PAIRS (groups of 3, 3, 2, 2, 1, 1 stripes);
   - at a displaced threshold, the threshold bars and everything after them move along the runway and the
@@ -113,35 +115,39 @@ HOLD_LINE_M, HOLD_DASH_M, HOLD_RUNWAY_RANGE_M = .3, 1.5, 400.0
 # swings between 30 and 80 percent coverage from texel to texel and breaks into dots (measured: 0.6 m peaks 0.29 to
 # 0.80, 1.25 m never under 0.85). The straight line and the arcs share the width, so they read as one line.
 YELLOW_LINE_M = 1.25
-# The game rasterises one scene at min(1.6, 2048 / extent) px/m (game/src/tile-build.js tileInfo), so a standalone scene
-# wider than 1,280 m has a coarser texel, and the 1.25 m line is then barely more than one texel and beads again. The
-# line takes two texels of the density the game will use for the area's bbox (a merged city bundle uses 1.6 px/m, for
-# which this is never wider than the constant); `airfield.raster_px_per_m` overrides the density.
-RASTER_MAX_PX_PER_M, RASTER_MAX_PX = 1.6, 2048
-WHITE_LINE_TEXELS = .9 / .625     # 1.44 texels: the 0.9 m stripe at 1.6 px/m, which holds
+MIN_PIECE_M = .05           # a stretch of line shorter than this is not drawn (a degenerate paint piece)
+HEADING_SPAN_M = 50.0       # the end headings of a runway are read over this length from the end, not from the first segment
+# Runway centre dashes and side stripes: the standard's 0.9 m, 1.44 texels of the 1.6 px/m raster a merged city uses.
+WHITE_LINE_M = .9
+# A standalone scene wider than 1,280 m is rasterised more coarsely (game/src/tile-build.js tileInfo: min(1.6, 2048 /
+# extent) px/m) and its thin lines may bead; widths do not follow the area's size. An area that is built only as such a
+# scene can opt in with `airfield.raster_px_per_m`: the lines then take two texels (yellow) and 1.44 texels (white).
+WHITE_LINE_TEXELS = WHITE_LINE_M / .625
 
 
 def raster_texel_m(context, to_metric, config):
-    """Metres per texel of the game's parcel raster for the area (None when the extent is unknown)."""
+    """Metres per texel of the game's parcel raster as the area declares it with `airfield.raster_px_per_m`; None when
+    it does not (the default), so nothing depends on the size of the area."""
     density = config.get("raster_px_per_m")
-    bbox = getattr(context, "bbox", None)
-    if density is None and bbox:
-        (x0, y0), (x1, y1) = to_metric(bbox[0], bbox[1]), to_metric(bbox[2], bbox[3])
-        density = min(RASTER_MAX_PX_PER_M, RASTER_MAX_PX / max(abs(x1 - x0), abs(y1 - y0), 1.0))
-    return 1.0 / density if density else None
+    if density is None:
+        return None
+    if isinstance(density, bool) or not isinstance(density, (int, float)) or not math.isfinite(density) or density <= 0:
+        raise ValueError(f"airfield.raster_px_per_m must be a positive number of pixels per metre, got {density!r}")
+    return 1.0 / density
 
 
 def yellow_line_width(context, to_metric, config):
-    """Width in metres of the yellow centre line and its arcs: two texels of the game's parcel raster, at least YELLOW_LINE_M."""
+    """Width in metres of the yellow centre line and its arcs: YELLOW_LINE_M, or two texels where the area declares a
+    coarser raster."""
     texel = raster_texel_m(context, to_metric, config)
     return max(YELLOW_LINE_M, 2.0 * texel) if texel else YELLOW_LINE_M
 
 
 def white_line_width(context, to_metric, config):
-    """Width of the runway centre dashes and side stripes: 0.9 m (Annex 14), or WHITE_LINE_TEXELS texels where the
-    raster is coarser than the 0.625 m texel the 0.9 m was chosen for (the same beading as the yellow line)."""
+    """Width of the runway centre dashes and side stripes: WHITE_LINE_M, or WHITE_LINE_TEXELS texels where the area
+    declares a coarser raster."""
     texel = raster_texel_m(context, to_metric, config)
-    return max(.9, WHITE_LINE_TEXELS * texel) if texel else .9
+    return max(WHITE_LINE_M, WHITE_LINE_TEXELS * texel) if texel else WHITE_LINE_M
 
 
 ARC_SAGITTA_M = .03        # how far a chord of a drawn arc may lie inside the true circle
@@ -153,24 +159,52 @@ def _line(element, nodes, to_metric):
         return None
     if not coords or len(coords) < 2:
         return None
-    return LineString([to_metric(x, y) for x, y in coords])
+    line = LineString([to_metric(x, y) for x, y in coords])
+    return line if line.length >= MIN_PIECE_M else None            # two identical nodes are no line
+
+
+def _valid_area(polygon):
+    """The polygon made valid, or None when it encloses no area."""
+    if not polygon.is_valid:
+        polygon = polygon.buffer(0)
+    return None if polygon.is_empty or polygon.area <= 0 else polygon
+
+
+def _piece(line, start, end):
+    """The stretch of `line` between two distances, or None where it is shorter than MIN_PIECE_M (substring would
+    return a Point, which has no offset)."""
+    start, end = max(0.0, start), min(line.length, end)
+    if end - start < MIN_PIECE_M:
+        return None
+    piece = substring(line, start, end)
+    return piece if piece.geom_type == "LineString" and piece.length >= MIN_PIECE_M else None
 
 
 def _dashes(line, dash, gap, width, start=0.0, end=None):
     end = line.length if end is None else end
     pieces, s = [], start
     while s + dash <= end:
-        pieces.append(substring(line, s, s + dash).buffer(width / 2, cap_style="flat"))
+        piece = _piece(line, s, s + dash)
+        if piece is not None:
+            pieces.append(piece.buffer(width / 2, cap_style="flat"))
         s += dash + gap
     return pieces
 
 
 def _offset_stripe(line, offset, width, start, end):
     # The distance is positive for either side: a negative one with "right" would land on the left again.
+    if line.length < MIN_PIECE_M:
+        return []
     side = line.parallel_offset(abs(offset), "left" if offset > 0 else "right")
     if side.is_empty or side.geom_type != "LineString":
         return []
-    return [substring(side, start, min(end, side.length)).buffer(width / 2, cap_style="flat")]
+    piece = _piece(side, start, min(end, side.length))
+    return [] if piece is None else [piece.buffer(width / 2, cap_style="flat")]
+
+
+def _edge_offset(runway_width, line_width):
+    """Offset of a side stripe from the centre line: it keeps a 0.55 m gap to the runway edge."""
+    return runway_width / 2 - .55 - line_width / 2
 
 
 def _threshold(line, width_m, at_start, shift=0.0):
@@ -180,7 +214,9 @@ def _threshold(line, width_m, at_start, shift=0.0):
     length = line.length
     first, last = THRESHOLD_FIRST_M + shift, THRESHOLD_FIRST_M + THRESHOLD_LENGTH_M + shift
     s0, s1 = (first, last) if at_start else (length - last, length - first)
-    piece = substring(line, s0, s1)
+    piece = _piece(line, s0, s1)
+    if piece is None:
+        return []
     for k in range(8):
         for sign in (1, -1):
             off = sign * (3.0 + 1.8 * 2 * k + .9)
@@ -321,7 +357,8 @@ def _displaced_marks(dline, width_m):
     """Transverse bar at the threshold (the end of `dline`, which runs from the runway end to the threshold) and
     arrows along the displaced stretch, heads towards the threshold."""
     length = dline.length
-    mark = [substring(dline, max(0.0, length - TRANSVERSE_BAR_M), length).buffer((width_m - 3.0) / 2, cap_style="flat")]
+    bar = _piece(dline, length - TRANSVERSE_BAR_M, length)
+    mark = [] if bar is None else [bar.buffer((width_m - 3.0) / 2, cap_style="flat")]
     tip = length - THRESHOLD_FIRST_M
     while tip - ARROW_LENGTH_M >= THRESHOLD_FIRST_M - 1e-6:
         tail = tip - ARROW_LENGTH_M
@@ -332,6 +369,23 @@ def _displaced_marks(dline, width_m):
         mark.extend(_frame_transform(g, (origin.x, origin.y), along) for g in local)
         tip -= ARROW_PITCH_M
     return mark
+
+
+def _facing(line, at_start):
+    """Unit direction a landing aircraft travels at an end of the runway line, read over the first or last HEADING_SPAN_M
+    (or half the line), so that a small jog at the end node does not turn the designation."""
+    span = min(HEADING_SPAN_M, line.length / 2)
+    a, b = (line.interpolate(0.0), line.interpolate(span)) if at_start else (line.interpolate(line.length), line.interpolate(line.length - span))
+    return _unit(b.x - a.x, b.y - a.y)
+
+
+def _zone_stripes(a, b, width_m, line, anchor, sign, middle, gap, reference, runway_width, count=1, between=0.0):
+    """Stripes between a and b m past the threshold at `anchor` (distance along the line, `sign` the way into the
+    runway), none reaching past the middle of the runway."""
+    s0, s1 = sorted((anchor + sign * a, anchor + sign * b))
+    if (anchor + sign * b - middle) * sign > 0:
+        return []
+    return _rectangles(line, [(s0, s1)], gap / 2, width_m, runway_width, count, between, reference)
 
 
 def _paved(tags):
@@ -373,17 +427,38 @@ def _displacements(runways, config):
                         oriented = LineString(pts if q is pair[1] else pts[::-1])
                         ends[mkey][index] = dict(shift=0.0, line=oriented, source=f"way {key} (runway=displaced_threshold)")
     by_id = {r[0]: r for r in runways}
-    for key, value in (config.get("displaced_thresholds_m") or {}).items():
+    for key, pair in _configured_displacements(config).items():
         if key not in by_id:
             continue
         main = by_id[key][1]
-        for index, metres in enumerate(value):
-            if float(metres) >= DISPLACED_MIN_M and float(metres) < main.length / 2:
-                piece = substring(main, 0, float(metres)) if index == 0 else substring(main, main.length - float(metres), main.length).reverse()
-                ends[key][index] = dict(shift=float(metres), line=piece, source="airfield.displaced_thresholds_m")
-            else:
-                ends[key][index] = None
+        for index, metres in enumerate(pair):
+            if metres >= DISPLACED_MIN_M and metres < main.length / 2:
+                piece = _piece(main, 0, metres) if index == 0 else _piece(main, main.length - metres, main.length)
+                if piece is not None:
+                    ends[key][index] = dict(shift=metres, line=piece if index == 0 else piece.reverse(),
+                                            source="airfield.displaced_thresholds_m")
+                    continue
+            ends[key][index] = None
     return ends, consumed
+
+
+def _configured_displacements(config):
+    """{way id: (metres at the first node, metres at the last node)} from `airfield.displaced_thresholds_m`, each value
+    a pair of non-negative numbers; anything else is one error naming the key and the way."""
+    table = config.get("displaced_thresholds_m")
+    if table is None:
+        return {}
+    if not isinstance(table, dict):
+        raise ValueError(f"airfield.displaced_thresholds_m must map way ids to [first end, last end] in metres, got {table!r}")
+    out = {}
+    for key, value in table.items():
+        ok = (isinstance(value, (list, tuple)) and len(value) == 2 and
+              all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0 for v in value))
+        if not ok:
+            raise ValueError(f"airfield.displaced_thresholds_m for way {key}: expected [metres at the first node, metres at "
+                             f"the last node] as two non-negative numbers, got {value!r}")
+        out[str(key)] = (float(value[0]), float(value[1]))
+    return out
 
 
 def _holding_paint(holding, nodes, to_metric, taxiways, runway_polygons, runway_lines):
@@ -489,7 +564,7 @@ def _junctions(lines):
                         if other["line"].distance(e) <= other["width"] / 2 + 3.0:
                             found.append((_meeting(short, end, other), {short_i: end, other_i: None}))
     clusters = []
-    for point, who in sorted(found, key=lambda f: (round(f[0][0], 3), round(f[0][1], 3), sorted(f[1].items(), key=str))):
+    for point, who in sorted(found, key=lambda f: (round(f[0][0], 3), round(f[0][1], 3), sorted((i, -1 if m is None else m) for i, m in f[1].items()))):
         for cluster in clusters:
             if math.hypot(cluster[0][0] - point[0], cluster[0][1] - point[1]) <= JUNCTION_MERGE_M:
                 for index, mode in who.items():
@@ -651,8 +726,7 @@ def airfield_surfaces(context, document, to_metric, holding=None):
         return []
     nodes, ways, relations = document
     yellow_width = yellow_line_width(context, to_metric, config)
-    stripe = white_line_width(context, to_metric, config)
-    edge = lambda w: w / 2 - .55 - stripe / 2       # the stripe keeps its .55 m gap to the runway edge
+    white_width = white_line_width(context, to_metric, config)
     out, runway_shapes, taxiway_lines, taxiway_cover = [], [], [], {}
     for key, way in sorted(ways.items()):
         tags = _tags(way)
@@ -667,7 +741,9 @@ def airfield_surfaces(context, document, to_metric, holding=None):
                 continue
             if not coords or coords[0] != coords[-1] or len(coords) < 4:
                 continue
-            poly = Polygon([to_metric(x, y) for x, y in coords])
+            poly = _valid_area(Polygon([to_metric(x, y) for x, y in coords]))
+            if poly is None:
+                continue                                     # collinear or self-touching nodes enclose nothing
             cover = RUNWAY_COVER.get(tags.get("surface"), config.get("apron_cover", "concrete"))
             out.append((f"airfield-way-{key}", dict(cover=cover, materialStatus="Observed" if tags.get("surface") else "Estimated",
                         geometryStatus="Observed", sourceTag="aeroway=apron", sourceUrl=url), poly, PRIORITY["apron"]))
@@ -675,17 +751,23 @@ def airfield_surfaces(context, document, to_metric, holding=None):
         line = _line(way, nodes, to_metric)
         if line is None:
             continue
+        closed = kind == "runway" and line.coords[0] == line.coords[-1] and len(line.coords) >= 4
         width = length_m(tags.get("width"))
         wstatus = "Observed"
         if not width:
             width = float(config.get("taxiway_width_m", 18) if kind == "taxiway" else config.get("runway_width_m", 45))
             wstatus = "Estimated"
         cap = "flat" if kind == "runway" else "round"
-        poly = line.buffer(width / 2, cap_style=cap, join_style="round")
+        # A runway drawn as a closed way is an area: its ring is the surface, with no centre line to paint on.
+        poly = _valid_area(Polygon(line)) if closed else line.buffer(width / 2, cap_style=cap, join_style="round")
+        if poly is None:
+            continue
         cover = RUNWAY_COVER.get(tags.get("surface"), "asphalt")
         out.append((f"airfield-way-{key}", dict(cover=cover, materialStatus="Observed" if tags.get("surface") else "Estimated",
                     geometryStatus=f"Derived (centre line buffered by {width:g} m, width {wstatus})", sourceTag=f"aeroway={kind}",
                     sourceUrl=url), poly, PRIORITY[kind]))
+        if closed:
+            continue
         (runway_shapes if kind == "runway" else taxiway_lines).append((key, line, width, tags) if kind == "runway" else (key, line, width))
         if kind == "taxiway":
             taxiway_cover[key] = cover
@@ -770,28 +852,33 @@ def airfield_surfaces(context, document, to_metric, holding=None):
         ends, consumed = _displacements(runway_shapes, config)
         out = [row for row in out if row[0] not in {f"airfield-way-{k}" for k in consumed}]
         for key, line, width, tags in runway_shapes:
-            if tags.get("runway") == "displaced_threshold":
-                continue                                  # a displaced stretch carries the arrows of its runway
-            length, coords = line.length, list(line.coords)
+            if tags.get("runway") == "displaced_threshold" or not _paved(tags):
+                continue                                  # a displaced stretch carries the arrows of its runway; grass and dirt get no paint
+            length = line.length
             shifts = [e["shift"] if e else 0.0 for e in ends[key]]
             threshold = [shifts[0], length - shifts[1]]
-            facing = [_unit(coords[1][0] - coords[0][0], coords[1][1] - coords[0][1]),
-                      _unit(coords[-2][0] - coords[-1][0], coords[-2][1] - coords[-1][1])]
+            usable = threshold[1] - threshold[0]          # between the thresholds
+            if usable < MIN_PIECE_M:
+                continue
+            facing = [_facing(line, True), _facing(line, False)]
             headings = [math.degrees(math.atan2(d[0], d[1])) % 360.0 for d in facing]
             names = designators(tags.get("ref"), *headings)
             first = THRESHOLD_FIRST_M + THRESHOLD_LENGTH_M + DESIGNATOR_GAP_M
             designation, clear = [], [60.0, 60.0]
             if names:
-                for end in (0, 1):
-                    local, top = _designation(names[end], width, first)
-                    at = line.interpolate(threshold[end])
-                    designation.append(_frame_transform(local, (at.x, at.y), facing[end]))
-                    clear[end] = max(60.0, top + CENTRE_LINE_GAP_M)
-            white = _dashes(line, 30.0, 20.0, stripe, start=threshold[0] + clear[0], end=threshold[1] - clear[1])
-            white += _offset_stripe(line, edge(width), stripe, 0, length) + _offset_stripe(line, -edge(width), stripe, 0, length)
-            white += _threshold(line, width, True, shifts[0]) + _threshold(line, width, False, shifts[1])
+                drawn = [_designation(names[end], width, first) for end in (0, 1)]
+                if drawn[0][1] + drawn[1][1] + CENTRE_LINE_GAP_M <= usable:      # both fit between the thresholds with clearance
+                    for end in (0, 1):
+                        at = line.interpolate(threshold[end])
+                        designation.append(_frame_transform(drawn[end][0], (at.x, at.y), facing[end]))
+                        clear[end] = max(60.0, drawn[end][1] + CENTRE_LINE_GAP_M)
+            white = _dashes(line, 30.0, 20.0, white_width, start=threshold[0] + clear[0], end=threshold[1] - clear[1])
+            white += _offset_stripe(line, _edge_offset(width, white_width), white_width, 0, length)
+            white += _offset_stripe(line, -_edge_offset(width, white_width), white_width, 0, length)
+            if usable >= 2 * (THRESHOLD_FIRST_M + THRESHOLD_LENGTH_M):                    # the two sets of bars must not overlap
+                white += _threshold(line, width, True, shifts[0]) + _threshold(line, width, False, shifts[1])
             paint("markings", "ICAO Annex 14 centre line, side stripes and threshold bars", white, key=key)
-            if names:
+            if designation:
                 paint("designators", f"ICAO Annex 14 5.2.2 runway designation from ref={tags.get('ref')}: {names[0]}/{names[1]}, "
                       f"{NUMERAL_HEIGHT_M * _numeral_scale(width):g} m characters", designation, key=key)
             middle = (threshold[0] + threshold[1]) / 2
@@ -800,22 +887,17 @@ def airfield_surfaces(context, document, to_metric, holding=None):
                 landing = length - shifts[end]
                 sign = 1 if end == 0 else -1
                 row = _table_row(AIMING_POINT_TABLE, landing)
-                if row is None or not _paved(tags) or landing < MARKING_MIN_LENGTH_M:
+                if row is None or landing < MARKING_MIN_LENGTH_M:
                     continue
-                _, begin, size, stripe, gap = row
-
-                def stripes(a, b, width_m, count=1, between=0.0, end=end, sign=sign):
-                    """Stripes between a and b m past the threshold, none reaching past the middle of the runway."""
-                    s0, s1 = sorted((threshold[end] + sign * a, threshold[end] + sign * b))
-                    far = threshold[end] + sign * b
-                    return [] if (far - middle) * sign > 0 else _rectangles(line, [(s0, s1)], gap / 2, width_m, width, count, between, stripe)
-
-                aiming += stripes(begin, begin + size, stripe)
+                _, begin, size, aim_width, aim_gap = row
+                where = dict(line=line, anchor=threshold[end], sign=sign, middle=middle, gap=aim_gap, reference=aim_width,
+                             runway_width=width)
+                aiming += _zone_stripes(begin, begin + size, aim_width, **where)
                 for k, count in enumerate(_table_row(TDZ_PAIRS, landing)[1], 1):
                     a, b = k * TDZ_SPACING_M, k * TDZ_SPACING_M + TDZ_LENGTH_M
                     if a < begin + size + TDZ_KEEP_CLEAR_M and b > begin - TDZ_KEEP_CLEAR_M:
                         continue                      # on or beside the aiming point
-                    zones += stripes(a, b, TDZ_WIDTH_M, count, TDZ_BETWEEN_M)
+                    zones += _zone_stripes(a, b, TDZ_WIDTH_M, count=count, between=TDZ_BETWEEN_M, **where)
             paint("aiming-point", "ICAO Annex 14 5.2.5 aiming point, table by landing distance (AIMING_POINT_TABLE)", aiming, key=key)
             paint("touchdown-zone", "ICAO Annex 14 5.2.6 touchdown zone groups of stripes at 150 m (TDZ_PAIRS)", zones, key=key)
             displaced = []
@@ -824,7 +906,8 @@ def airfield_surfaces(context, document, to_metric, holding=None):
                     displaced += _displaced_marks(info["line"], width)
                     if not info["shift"]:             # a way that continues the runway: it has no stripes of its own
                         dl = info["line"]
-                        displaced += _offset_stripe(dl, edge(width), stripe, 0, dl.length) + _offset_stripe(dl, -edge(width), stripe, 0, dl.length)
+                        displaced += _offset_stripe(dl, _edge_offset(width, white_width), white_width, 0, dl.length)
+                        displaced += _offset_stripe(dl, -_edge_offset(width, white_width), white_width, 0, dl.length)
             sources = ", ".join(e["source"] for e in ends[key] if e)
             paint("displaced-threshold", f"ICAO Annex 14 5.2.4 displaced threshold bar and arrows from {sources}", displaced, key=key)
         white = union_all([row[2] for row in out if row[1].get("cover") == "marking"] or [Polygon()])
@@ -833,14 +916,14 @@ def airfield_surfaces(context, document, to_metric, holding=None):
         for arc, (bi, bj), point, _, tangent in arcs:
             for b, other in ((bi, bj), (bj, bi)):
                 if b["kind"] == "taxiway" and other["kind"] == "runway":
-                    cuts.setdefault(b["key"], []).append(union_all(runway_polys).intersection(Point(point).buffer(other["width"])))
+                    cuts.setdefault(b["key"], []).append(union_all(runway_polys))      # the whole runway, however oblique the taxiway
                     # The arc replaces the straight line from the junction to its tangent point on the taxiway.
                     reach = LineString([point, (point[0] + b["d"][0] * tangent, point[1] + b["d"][1] * tangent)])
                     cuts[b["key"]].append(reach.buffer(yellow_width, cap_style="flat"))
         yellow = []
         for key, line, _ in taxiway_lines:
-            stripe = line.buffer(yellow_width / 2, cap_style="flat")
-            yellow.append(stripe.difference(union_all(cuts[key])) if key in cuts else stripe)
+            band = line.buffer(yellow_width / 2, cap_style="flat")
+            yellow.append(band.difference(union_all(cuts[key])) if key in cuts else band)
         if yellow:
             out.append(("airfield-taxiway-markings", dict(cover="marking_yellow", materialStatus=status, geometryStatus=status,
                         sourceTag="aeroway=taxiway", sourceUrl="https://www.openstreetmap.org/"),

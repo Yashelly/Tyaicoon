@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import math
+import random
 import unittest
 import xml.etree.ElementTree as ET
 from types import SimpleNamespace
@@ -240,12 +241,15 @@ class RunwayPaintTest(SceneHelpers):
         stripes = self.groups(zone, 1000)[150.0]
         self.assertTrue(all(b[0] - a[1] > 1.4 for a, b in zip(stripes, stripes[1:])))
 
-    def test_short_or_unpaved_runways_get_designators_only(self):
-        for length, tags in ((1000, {}), (1199, {}), (3000, dict(surface="grass"))):
-            out = self.scene([(10, [(0, 0), (0, length)], dict(aeroway="runway", width="30", ref="01/19", **{"surface": "asphalt", **tags}))])
+    def test_short_runways_get_designators_only_and_unpaved_ones_no_paint(self):
+        for length in (1000, 1199):
+            out = self.scene([(10, [(0, 0), (0, length)], dict(aeroway="runway", width="30", ref="01/19", surface="asphalt"))])
             self.assertIn("airfield-way-10-designators", out, length)
-            self.assertNotIn("airfield-way-10-aiming-point", out, (length, tags))
-            self.assertNotIn("airfield-way-10-touchdown-zone", out, (length, tags))
+            self.assertNotIn("airfield-way-10-aiming-point", out, length)
+            self.assertNotIn("airfield-way-10-touchdown-zone", out, length)
+        for surface in ("grass", "dirt", "gravel", "unpaved"):
+            out = self.scene([(10, [(0, 0), (0, 3000)], dict(aeroway="runway", width="30", ref="01/19", surface=surface))])
+            self.assertEqual(sorted(out), ["airfield-way-10"], surface)         # the surface and nothing else
         out = self.scene([self.runway([(0, 0), (0, 1200)], "01/19")])
         self.assertIn("airfield-way-10-aiming-point", out)                      # 1,200 m is the first paved length with them
         self.assertEqual(len(out["airfield-way-10-touchdown-zone"][1].geoms), 16)   # groups of 3 at 150 m and 1 at 450 m (300 m is the aiming point), both sides, both ends
@@ -586,35 +590,27 @@ class JunctionTest(SceneHelpers):
         # (game/src/land-cover.js AIRFIELD_BLEED_PX), not from a gap: the parcels are disjoint and cover the union.
         self.assertAlmostEqual(sum(v.area for v in visible), merged.area, delta=.05)
 
-    def test_yellow_line_is_two_texels_of_the_raster_the_game_will_use(self):
+    def test_line_widths_are_fixed_unless_the_area_declares_a_raster(self):
         ident = lambda x, y: (x, y)
-        wide = SimpleNamespace(bbox=(0, 0, 2200, 800))             # one scene, 2,200 m: min(1.6, 2048 / 2200) = 0.93 px/m
-        self.assertAlmostEqual(yellow_line_width(wide, ident, {}), 2 * 2200 / 2048, places=6)
-        self.assertEqual(yellow_line_width(SimpleNamespace(bbox=(0, 0, 900, 700)), ident, {}), YELLOW_LINE_M)   # 1.6 px/m: 1.25 m
-        self.assertEqual(yellow_line_width(SimpleNamespace(), ident, {}), YELLOW_LINE_M)                        # no bbox
-        self.assertAlmostEqual(yellow_line_width(wide, ident, {"raster_px_per_m": 0.5}), 4.0)
+        for context in (SimpleNamespace(bbox=(0, 0, 3000, 800)), SimpleNamespace(bbox=(0, 0, 900, 700)), SimpleNamespace()):
+            self.assertEqual(yellow_line_width(context, ident, {}), YELLOW_LINE_M)      # the area's size does not matter
+            self.assertEqual(white_line_width(context, ident, {}), .9)
+        context = SimpleNamespace()
+        self.assertAlmostEqual(yellow_line_width(context, ident, {"raster_px_per_m": 0.5}), 4.0)       # opt-in: two texels
+        self.assertAlmostEqual(white_line_width(context, ident, {"raster_px_per_m": 0.5}), .9 / .625 * 2)
+        self.assertEqual(yellow_line_width(context, ident, {"raster_px_per_m": 1.6}), YELLOW_LINE_M)
+        for bad in (0, -1, "1.6", True):
+            with self.assertRaises(ValueError):
+                yellow_line_width(context, ident, {"raster_px_per_m": bad})
 
-    def test_white_lines_widen_with_a_coarse_raster_and_stay_inside_the_runway(self):
-        ident = lambda x, y: (x, y)
-        wide = SimpleNamespace(bbox=(0, 0, 2200, 800))
-        self.assertAlmostEqual(white_line_width(wide, ident, {}), .9 / .625 * 2200 / 2048, places=6)
-        self.assertEqual(white_line_width(SimpleNamespace(bbox=(0, 0, 900, 700)), ident, {}), .9)
-        context = SimpleNamespace(config=dict(airfield={"markings": True}), bbox=(0, 0, 2200, 800))
+    def test_a_wide_area_draws_the_same_paint_as_a_small_one(self):
         runway = self.runway([(0, 0), (0, 2000)], "01/19", wid=10)
-        nodes, ways, n = {}, {}, 0
-        for wid, points, tags in [runway]:
-            refs = []
-            for point in points:
-                n += 1
-                nodes[str(1000 + n)] = point
-                refs.append(1000 + n)
-            ways[str(wid)] = way(wid, refs, **tags)
-        rows = {fid: poly for fid, _, poly, _ in airfield_surfaces(context, (nodes, ways, {}), ident)}
-        body = box(-self.WIDTH / 2, 0, self.WIDTH / 2, 2000)
-        self.assertLess(rows["airfield-way-10-markings"].difference(body).area, .01)
-        stripe = rows["airfield-way-10-markings"].intersection(box(self.WIDTH / 2 - 3, 900, self.WIDTH / 2, 1000))
-        self.assertAlmostEqual(stripe.area / 100, white_line_width(wide, ident, {}), delta=.02)
-
+        small = self.scene([runway], config={})
+        context = SimpleNamespace(config=dict(airfield={"markings": True}), bbox=(0, 0, 3000, 800))
+        nodes = {"a": (0, 0), "b": (0, 2000)}
+        rows = airfield_surfaces(context, (nodes, {"10": way(10, ["a", "b"], aeroway="runway", width=str(self.WIDTH), surface="asphalt", ref="01/19")}, {}), lambda x, y: (x, y))
+        for fid, _, poly, _ in rows:
+            self.assertEqual(poly.wkb, small[fid][1].wkb, fid)
 
 class FilletCoverTest(SceneHelpers):
     """A fillet is the pavement it joins: its cover follows the neighbouring parcels, never fills a mapped island, and
@@ -687,3 +683,108 @@ class FilletCoverTest(SceneHelpers):
         self.assertIn("airfield-taxiway-turn-arcs", self.surfaces(straight, {}))
         mapped = self.surfaces(straight + [self.taxiway(3, [(round(x, 3), round(y, 3)) for x, y in reversed(arc)])], {})
         self.assertNotIn("airfield-taxiway-turn-arcs", mapped)
+
+
+class ReviewFixesTest(SceneHelpers):
+    """Regression tests for the defects found in review: each fails on the code it was written against."""
+
+    def runway_at(self, wid, x, length=2000, ref="01/19", **tags):
+        return (wid, [(x, 0), (x, length)], dict(aeroway="runway", width=str(self.WIDTH), surface="asphalt",
+                                                 **({"ref": ref} if ref else {}), **tags))
+
+    def test_every_runway_gets_the_same_paint_whatever_its_order_or_id(self):
+        for ids in ((10, 20), ("9", "10"), (9, 10)):
+            out = self.scene([self.runway_at(ids[0], 0), self.runway_at(ids[1], 1000)])
+            for suffix in ("markings", "designators", "aiming-point", "touchdown-zone"):
+                a, b = out[f"airfield-way-{ids[0]}-{suffix}"][1], out[f"airfield-way-{ids[1]}-{suffix}"][1]
+                self.assertAlmostEqual(a.area, b.area, places=3, msg=(ids, suffix))
+            stripe = out[f"airfield-way-{ids[1]}-markings"][1].intersection(box(1000 + self.WIDTH / 2 - 3, 900, 1000 + self.WIDTH / 2, 1000))
+            self.assertAlmostEqual(stripe.area / 100, .9, delta=.01)             # 0.9 m side stripes on the second runway too
+
+    def test_unconnected_taxiway_ends_that_nearly_coincide_do_not_break_junctions(self):
+        out = self.scene([(1, [(0, 0), (100, 0)], dict(aeroway="taxiway")), (2, [(100, 1), (100, 100)], dict(aeroway="taxiway"))])
+        self.assertIn("airfield-way-1", out)
+        out = self.scene([(1, [(0, 0), (100, 0)], dict(aeroway="taxiway")), (2, [(100, 1), (100, 100)], dict(aeroway="taxiway")),
+                          (3, [(100.5, 0), (200, 0)], dict(aeroway="taxiway"))])
+        self.assertIn("airfield-way-3", out)
+
+    def test_very_short_runways_and_degenerate_ways_are_surface_only_or_marked_without_errors(self):
+        for points in ([(0, 0), (0, 0)], [(0, 0), (0, .04)], [(0, 0), (0, .5)], [(0, 0), (0, 5)], [(0, 0), (0, 30)], [(0, 0), (0, 71)]):
+            out = self.scene([(10, points, dict(aeroway="runway", width="30", ref="01/19", surface="asphalt")),
+                              (11, [(40, 0), (40, 0)], dict(aeroway="taxiway"))], holding={})
+            for fid, (props, poly) in out.items():
+                self.assertTrue(poly.is_valid and not poly.is_empty, (points, fid))
+            self.assertNotIn("airfield-way-10-designators", out, points)
+            self.assertNotIn("airfield-way-10-aiming-point", out, points)
+        out = self.scene([(10, [(0, 0), (0, 71)], dict(aeroway="runway", width="30", surface="asphalt"))])
+        self.assertLess(out["airfield-way-10-markings"][1].area, 200)            # side stripes only: bars would overlap under 72 m
+        out = self.scene([(10, [(0, 0), (0, 80)], dict(aeroway="runway", width="30", surface="asphalt"))])
+        self.assertGreater(out["airfield-way-10-markings"][1].area, 600)        # two sets of bars once they fit
+
+    def test_displaced_threshold_config_errors_name_the_key_and_the_way(self):
+        runway = self.runway([(0, 0), (0, 2000)], "01/19")
+        for bad in (None, "300", [300, None], [300], 300, ["a", 1], [True, 0], [-5, 0], [float("nan"), 0], [300, 0, 1]):
+            with self.assertRaises(ValueError) as caught:
+                self.scene([runway], config={"displaced_thresholds_m": {"10": bad}})
+            self.assertIn("displaced_thresholds_m", str(caught.exception), bad)
+            self.assertIn("way 10", str(caught.exception), bad)
+        with self.assertRaises(ValueError):
+            self.scene([runway], config={"displaced_thresholds_m": [300, 0]})
+        out = self.scene([runway], config={"displaced_thresholds_m": {"10": [300, 0], "99": [5, 5]}})
+        self.assertIn("airfield-way-10-displaced-threshold", out)
+
+    def test_an_oblique_taxiway_leaves_no_straight_yellow_on_the_runway(self):
+        # 20 degrees to the runway, ending on its centre line.
+        out = self.scene([self.runway([(0, 0), (0, 2000)], "01/19"), (11, [(-150, 588), (0, 1000)], dict(aeroway="taxiway"))])
+        runway = out["airfield-way-10"][1]
+        self.assertGreater(out["airfield-taxiway-markings"][1].area, 100)
+        self.assertLess(out["airfield-taxiway-markings"][1].intersection(runway).area, .5)
+
+    def test_designators_need_room_between_the_thresholds(self):
+        for length, drawn in ((50, False), (90, False), (120, False), (130, True), (300, True)):
+            out = self.scene([(10, [(0, 0), (0, length)], dict(aeroway="runway", width="30", ref="01/19", surface="asphalt"))])
+            self.assertEqual("airfield-way-10-designators" in out, drawn, length)
+            if drawn:
+                runway, marks = out["airfield-way-10"][1], out["airfield-way-10-designators"][1]
+                self.assertTrue(marks.within(runway.buffer(.01)), length)           # never past the end
+                self.assertGreater(marks.bounds[1], 48 - .01)                        # beyond the threshold bars
+                self.assertLess(marks.bounds[3], length - 48 + .01)
+
+    def test_a_runway_drawn_as_an_area_is_surface_only(self):
+        ring = [(0, 0), (30, 0), (30, 2000), (0, 2000), (0, 0)]
+        out = self.scene([(10, ring, dict(aeroway="runway", width="30", ref="01/19", surface="asphalt"))])
+        self.assertEqual(sorted(out), ["airfield-way-10"])
+        self.assertAlmostEqual(out["airfield-way-10"][1].area, 30 * 2000, delta=1)           # the area itself, not a band along its ring
+
+    def test_a_tiny_jog_at_the_runway_end_does_not_turn_the_designation(self):
+        clean = self.scene([self.runway([(0, 0), (0, 2000)], "01/19")])["airfield-way-10-designators"][1]
+        jog = self.scene([self.runway([(0, 0), (.1, 0), (.1, 2000)], "01/19")])["airfield-way-10-designators"][1]
+        self.assertAlmostEqual(jog.bounds[0], clean.bounds[0] + .1, delta=.3)
+        self.assertAlmostEqual(jog.bounds[3], clean.bounds[3], delta=.3)
+        self.assertAlmostEqual(jog.area, clean.area, delta=1)
+
+    def test_seeded_lattice_scenes_never_raise_and_stay_valid(self):
+        rng = random.Random(20260101)
+        for scene in range(36):
+            ways, step = [], 40
+            point = lambda: (rng.randint(0, 9) * step, rng.randint(0, 9) * step)
+            for wid in range(1, rng.randint(3, 8)):
+                kind = rng.choice(["runway", "taxiway", "taxiway", "apron"])
+                points = [point() for _ in range(rng.randint(2, 4))]
+                if kind == "apron":
+                    points = [point() for _ in range(3)]
+                    points.append(points[0])
+                tags = dict(aeroway=kind)
+                if rng.random() < .6:
+                    tags["surface"] = rng.choice(["asphalt", "concrete", "grass", "dirt", "paved"])
+                if rng.random() < .5:
+                    tags["width"] = str(rng.choice([10, 18, 30, 45]))
+                if kind == "runway" and rng.random() < .7:
+                    tags["ref"] = rng.choice(["01/19", "09/27", "04L/22R", "x"])
+                    if rng.random() < .2:
+                        tags["runway"] = "displaced_threshold"
+                ways.append((wid, points, tags))
+            out = self.scene(ways, config=rng.choice([{}, {"fillets": False}, {"fillet_radius_m": 10}, {"markings": False}]))
+            self.assertTrue(out, scene)
+            for fid, (props, poly) in out.items():
+                self.assertTrue(poly.is_valid and not poly.is_empty, (scene, fid))
