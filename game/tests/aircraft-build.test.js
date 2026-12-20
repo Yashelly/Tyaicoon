@@ -17,7 +17,7 @@ test('normal city entry keeps flight modules lazy and omits the aircraft gallery
       for(const id of this.getModuleIds()) if(this.getModuleInfo(id).isEntry) visit(id);
     }}]});
   assert.ok([...modules].some(id=>id.endsWith('/src/main.js')));
-  assert.deepEqual([...modules].filter(id=>/\/(?:aircraft(?:-[^/]+)?|airframes|liveries|flight-layer|flight-plan|flight-path)\.(?:js|css|html)(?:\?|$)/.test(id)),[]);
+  assert.deepEqual([...modules].filter(id=>/\/(?:aircraft(?:-[^/]+)?|airframes|liveries|airfield-network|flight-layer|flight-plan|flight-path)\.(?:js|css|html)(?:\?|$)/.test(id)),[]);
   const outputs=(Array.isArray(result)?result:[result]).flatMap(r=>r.output);
   assert.ok(outputs.some(o=>o.fileName==='index.html'));
   assert.ok(outputs.some(o=>o.isDynamicEntry && o.facadeModuleId.endsWith('/flight-entry.js')));

@@ -154,7 +154,7 @@ test('poseAt: headings run clockwise from north with z south, positions clamp to
   assert.equal(poseAt(r, -5).x, 0);
 });
 
-test('nothing but the debug view imports the network: the normal entry loads it only by a dynamic import behind the flag', async () => {
+test('the router is lazy behind the debug flag or an active schedule', async () => {
   const {readdirSync, readFileSync: read} = await import('node:fs');
   const dir = new URL('../src/', import.meta.url);
   const importers = [];
@@ -163,10 +163,11 @@ test('nothing but the debug view imports the network: the normal entry loads it 
     const source = read(new URL(name, dir), 'utf8');
     if (/from\s+['"]\.\/airfield-network(-debug)?\.js['"]/.test(source) || /import\(\s*['"]\.\/airfield-network(-debug)?\.js['"]\s*\)/.test(source)) importers.push(name);
   }
-  assert.deepEqual(importers.sort(), ['airfield-network-debug.js', 'main.js']);
+  assert.deepEqual(importers.sort(), ['airfield-network-debug.js', 'flight-frame.js', 'main.js']);
   const main = read(new URL('main.js', dir), 'utf8');
   assert.ok(!/^import .*airfield-network/m.test(main), 'main.js must not import it statically');
   assert.match(main, /params\.get\('airfieldNetwork'\) === '1'[^\n]*import\('\.\/airfield-network-debug\.js'\)/);
+  assert.match(main, /if \(clock && data\.flight_day && data\.airfield_network\) \{\s*import\('\.\/flight-entry\.js'\)/);
   // The debug view must not pull a module the entry already holds (tiles.js) into its own chunk: that made the bundler split the
   // entry's own module out and preload it (found in review).
   const debug = read(new URL('airfield-network-debug.js', dir), 'utf8');
