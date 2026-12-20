@@ -56,6 +56,10 @@ def validate_scene(scene, *, check_json=True):
                 0 <= status < len(objects["statuses"]) and 0 <= param_status < len(objects["statuses"])
             ):
                 raise ValueError(f"Invalid airfield object {row[0]}")
+    if scene.get("airfield_network"):
+        from .airfield_network import validate_block
+
+        validate_block(scene["airfield_network"])
     if check_json:
         json.dumps(scene, allow_nan=False)
 

@@ -208,6 +208,24 @@ def airfield_objects(context, slots, args):
         slots["airfield_objects"] = layer
 
 
+@stage("airfield-network", version=1, reads=("metrics",), writes=("metrics", "airfield_network"))
+def airfield_network(context, slots, args):
+    """Taxi graph, runway ends, stands, holding positions and runway exits of an area with an `airfield` block
+    (harness/airfield_network.py): the `airfield_network` block of the scene, docs/SCENES.md."""
+    if not context.config.get("airfield"):
+        return
+    from .airfield_network import network_layer
+    from .buildings import projection
+    from .geography_osm import area_document
+
+    metres, _ = projection(context.bbox)
+    west, south, east, north = context.bbox
+    layer = network_layer(context, area_document(context), metres, [(west + east) / 2, (south + north) / 2])
+    if layer:
+        slots["metrics"]["airfield_network"] = layer.pop("summary")
+        slots["airfield_network"] = layer
+
+
 @stage("architecture", version=2, reads=(ALL,), writes=(ALL,))
 def architecture(context, slots, args):
     from .architecture import compile_architecture
