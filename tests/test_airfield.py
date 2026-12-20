@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 from shapely import union_all
 from shapely.affinity import rotate, translate
-from shapely.geometry import Point, Polygon, box
+from shapely.geometry import LineString, Point, Polygon, box
 
 from harness.airfield import (AIMING_POINT_TABLE, GLYPHS, _designation, _glyph, airfield_surfaces, designators)
 from harness.land_cover import disjoint_cover
@@ -435,22 +435,39 @@ class JunctionTest(SceneHelpers):
         self.assertAlmostEqual(self.fillet_area(), 4 * self.FILLET_AREA, delta=1.5)
         self.assertAlmostEqual(self.arcs().area, 4 * self.ARC_AREA, delta=6)
 
-    def test_oblique_exit_from_a_runway_gets_fillets_and_lead_off_arcs_tangent_to_the_runway(self):
+    def arc_covered(self, centre, radius, start, end, white):
+        """Whether the arc drawn independently here is painted, except where white paint lies over it."""
+        points = [(centre[0] + radius * math.cos(math.radians(a)), centre[1] + radius * math.sin(math.radians(a)))
+                  for a in [start + (end - start) * i / 60 for i in range(61)]]
+        expected = LineString(points).buffer(.3, cap_style="flat")
+        return expected.difference(self.arcs().union(white).buffer(.05)).area, expected
+
+    def white(self):
+        return union_all([poly for fid, (props, poly) in self.out.items() if props["cover"] == "marking"])
+
+    def test_oblique_exit_from_a_runway_gets_fillets_and_a_gentle_lead_off_arc_tangent_to_the_runway(self):
         runway = self.runway([(0, 0), (0, 2000)], None, wid=10)
         exit_ = self.taxiway(11, [(0, 1000), (212, 1212)])
         out = self.build([runway, exit_])
         fillets, rw = out["airfield-fillets"][1], out["airfield-way-10"][1]
         self.assertEqual(fillets.intersection(rw).area, 0)                            # the runway polygon is untouched
         self.assertGreater(fillets.area, self.FILLET_AREA)
-        arcs = self.arcs()
-        self.assertGreater(arcs.area, 2 * 9)                                          # lead-off one way, lead-on the other
-        # The 45 degree turn (to the south) is tangent to the centre line 22.5 x tan(22.5 deg) = 9.3 m before the junction.
-        south = min(arcs.geoms, key=lambda g: g.bounds[1])
-        self.assertAlmostEqual(south.bounds[1], 1000 - 22.5 / math.tan(math.radians(67.5)), delta=.4)
-        self.assertLess(abs(south.bounds[0]), 1.0)
-        # The straight taxiway line stops at the runway edge; the arcs carry the paint onto the runway.
+        # One arc, the 45 degree turn off to the south at the high-speed exit radius of 275 m, tangent to the centre
+        # line (x = 0) 275 x tan(22.5 deg) = 114 m before the junction. The 135 degree turn back is not drawn.
+        missing, expected = self.arc_covered((275, 1000 - 275 * math.tan(math.radians(22.5))), 275, 135, 180, self.white())
+        self.assertLess(missing, 2.0)
+        self.assertLess(self.arcs().difference(expected.buffer(.1)).area, 2.0)       # nothing else
+        # The straight taxiway line stops at the runway edge; the arc carries the paint onto the runway.
         self.assertLess(out["airfield-taxiway-markings"][1].intersection(rw).area, 1.0)
-        self.assertGreater(arcs.intersection(rw).area, 10)
+        self.assertGreater(self.arcs().intersection(rw).area, 50)
+        self.assertTrue(self.arcs().within(union_all([self.pavement(), fillets]).buffer(.1)))      # painted on pavement the exit is given
+
+    def test_right_angle_exit_gets_lead_on_and_lead_off_arcs_in_both_directions(self):
+        self.build([self.runway([(0, 0), (0, 2000)], None, wid=10), self.taxiway(11, [(300, 1000), (0, 1000)])])
+        for centre, start, end in (((22.5, 977.5), 90, 180), ((22.5, 1022.5), 180, 270)):   # tangent to the runway centre line
+            missing, expected = self.arc_covered(centre, 22.5, start, end, self.white())
+            self.assertLess(missing, 2.0)
+            self.assertGreater(self.arcs().intersection(expected.buffer(.1)).area, 10)
 
     def test_lead_off_arcs_keep_off_the_white_markings(self):
         runway = self.runway([(0, 0), (0, 2000)], "01/19", wid=10)

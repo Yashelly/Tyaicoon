@@ -96,7 +96,12 @@ FILLET_MIN_M = 2.0
 # arc concentric with the default fillet (fillet radius + half the width = 1.25 x the width), shortened to fit half the
 # straight length of either branch, never under TURN_MIN_M. Between taxiways the turn must exceed 30 degrees; to or from
 # a runway 10 degrees, so that a high-speed exit gets its lead-off line.
+# (The constants below the turn thresholds: the 10 degree bend test of a mapped curve, the cap on turn-backs, exits.)
 TURN_FACTOR, TURN_MIN_M, TURN_MIN_DEFLECTION_DEG, EXIT_MIN_DEFLECTION_DEG = 1.25, 8.0, 30.0, 10.0
+# Turns of more than 130 degrees (a Y junction taken backwards) are not drawn. A runway exit that leaves at under 60
+# degrees is a high-speed exit: its lead-off arc takes EXIT_RADIUS_M (Annex 14 Attachment A, 275 m for code 1 and 2;
+# the 550 m of code 3 and 4 needs a longer straight than most mapped exits have), shortened like any other.
+TURN_MAX_DEFLECTION_DEG, EXIT_ANGLE_DEG, EXIT_RADIUS_M = 130.0, 60.0, 275.0
 CURVE_TEST_DEG = 10.0       # a branch bending more than this within 40 m of the junction is a mapped curve
 JUNCTION_MERGE_M = 2.0
 # Holding position, pattern A (Annex 14 5.2.10): two solid lines on the holding side, two dashed on the runway side.
@@ -481,8 +486,8 @@ def _minor_arc(centre, start, end, step_deg=6.0):
     a0 = math.atan2(start[1] - centre[1], start[0] - centre[0])
     a1 = math.atan2(end[1] - centre[1], end[0] - centre[0])
     delta = (a1 - a0 + math.pi) % (2 * math.pi) - math.pi
-    n = max(2, int(math.ceil(abs(math.degrees(delta)) / step_deg)))
     radius = math.hypot(start[0] - centre[0], start[1] - centre[1])
+    n = max(2, int(math.ceil(abs(math.degrees(delta)) / step_deg)), int(math.ceil(radius * abs(delta) / 5.0)))   # chords of 5 m at most
     return [(centre[0] + radius * math.cos(a0 + delta * k / n), centre[1] + radius * math.sin(a0 + delta * k / n)) for k in range(n + 1)]
 
 
@@ -533,7 +538,7 @@ def _wedge_fillets(junctions, config):
 
 
 def _turn_arcs(junctions, config):
-    """([(arc line, branch pair)], by taxiway key: the runway stubs to cut) for the centre-line turns the map leaves
+    """[(arc line, branch pair, junction point, deflection degrees)] for the centre-line turns the map leaves
     straight: one tangent arc per pair of branches that turns by more than the threshold, none for a branch that is
     already a mapped curve."""
     fixed = config.get("turn_radius_m")
@@ -548,10 +553,13 @@ def _turn_arcs(junctions, config):
                     continue
                 phi = (_heading(bj["d"]) - _heading(bi["d"])) % 360.0
                 phi = min(phi, 360.0 - phi)
-                if 180.0 - phi < (EXIT_MIN_DEFLECTION_DEG if runway else TURN_MIN_DEFLECTION_DEG) or phi < 10.0:
+                deflection = 180.0 - phi
+                if not (EXIT_MIN_DEFLECTION_DEG if runway else TURN_MIN_DEFLECTION_DEG) <= deflection <= TURN_MAX_DEFLECTION_DEG:
                     continue
                 half = math.radians(phi / 2)
                 radius = float(fixed) if fixed is not None else TURN_FACTOR * _taxiway_width(bi, bj)
+                if runway and deflection < EXIT_ANGLE_DEG and fixed is None:
+                    radius = float(config.get("exit_radius_m", EXIT_RADIUS_M))      # a high-speed exit turns off gently
                 radius = min(radius, .5 * min(bi["room"], bj["room"]) * math.tan(half))
                 if radius < TURN_MIN_M:
                     continue
@@ -560,7 +568,7 @@ def _turn_arcs(junctions, config):
                 tj = (point[0] + bj["d"][0] * t, point[1] + bj["d"][1] * t)
                 bis = _unit(bi["d"][0] + bj["d"][0], bi["d"][1] + bj["d"][1])
                 centre = (point[0] + bis[0] * radius / math.sin(half), point[1] + bis[1] * radius / math.sin(half))
-                arcs.append((LineString(_minor_arc(centre, ti, tj)), (bi, bj), point))
+                arcs.append((LineString(_minor_arc(centre, ti, tj)), (bi, bj), point, deflection))
     return arcs
 
 
@@ -648,8 +656,13 @@ def airfield_surfaces(context, document, to_metric, holding=None):
               if t.get("runway") != "displaced_threshold"]
     junctions = _junctions(lines) if taxiway_lines else []
     pavement = union_all([row[2] for row in out] or [Polygon()])
+    arcs = _turn_arcs(junctions, config)
     if config.get("fillets", True) and junctions and config.get("fillet_radius_m", 1) != 0:
         pieces = _wedge_fillets(junctions, config)
+        for arc, (bi, bj), _, deflection in arcs:        # a high-speed exit is paved along its lead-off curve
+            if "runway" in (bi["kind"], bj["kind"]) and deflection < EXIT_ANGLE_DEG:
+                taxi = bi if bi["kind"] == "taxiway" else bj
+                pieces.append((arc.buffer(taxi["width"] / 2, cap_style="flat"), taxi["cover"]))
         grown = union_all([pavement] + [p for p, _ in pieces]) if pieces else pavement
         pocket_cover = {}
         for hole in _pockets(grown, [pt for pt, _ in junctions], 2 * max(w for _, _, w in taxiway_lines),
@@ -663,7 +676,7 @@ def airfield_surfaces(context, document, to_metric, holding=None):
         rule = (f"curve of {config['fillet_radius_m']:g} m radius at taxiway junctions, from airfield.fillet_radius_m"
                 if "fillet_radius_m" in config else
                 f"curve of {FILLET_FACTOR:g} x the taxiway width at taxiway junctions, tangent to both edges; enclosed pockets of "
-                f"at most {config.get('pocket_max_m2', POCKET_MAX_M2):g} m2 filled")
+                f"at most {config.get('pocket_max_m2', POCKET_MAX_M2):g} m2 filled; a high-speed exit is paved along its lead-off arc")
         for cover, polygons in sorted(by_cover.items()):
             new_pavement = union_all(polygons).difference(pavement)
             parts = [g for g in getattr(new_pavement, "geoms", [new_pavement]) if g.geom_type == "Polygon" and g.area >= .5]
@@ -746,9 +759,8 @@ def airfield_surfaces(context, document, to_metric, holding=None):
             paint("displaced-threshold", f"ICAO Annex 14 5.2.4 displaced threshold bar and arrows from {sources}", displaced, key=key)
         white = union_all([row[2] for row in out if row[1].get("cover") == "marking"] or [Polygon()])
         runway_polys = [ln.buffer(w / 2, cap_style="flat") for _, ln, w, t in runway_shapes if t.get("runway") != "displaced_threshold"]
-        arcs = _turn_arcs(junctions, config)
         cuts = {}                                         # where an arc leads onto a runway the straight line stops at its edge
-        for arc, (bi, bj), point in arcs:
+        for arc, (bi, bj), point, _ in arcs:
             for b, other in ((bi, bj), (bj, bi)):
                 if b["kind"] == "taxiway" and other["kind"] == "runway":
                     cuts.setdefault(b["key"], []).append(union_all(runway_polys).intersection(Point(point).buffer(other["width"])))
@@ -762,7 +774,7 @@ def airfield_surfaces(context, document, to_metric, holding=None):
                         union_all(yellow).difference(white), PRIORITY["marking_yellow"]))
         if arcs:
             on_pavement = union_all([row[2] for row in out if row[1].get("cover") in ("asphalt", "concrete")]).buffer(.05)
-            drawn = union_all([arc.buffer(.3, cap_style="flat") for arc, _, _ in arcs]).intersection(on_pavement).difference(white)
+            drawn = union_all([arc.buffer(.3, cap_style="flat") for arc, *_ in arcs]).intersection(on_pavement).difference(white)
             note = ("Derived (tangent turn arcs of the yellow centre line at junctions where the map draws none: radius "
                     + (f"{config['turn_radius_m']:g} m from airfield.turn_radius_m" if "turn_radius_m" in config else
                        f"{TURN_FACTOR:g} x the taxiway width, shortened to half the straight length")
