@@ -61,7 +61,7 @@ import { GUARD_KEY, PROFILES, crashGuard, onPageDiscard, drawingHeight, hazeFor,
 import { graphicsSettings, motionMeter, readGraphics, withoutMassing } from './graphics.js';
 import { BUILD, buildLabel } from './build-id.js';
 import { carryOver, decide, fetchLatest, reloadUrl, restoreHop } from './version-check.js';
-import { setLeanTiles, workerCount } from './tile-build.js';
+import { pauseFrame, setLeanTiles, workerCount } from './tile-build.js';
 import { fadePartner } from './hlod-fade.js';
 import { deferCreatives } from './outdoor-advertising.js';
 import './style.css';
@@ -661,7 +661,7 @@ async function loadViewer(data, baseUrl) {
   const hasService = profile.transit && clockData.liveTransit && clockData.liveTransit.date === clockData.clock?.date;
   const startNetworkLoads = (later = null) => {
     if (!clockData.clock) return;
-    if (laneTraffic) loadTrafficState(clockData,baseUrl,driverLimits)?.catch(() => {});
+    if (laneTraffic) loadTrafficState(clockData,baseUrl,driverLimits,{pause:pauseFrame})?.catch(() => {});
     if (hasService) {
       if (later) later.then(() => prefetchService(clockData.liveTransit,baseUrl));
       else prefetchService(clockData.liveTransit,baseUrl);
@@ -734,7 +734,7 @@ async function loadViewer(data, baseUrl) {
     provisional.add(sky.mesh);
     const base = createBaseLayer({manifest: data, baseUrl, frame: streaming.sceneFrame, manager: streaming.manager, renderer,
       scene: provisional, labels: globalThis.__bisect.has('noLabels') ? null : element('district-labels'), render: () => { if (early) early.dirty = true; }, textureSize: profile.baseTextureSize,
-      releaseTextureData: profile.leanTiles && params.get('releaseTextures') !== '0'});
+      releaseTextureData: profile.leanTiles && params.get('releaseTextures') !== '0', pause: perfFlags.shots ? null : pauseFrame});
     if (!base) { releaseBaseWorker(); return; }
     // Far HLOD parents download after the base file (R8): the playable frame needs it.
     streaming.builder.holdPrefetch?.(base.downloaded);
@@ -939,7 +939,8 @@ async function loadViewer(data, baseUrl) {
   // ?base=0 leaves the base layer out (for comparisons and budgets).
   const base = early?.base ?? (surveyMode || params.get('base') === '0' ? null : createBaseLayer({manifest: data, baseUrl, frame: streaming.sceneFrame,
     manager: streaming.manager, renderer, scene, labels: globalThis.__bisect.has('noLabels') ? null : element('district-labels'), render: () => render(),
-    textureSize: profile.baseTextureSize, releaseTextureData: profile.leanTiles && params.get('releaseTextures') !== '0'}));
+    textureSize: profile.baseTextureSize, releaseTextureData: profile.leanTiles && params.get('releaseTextures') !== '0',
+    pause: perfFlags.shots ? null : pauseFrame}));
   const sky = surveyMode ? null : early?.sky ?? createSkyDome();
   if (base && !early) model.setBaseElevation(base.elevation, base.blendElevation);
   // The far plane reaches the base ground still visible through the haze.
@@ -1155,7 +1156,7 @@ async function loadViewer(data, baseUrl) {
   async function installTraffic() {
     loadStep('Loading road traffic');
     // null, not false, without the lane simulation: the estimated flow and transit test it with ?. (road-traffic.js).
-    const loadedTraffic=(clock && laneTraffic && await loadTrafficState(clockData,baseUrl,driverLimits).catch(error=>{
+    const loadedTraffic=(clock && laneTraffic && await loadTrafficState(clockData,baseUrl,driverLimits,{pause:pauseFrame}).catch(error=>{
       if(!localLanes && !deferFleet)throw error;
       console.warn('Using estimated traffic after a lane load failure',error.message);
       return null;
