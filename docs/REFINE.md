@@ -66,7 +66,38 @@ To decide with a [building facts file](BUILD.md#building-facts) as well, name it
 
 The pass reads only what the atlas holds. A building without `footprint_area_m2` or `height_m` fails the rules that need them, as in the build; `evidence.json` counts those buildings under `missing_facts`. The pass takes the district's identifier as the key of `areas` in the file.
 
-`evidence.json` lists each changed building with its family, rule and evidence before and after, the number of buildings kept per reason (`model`, `education`, `roof_plan`, `notable`), how many kept their context (`context_kept`, of which `context_reviewed` because it differed from the default) and each context change as `old->new` (`context_moves`). The pass runs before the other passes of the same run, which then see the new family. An atlas built before rules were recorded gains `rule` and `evidence` on every ordinary building, so every leaf with such a building is rewritten once. A run that changes nothing stops with an error instead of writing a copy. Run `./city fabric-review` on the refined atlas to see what still needs a rule.
+`evidence.json` lists each changed building with its family, rule and evidence before and after, the number of buildings kept per reason (`model`, `education`, `roof_plan`, `notable`), how many kept their context (`context_kept`, of which `context_reviewed` because it differed from the default) and each context change as `old->new` (`context_moves`). The pass runs before the other passes of the same run, which then see the new family. An atlas built before rules were recorded gains `rule` and `evidence` on every ordinary building, so every leaf with such a building is rewritten once. A run that changes nothing stops with an error instead of writing a copy. [Guard the pass](#guard-the-pass) to see what changed before it is published. Run `./city fabric-review` on the refined atlas to see what still needs a rule.
+
+## Guard the pass
+
+A whole-city run can change streets that were already reviewed. The `fabric` pass therefore prints a change table first, can refuse transitions the city did not expect, checks the reference places and writes a sample of the large changes. Declare the [reviewed contexts](BUILD.md#guard-reviewed-places) in the fabric file, run the pass, read the table, look at the samples, then publish. Reviewed contexts are closed in the pass as in the build, and `evidence.json` lists the decisions refused each rule per district as `reviewed_skipped` (only when there are any).
+
+**The change table** counts the buildings whose family or context changed, grouped by new context, old context, old family, new family and deciding rule. It is printed before the other output of the pass and written as `fabric-changes.json` beside `evidence.json`. Transitions in a reviewed context have their own section. Buildings that changed only in rule, roof, evidence or facts are counted, not listed.
+
+**Allowed transitions.** Settings keys next to `profiles` declare what the run may do:
+
+```json
+{
+  "city": "port",
+  "profiles": {"fabric": "building-fabric.json"},
+  "fabric_transitions": [
+    {"context": "market", "from": "hall", "to": "shopfront", "rule": "shop-small", "max": 40},
+    {"from": "brick", "to": ["brick", "plaster"], "note": "Brick may be re-rendered"}
+  ],
+  "fabric_reference": "reference-places.json",
+  "fabric_samples": {"min": 25, "size": 20, "seed": "review-1", "base_url": "https://example.org/port/"}
+}
+```
+
+An entry may name `context` (the new one), `from_context`, `from`, `to` (families) and `rule`, each a value, a list or absent for any, and a `max` number of buildings. With `--strict` any transition no entry covers, or one over its `max`, stops the run with the offending rows, before the output folder is written. A transition in a reviewed context is covered only by an entry that names `context` or `from_context`, so a broad entry cannot let a reviewed place change. Without `fabric_transitions` nothing is gated (an empty list allows nothing).
+
+```sh
+./city refine /study/edits.json /study/base /study/review-1 --passes fabric --strict
+```
+
+**Reference places.** `fabric_reference` names the file of [reference places](BUILD.md#guard-reviewed-places) (relative to the settings file). After the pass every building is compared with it, using the street facts of the facts bundle (`BASE/port-facts`, or `notable_facts`) and the address labels of the buildings. Mismatches and entries that match no building are printed and written to `fabric-reference.json`; with `--strict` a mismatch or an unmatched entry stops the run.
+
+**Sample sheet.** For every transition of at least `min` buildings (25 by default) the pass writes `fabric-samples.json` and `fabric-samples.md`: a seeded random sample of `size` buildings (20 by default) with id, address when known, longitude and latitude and a game camera link (`?cam=lon,lat,distance,heading,tilt`, see the [game guide](../game/README.md); `base_url` makes it a full link, `camera` sets `distance_m`, `heading_deg` and `tilt_deg`). The sample depends only on the seed, the transition and the building ids, so the same input gives the same sheet. Open the links in the game before publishing.
 
 ## Irregular filling stations
 
