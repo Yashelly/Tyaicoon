@@ -65,6 +65,7 @@ _ONEWAY = {"yes": 1, "true": 1, "1": 1, "-1": -1, "reverse": -1}
 
 # Routing (shared with game/src/airfield-network.js; the shared vectors in tests/fixtures keep the two equal).
 RUNWAY_PENALTY_M = 100000.0   # using a runway as a taxi route costs this much per edge: only when nothing else connects
+LEAD_STOP_GAP_M = 10.0         # a lead-in that stops this near the stand's stop point is run on to it
 LEAD_IN_PENALTY_M = 10000.0   # passing through another stand's lead-in
 MAX_TURN_DEG = 135.0          # a sharper turn at a node is not driven (a turn-back at a Y junction)
 TURN_CHORD_M = 3.0            # the heading of an edge at a node is read over this length
@@ -371,9 +372,12 @@ def _plan_holds(topo, runways, segs, mapped_holds, config, synthetic, summary):
             for b in branches:
                 seg = seg_by_id[b["key"]]
                 token = (b["key"], rbs[0]["key"], b["sign"])
-                if seg["kind"] not in ("taxiway", "taxilane") or token in done or b["key"] in covered:
+                if seg["kind"] not in ("taxiway", "taxilane") or token in done:
                     continue
                 done.add(token)
+                if b["key"] in covered:
+                    counts["synthetic skipped: a mapped hold is on the taxiway"] += 1
+                    continue
                 angle = _angle(_bearing(*b["d"]), _bearing(*rbs[0]["d"]))
                 if min(angle, 180.0 - angle) < OBLIQUE_DEG:
                     counts["synthetic skipped: oblique exit"] += 1
@@ -572,6 +576,13 @@ def _one_airfield(members, stands, holds, displaced, aerodromes, aprons, contact
     for stand in stands:
         line = _clean(stand.lead)
         if line is not None:
+            # A mapped lead-in may stop a metre short of the stand's own node: the line runs on to the stop point, so the
+            # stand node (at the stop point) is on its edge. Further than LEAD_STOP_GAP_M the stand is not joined: the lead-in
+            # then belongs to another place.
+            end = line.coords[-1]
+            gap = math.hypot(end[0] - stand.xy[0], end[1] - stand.xy[1])
+            if 0.01 < gap <= LEAD_STOP_GAP_M:
+                line = LineString(list(line.coords) + [tuple(stand.xy)])
             segs.append(dict(id=f"lead-{stand.id}", key=stand.id, kind="lead_in", name=stand.ref, width=stand.lead_width or lane_w, line=line,
                              tags={}, oneway=0, stand=stand.id))
     segs.sort(key=lambda s: s["id"])
@@ -703,6 +714,16 @@ def _record(members, segs, runways, stands, plan, exits, edges, positions, relab
     if name is None:
         block.pop("name")
     summary.update(id=ident, idSource=id_source, **finalize(block))
+    # Say how far a stand's lead-in starts from the nearest taxi line when it does not meet one.
+    leads = {s["stand"]: s["line"] for s in segs if s["kind"] == "lead_in"}
+    others = [s["line"] for s in segs if s["kind"] != "lead_in"]
+    for row in summary["stands"]["unreachable"]:
+        line = leads.get(row["id"])
+        if line is not None and others and row["reason"].startswith("its lead-in line meets no taxi line"):
+            gap = min(Point(line.coords[0]).distance(o) for o in others)
+            row["reason"] += f": it starts {gap:.0f} m from the nearest taxi line"
+        elif line is None:
+            row["reason"] = "the stand has no usable lead-in line"
     summary["holds"] = dict(summary.get("holds", {}), listed=len(out_holds))
     return block, summary
 

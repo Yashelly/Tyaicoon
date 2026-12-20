@@ -249,6 +249,18 @@ class StandsAndHoldsTest(unittest.TestCase):
         self.assertEqual(lead[0][3], "1")
         self.assertAlmostEqual(lead[0][4], 45.0, places=1)
 
+    def test_a_mapped_lead_in_that_stops_short_of_the_stand_node_still_joins_it(self):
+        features = BacktrackTest().features()[:4] + [
+            node("n5", "stand", 130, -160, aeroway="parking_position", ref="1"),
+            line("w5", "stand", [(130, -120), (130, -158.8)], aeroway="parking_position", ref="1")]
+        field, info = one(features, holds=[], config={})
+        (stand,) = field["stands"]
+        self.assertTrue(stand["connected"], info["stands"])
+        self.assertEqual(stand["stop"], [130.0, 160.0])
+        lead = next(e for e in field["edges"] if e[2] == "lead_in")
+        self.assertIn(stand["node"], lead[:2])
+        self.assertAlmostEqual(lead[4], 40.0, delta=0.1)
+
     def test_a_stand_with_no_taxi_line_in_reach_is_listed_unconnected_and_counted(self):
         far = line("w300", "stand", [(-600, 120), (-600, 165)], aeroway="parking_position", ref="99")
         field, info = one(apron_airfield() + [far])
