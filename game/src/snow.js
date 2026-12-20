@@ -5,7 +5,7 @@ import {weather} from './weather.js';
 // Three clones built-in uniforms per material, but keeps a plain struct's value by reference.
 const uniform = {value: weather};
 const declaration = `
-  struct CityWeather { float snow; float sunward; };
+  struct CityWeather { float snow; float ice; float sunward; };
   uniform CityWeather cityWeather;
 `;
 const ice = 'vec3(0.47, 0.56, 0.63)';
@@ -49,7 +49,7 @@ const snow = `
   #ifndef SNOW_CLEARED
   if (cityWeather.snow > 0.0) {
     #ifdef SNOW_WATER
-      float cover = cityWeather.snow;
+      float cover = cityWeather.ice;
       vec3 tint = ${ice};
     #else
       float up = dot(normal, viewMatrix[1].xyz);
@@ -65,7 +65,7 @@ const snow = `
       vec3 tint = vec3(0.79, 0.83, 0.89);
       #ifdef SNOW_BASE
         vec2 painted = paintedSurfaces();
-        cover = mix(cover, cityWeather.snow, painted.y) * (1.0 - painted.x);
+        cover = mix(cover, cityWeather.ice, painted.y) * (1.0 - painted.x);
         tint = mix(tint, ${ice}, painted.y);
       #endif
     #endif
@@ -99,5 +99,5 @@ export function unlitWater(shader) {
   shader.uniforms.cityWeather = uniform;
   shader.fragmentShader = declaration + shader.fragmentShader.replace('#include <color_fragment>',
     `#include <color_fragment>
-     if (cityWeather.snow > 0.0) diffuseColor.rgb = mix(diffuseColor.rgb, ${ice}, cityWeather.snow);`);
+     if (cityWeather.ice > 0.0) diffuseColor.rgb = mix(diffuseColor.rgb, ${ice}, cityWeather.ice);`);
 }

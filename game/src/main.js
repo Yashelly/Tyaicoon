@@ -66,6 +66,7 @@ import { fadePartner } from './hlod-fade.js';
 import { deferCreatives } from './outdoor-advertising.js';
 import './style.css';
 import {citySettings} from './city-settings.js';
+import {dressTheSeason} from './foliage.js';
 import {followSeasons} from './season.js';
 import {onWeatherChange} from './weather.js';
 import {installSnow} from './snow.js';
@@ -243,6 +244,7 @@ let introState = null, introRun = null;
 const haze2Cap = profile.massing?.hazeCap ?? HAZE2.cap;
 if (haze2) patchFogChunk(THREE.ShaderChunk, haze2Cap);
 installSnow();
+dressTheSeason();
 const viewRadius = d => loadRadiusFor(profile, d);
 const DEFAULT_SUN = new THREE.Vector3(-0.65, 0.9, -0.38);
 

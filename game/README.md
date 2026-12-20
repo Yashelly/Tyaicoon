@@ -91,7 +91,19 @@ The 3D view follows the city clock's date. Without a clock it uses the viewer's 
 
 Use `?date=2026-01-15` to run from the current city hour on that day, or add `&time=12:00` to pause at noon. A fixed `time`, `shots=1`, `bench=1` or `perf=report` defaults to summer unless you supply a date. An explicit `season=spring`, `summer`, `autumn` or `winter` overrides the calendar. The existing `season=summer` scenario also enables seasonal water service where available.
 
-Winter starts with full snow cover. Other seasons start clear. A host can import `setWeather` from [weather.js](src/weather.js) and call `setWeather({snow: 0.25})` for thin cover. The value is clamped to 0–1 and stays in effect until the next update or season change, even with the clock paused.
+The cover follows the day, stretched to the length of each season in the calendar. With the northern defaults:
+
+| Time | What changes |
+| --- | --- |
+| December to mid January | A first dusting grows to full snow. Water freezes once the cover is deep enough. |
+| Mid February to mid March | The snow thaws. Broadleaf trees stand bare. |
+| April and May | Leaves return tree by tree, pale at first. Short trees blossom in early May. |
+| Mid September to mid October | Trees turn one after another. |
+| Late October and November | Leaves fall. |
+
+Conifers stay as they are. Each tree keeps its own turn and colour at every visit, from its id. `?snow=0.4` pins the cover on any day.
+
+A host can import `setWeather` from [weather.js](src/weather.js) and call `setWeather({snow: 0.25})` for thin cover. The value is clamped to 0–1 and stays in effect until the next update or season change, even with the clock paused.
 
 At 0.25, snow covers roughly a quarter of level ground in soft-edged white patches. Roofs follow the sun: the side turned from it whitens first and thaws last, and steep roofs shed sooner. Raise the cover and the same patches grow. Zoom out and unresolved patches blend into the average cover. Cleared roads stay clear and ice forms evenly on water.
 

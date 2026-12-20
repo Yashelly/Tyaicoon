@@ -3,7 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {PerspectiveCamera, ShaderChunk, ShaderLib, UniformsUtils} from 'three';
 import {installSnow} from '../src/snow.js';
-import {weather, setWeather} from '../src/weather.js';
+import {iceCover, weather, setWeather} from '../src/weather.js';
+import {dressTheSeason} from '../src/foliage.js';
+import {followSeasons} from '../src/season.js';
 import {createSharedResources} from '../src/tile-build.js';
 import {landCoverMaterial} from '../src/land-cover.js';
 import {fadePartner} from '../src/hlod-fade.js';
@@ -35,7 +37,10 @@ test('zero snow skips the added code and live updates reach already cloned unifo
   const copies = [ShaderLib.standard, ShaderLib.physical, ShaderLib.lambert].map(lib => UniformsUtils.clone(lib.uniforms));
   for (const snow of [0.2, 1, 0]) {
     setWeather({snow});
-    for (const copy of copies) assert.equal(copy.cityWeather.value.snow, snow);
+    for (const copy of copies) {
+      assert.equal(copy.cityWeather.value.snow, snow);
+      assert.equal(copy.cityWeather.value.ice, iceCover(snow));
+    }
   }
 });
 
@@ -79,7 +84,8 @@ test('street and water treatments survive HLOD fades without changing dry materi
   const shared = createSharedResources();
   const geo = kind => shared.material('geo:' + kind, {color: '#607080'});
   const street = shared.streetMaterials('main');
-  for (const mat of [street('asphalt'), street('stone'), street('marking'), street('transit'), geo('road')]) {
+  for (const mat of [street('asphalt'), street('stone'), street('marking'), street('transit'),
+    street('cyclePavers'), geo('road'), geo('bridge')]) {
     assert.match(shaderFor(fadePartner(mat)).fragmentShader, /#define SNOW_CLEARED/);
     assert.ok(mat.roughness <= 1);
   }
@@ -87,22 +93,43 @@ test('street and water treatments survive HLOD fades without changing dry materi
   assert.equal(water.uniforms.cityWeather.value, weather);
   assert.doesNotMatch(water.fragmentShader, /snowPatches/);
   const lighting = ShaderChunk.lights_physical_fragment;
-  assert.match(lighting, /#ifdef SNOW_WATER\s+float cover = cityWeather\.snow;/);
-  assert.ok(lighting.includes('mix(cover, cityWeather.snow, painted.y)'));
+  assert.match(lighting, /#ifdef SNOW_WATER\s+float cover = cityWeather\.ice;/);
+  assert.ok(lighting.includes('mix(cover, cityWeather.ice, painted.y)'));
+  assert.match(water.fragmentShader, /cityWeather\.ice/);
   const lake = {properties: {role: 'surface'}, geometry: {coordinates: [[[0,0],[1,0],[1,1],[0,0]]]}};
   const layer = installWater({version: 1, features: [lake]}, {project: p => p, elevation: () => 0}, {add() {}}, 0, false);
   const surface = layer.pickable[0].material;
   assert.equal(surface.roughness, 0.47);
   assert.match(shaderFor(surface).fragmentShader, /#define SNOW_WATER/);
+  assert.match(shaderFor(surface).fragmentShader, /detail\*=1\.-cityWeather\.ice/);
   const camera = new PerspectiveCamera();
   camera.position.set(0, 3, 3);
   camera.lookAt(0, 0, 0);
   camera.updateMatrixWorld();
+  setWeather({snow: 0.5});
+  assert.equal(layer.tick(-50, camera), true);
   setWeather({snow: 1});
   assert.equal(layer.tick(0, camera), false);
   setWeather({snow: 0});
   assert.equal(layer.tick(50, camera), true);
   shared.dispose();
+});
+
+test('seasonal grass is live on cloned uniforms and bypassed on summer and winter days', () => {
+  installSnow();
+  dressTheSeason();
+  dressTheSeason();
+  const {cityGrass} = UniformsUtils.clone(ShaderLib.standard.uniforms);
+  const show = followSeasons(new URLSearchParams());
+  show('2026-04-20');
+  assert.ok(cityGrass.value.tint < 0);
+  show('2026-10-14');
+  assert.equal(cityGrass.value.tint, 1);
+  for (const date of ['2026-01-20', '2026-07-14']) {
+    show(date);
+    assert.ok(cityGrass.value.tint === 0);
+  }
+  assert.equal(ShaderChunk.lights_physical_fragment.match(/if \(cityGrass.tint != 0.0\)/g).length, 1);
 });
 
 test('fabric colour and tree impostor normals are resolved before snow', () => {
