@@ -302,3 +302,46 @@ test('fixed-wing landing lights shine ahead of the swept leading edge',()=>{
     material.dispose(); g.dispose();
   }
 });
+
+// Read the rendered vertices, independently of the section generator. The
+// main wing shares a paint swatch with the tail but lies forward of it.
+function wingEdges(g,a,side) {
+  const {position:p,uv}=g.attributes, sections=new Map();
+  for(let i=0;i<p.count;i++) {
+    const x=p.getX(i),z=side*p.getZ(i)||0;
+    if(z<0 || x>a.length*(a.mount==='rear'?.17:.3) || Math.abs(uv.getY(i)-.92)>1e-5 || Math.abs(uv.getX(i)-4.7/6)>1e-5) continue;
+    const edge=sections.get(z)??{z,front:Infinity,back:-Infinity};
+    edge.front=Math.min(edge.front,x);
+    edge.back=Math.max(edge.back,x);
+    sections.set(z,edge);
+  }
+  return [...sections.values()].sort((a,b)=>a.z-b.z);
+}
+
+test('jet wings taper and sweep aft beyond the break at every detail level',()=>{
+  for(const a of Object.values(airframes).filter(a=>['wing','rear'].includes(a.mount))) {
+    for(const level of ['near','mid','far']) {
+      const g=airframeGeometry(a,level),name=a.type+' '+level;
+      const edges=wingEdges(g,a,1);
+      assert.deepEqual(edges,wingEdges(g,a,-1),name);
+      assert.equal(edges.length,3,name);
+      const [root,joint,tip]=edges;
+      const chord=s=>s.back-s.front;
+      assert.ok(root.front<joint.front && joint.front<tip.front,name);
+      assert.ok(tip.back-joint.back>.07*(tip.z-joint.z),name+' outer trailing edge');
+      assert.ok(chord(root)>chord(joint) && chord(joint)>chord(tip) && chord(tip)>0,name);
+      if(/^A3(?:19|20|21)/.test(a.type)) {
+        const rear=root.back+(joint.back-root.back)*a.track/(2*joint.z);
+        assert.ok(rear>(a.mainGear-.5)*a.length+.5,name+' wheel attachment');
+      }
+      // A ray from above hits the outward upper skin on both sides.
+      const material=new T.MeshBasicMaterial({side:T.FrontSide}), mesh=new T.Mesh(g,material);
+      for(const side of [-1,1]) {
+        const x=(joint.front+joint.back+tip.front+tip.back)/4,z=side*(joint.z+tip.z)/2;
+        const hits=new T.Raycaster(new T.Vector3(x,50,z),new T.Vector3(0,-1,0)).intersectObject(mesh);
+        assert.ok(hits.length && hits[0].face.normal.y>.9,name+' skin '+side);
+      }
+      material.dispose();g.dispose();
+    }
+  }
+});

@@ -86,14 +86,32 @@ export function airframeGeometry(a, level) {
     : near ? profile : profile.filter((_,i)=>i!==1 && i!==3 && i!==profile.length-2);
   loft(rows.map(([t,r,h])=>[x(t),radius*r,D*h]),far?4:near?24:10,null,y,0);
   // A tapered plane with a rolled leading edge. Sections are [leading X, trailing X, height, Z, thickness].
-  function plane(sections, paint='wing') {
+  function plane(sections, paint='wing', panelLines=false) {
+    // X runs aft and Z runs to port. Reverse the mirrored face order too,
+    // so the normals on both upper skins point up even with one-sided light.
+    const flip=sections.at(-1)[3]>sections[0][3];
+    function face(a,b,c,d,colour=paint) {
+      if(flip) quad(a,d,c,b,colour);
+      else quad(a,b,c,d,colour);
+    }
     const section = ([l,r,h,z,t]) => [[l,h,z],[l+(r-l)*.19,h+t,z],[r,h,z],[l+(r-l)*.19,h-t*.63,z]];
+    const surface=([l,r,h,z,t],k)=>[l+k*(r-l),h+t*(k<.19?k/.19:(1-k)/.81),z];
     for (let i=1;i<sections.length;i++) {
-      const p=section(sections[i-1]), q=section(sections[i]);
-      if (!near) quad(p[0],p[2],q[2],q[0],paint);
+      const a=sections[i-1], b=sections[i];
+      const p=section(a), q=section(b);
+      if (!near) face(p[0],p[2],q[2],q[0]);
       else {
-        for(let j=0;j<4;j++) quad(p[j],p[(j+1)%4],q[(j+1)%4],q[j],paint);
-        if (i===sections.length-1) quad(...q,paint);
+        // Put panel lines in the skin. A second, offset quad can cut through
+        // a tapered panel and leave a broken line in overhead views.
+        if(panelLines) {
+          const cuts=[0,.095,.104,.19,.76,.769,1];
+          for(let j=1;j<cuts.length;j++) {
+            const l=cuts[j-1],r=cuts[j];
+            face(surface(a,l),surface(a,r),surface(b,r),surface(b,l),j===2||j===5?'trim':paint);
+          }
+        }
+        for(let j=panelLines?2:0;j<4;j++) face(p[j],p[(j+1)%4],q[(j+1)%4],q[j]);
+        if (i===sections.length-1) face(...q);
       }
     }
   }
@@ -113,26 +131,30 @@ export function airframeGeometry(a, level) {
     });
   }
   const wingY = y + D*(light ? .44 : dash ? .44 : atr ? .38 : rear ? -.23 : -.26);
-  const root = light ? .21 : dash ? .388 : atr ? .36 : rear ? .395 : embraer ? .365 : cSeries ? .326 : .322;
+  const root = light ? .21 : dash ? .388 : atr ? .36 : rear ? .395 : embraer ? .365 : cSeries ? .326
+    : /^A3(?:19|20|21)/.test(type) ? a.mainGear-5.6/L : .322;
   const wingHalf = half - (far ? 0 : S*({fence:.0034, split:.0238, sharklet:.014, blended:.014}[a.winglet] || 0));
-  const tip = x(root)+Math.tan(a.sweep*rad)*wingHalf;
-  const tipY = wingY+Math.tan(a.dihedral*rad)*half;
-  const chord = L*(light?.19:dash?.056:atr?.079:rear?.067:.048);
+  // Estimated chord lengths in metres at the centre, break and tip.
+  // Stretched variants keep the wing of their family. Keep the existing
+  // leading edge through the pylon, then sweep the outer panel aft.
+  const swept=!rotor && !light && !prop;
+  const [centre,elbow,chord]=boeing?[6.35,3.98,1.35]
+    : wide?[11.6,7.15,2.4] : cSeries?[6.0,3.67,1.22]
+    : embraer?[5.42,3.42,1.14] : type==='CRJ9'?[4.72,2.91,1.02]
+    : type==='C25C'?[2.52,1.68,.78] : swept?[6.65,4.12,1.48]
+    : [L*(light?.24:dash?.126:.17),0,L*(light?.19:dash?.056:.079)];
+  const joint=wingHalf*(wide?.39:.36);
+  const leadingAt=z=>x(root)+Math.tan(a.sweep*rad)*z+
+    (swept?Math.max(0,z-joint)*(Math.tan((a.sweep+5)*rad)-Math.tan(a.sweep*rad)):0);
+  const heightAt=z=>wingY+Math.tan(a.dihedral*rad)*z;
+  const tip=leadingAt(wingHalf),tipY=heightAt(wingHalf);
   for(const s of sides) {
     if (!rotor) {
-      const sections=[[x(root),x(root+(light?.24:dash?.126:atr?.17:rear?.2:.278)),wingY,0,D*.10]];
-      if (near && !light && !prop) sections.push([x(root)+(tip-x(root))*.37,x(root+.282),wingY+.37*(tipY-wingY),s*half*.37,D*.058]);
+      const sections=[[x(root),x(root)+centre,wingY,0,D*.10]];
+      if(swept) sections.push([leadingAt(joint),leadingAt(joint)+elbow,heightAt(joint),s*joint,D*.058]);
       sections.push([tip,tip+chord,tipY,s*wingHalf,.014*D]);
-      plane(sections);
-      if(near) {
-        // Slat and flap seams on the upper surface, interpolated from the actual wing sections.
-        const panel = ([l,r,h,z,t],k)=>[l+k*(r-l),h+t*(k<.19?k/.19:(1-k)/.81)+.004,z];
-        for(let i=1;i<sections.length;i++) {
-          const a0=sections[i-1],a1=sections[i];
-          for(const k of [.095,.76]) quad(panel(a0,k),panel(a0,k+.009),panel(a1,k+.009),panel(a1,k),'trim');
-        }
-        if(light) rod([x(.33),y-.26*D,s*.28*D],[x(.31),wingY,s*half*.53],.028,'metal',5);
-      }
+      plane(sections,'wing',true);
+      if(near && light) rod([x(.33),y-.26*D,s*.28*D],[x(.31),wingY,s*half*.53],.028,'metal',5);
       if(a.winglet!=='none' && !far) {
         const fence = a.winglet==='fence', split = a.winglet==='split';
         const rise = S*(fence?.021:split?.071:embraer?.058:.065), out = s*S*(fence?.002:.014);
@@ -152,8 +174,8 @@ export function airframeGeometry(a, level) {
     if(!rotor) {
       // Estimated leading-edge units. Follow the actual sweep and dihedral
       // at the lamp station instead of burying an emitter inside the airfoil.
-      const station=Math.min(wingHalf*.4,D*.72), f=station/wingHalf;
-      const front=x(root)+(tip-x(root))*f, height=wingY+(tipY-wingY)*f;
+      const station=Math.min(wingHalf*.4,D*.72);
+      const front=leadingAt(station), height=heightAt(station);
       const r=Math.min(.18,D*.045);
       if(near) {
         loft([[front-.75*r,r],[front+2*r,r*.88]],8,'metal',height,s*station);
@@ -190,8 +212,8 @@ export function airframeGeometry(a, level) {
       const underWing=mount==='wing';
       const r=a.engineDiameter/2;
       const len=dash ? L*.295 : atr ? L*.218 : r*(rear ? 3.9 : boeing ? 3.35 : 3.12);
-      const leading=x(root)+Math.tan(a.sweep*rad)*Math.abs(z);
-      const localWing=wingY+Math.tan(a.dihedral*rad)*Math.abs(z);
+      const leading=leadingAt(Math.abs(z));
+      const localWing=heightAt(Math.abs(z));
       // Locate the fan at its own span station, including the rise and sweep of the wing.
       const cy=light ? y : rear ? y+.23*D : prop ? localWing-.135*D
         : localWing-r*(boeing ? .93 : 1.22);

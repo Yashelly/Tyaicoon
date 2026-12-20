@@ -42,7 +42,7 @@ const airbus = (type, name, source, length, span, winglet, mainGear, windows) =>
   frame(type, name, source, [length, 3.95, span, 11.76],
     [25, 5, 2, 'wing', 'conventional', winglet],
     [5.07 / length, mainGear / length, 7.59],
-    [.341, 5.9, 2.1], windows, ['diameter', 'track']);
+    [(mainGear-4.9)/length, 5.9, 2.1], windows, ['diameter', 'track']);
 export const airframes = {
   A319: airbus('A319', 'Airbus A319', 'a319', 33.84, 34.1, 'fence', 16.11, 24),
   A320: airbus('A320', 'Airbus A320', 'a320', 37.57, 34.1, 'fence', 17.71, 30),
