@@ -28,6 +28,7 @@ export const PROFILES = Object.freeze({
     maxParentLevel: Infinity,         // HLOD parents above this level are never shown (base layer instead)
     maxParentBuilds: Infinity,        // HLOD parents loading at once (each merges several leaves in a worker)
     maxHeavyBuilds: Infinity,         // heavy builds at once: parents and leaves predicted at 16 MB or more (tiles.js)
+    maxReachLeaves: Infinity,                // every long street leaf wanted for its reach is kept, as before the limit existed
     recycleParentWorkers: false,      // replace a tile worker after each runtime parent, returning its heap (tile-build.js)
     leafRawCacheMb: 0,                // raw bytes of recently loaded leaf files kept for a revisit (tiles.js; phones only)
     tileStartAllowanceMb: 0,          // a tile may start if it overshoots the ceiling by this much (no ceiling here)
@@ -83,6 +84,7 @@ export const PROFILES = Object.freeze({
     // The loading rules of REPORT.md section 13–14 (own cost, one heavy build, allowance, minimum display) made walks
     // heavier on the iPhone; phones load as before and keep the flight recorder until a kill shows what to target.
     maxHeavyBuilds: Infinity,
+    maxReachLeaves: 2,                       // reach-only leaves per view (tiles.js maxReachLeaves)
     recycleParentWorkers: true,
     leafRawCacheMb: 10,
     tileStartAllowanceMb: 40,
@@ -128,6 +130,7 @@ export const PROFILES = Object.freeze({
     // The loading rules of REPORT.md section 13–14 (own cost, one heavy build, allowance, minimum display) made walks
     // heavier on the iPhone; phones load as before and keep the flight recorder until a kill shows what to target.
     maxHeavyBuilds: Infinity,
+    maxReachLeaves: 1,
     recycleParentWorkers: true,
     leafRawCacheMb: 16,
     tileStartAllowanceMb: 40,
