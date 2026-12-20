@@ -668,16 +668,19 @@ class StageStore:
         for deps_path in sorted(directory.glob("*.deps.json"), key=lambda p: -p.stat().st_mtime):
             entry_id = deps_path.name.removesuffix(".deps.json")
             data = directory / f"{entry_id}.json.gz"
+            # The small receipt decides first; the payload is read and verified only for the entry whose dependencies hold.
             try:
                 receipt = deps_path.read_bytes()
+                deps = json.loads(receipt)
+                if not dependencies_hold(deps, context, args):
+                    continue
+            except (FileNotFoundError, ValueError, KeyError, TypeError, AttributeError):  # gone or damaged: a miss
+                continue
+            try:
                 packed = data.read_bytes()
             except FileNotFoundError:
                 continue
-            # Verify both halves before trusting the dependencies or inflating the payload.
             if value_hash([static, receipt, packed])[:32] != entry_id:
-                continue
-            deps = json.loads(receipt)
-            if not dependencies_hold(deps, context, args):
                 continue
             entry = json.loads(gzip.decompress(packed))
             if geometries := entry.get("relation_wkb"):
