@@ -149,7 +149,7 @@ export const PROFILES = Object.freeze({
     leanTiles: true,
     airfieldLights: 1500,
     airfieldObjects: 400,
-    airfieldMastPools: 0,
+    airfieldMastPools: 4,
     traffic: false,
     transit: false,
     massing: Object.freeze({pixelTarget: 24, radiusMin: 3000, radiusPerDistance: 3, workers: 1, inFlight: 2, hazeCap: 0.6}),
