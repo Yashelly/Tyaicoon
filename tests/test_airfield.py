@@ -201,16 +201,38 @@ class RunwayPaintTest(unittest.TestCase):
             self.assertAlmostEqual(max(g.bounds[3] for g in north), length - begin, delta=.01)         # the same from the far end
         self.assertEqual([row[1] for row in AIMING_POINT_TABLE], [400.0, 300.0])
 
-    def test_touchdown_zone_pairs_every_150_m_leaving_out_the_one_at_the_aiming_point(self):
+    def groups(self, zone, below):
+        """{start of the group m: [(inner x, outer x) of each stripe on the east side]} for stripes under `below` m."""
+        found = {}
+        for g in zone.geoms:
+            if g.bounds[3] < below and g.bounds[0] > 0:
+                found.setdefault(round(g.bounds[1], 1), []).append((round(g.bounds[0], 2), round(g.bounds[2], 2)))
+        return {k: sorted(v) for k, v in sorted(found.items())}
+
+    def test_touchdown_zone_groups_of_3_3_2_2_1_1_every_150_m_without_the_one_at_the_aiming_point(self):
         out = self.scene([self.runway([(0, 0), (0, 2000)], "01/19")])
         zone = out["airfield-way-10-touchdown-zone"][1]
-        south = sorted({round(g.bounds[1], 1) for g in zone.geoms if g.bounds[3] < 1000})
-        self.assertEqual(south, [150.0, 450.0, 600.0])                         # four pairs at 1,500-2,400 m; 300 m is the aiming point
+        south = self.groups(zone, 1000)
+        # Four positions at 1,500-2,400 m with groups of 3, 2, 2, 1; 300 m is the aiming point, so 150, 450 and 600 remain.
+        self.assertEqual(sorted(south), [150.0, 450.0, 600.0])
+        self.assertEqual([len(v) for v in south.values()], [3, 2, 1])
+        self.assertEqual(south[150.0], [(9.0, 10.8), (12.3, 14.1), (15.6, 17.4)])      # 1.8 m stripes, 1.5 m apart, inner edge 9 m
+        self.assertEqual(south[450.0][0][0], 9.0)                                       # in line with the aiming point
         self.assertTrue(all(abs(g.bounds[3] - g.bounds[1] - 22.5) < .01 for g in zone.geoms))
-        aiming = out["airfield-way-10-aiming-point"][1]
-        self.assertEqual(zone.intersection(aiming).area, 0)
+        self.assertEqual(len(zone.geoms), 2 * 2 * (3 + 2 + 1))                          # both sides, both ends
+        self.assertEqual(zone.intersection(out["airfield-way-10-aiming-point"][1]).area, 0)
         longer = self.scene([self.runway([(0, 0), (0, 3000)], "01/19")])["airfield-way-10-touchdown-zone"][1]
-        self.assertEqual(sorted({round(g.bounds[1], 1) for g in longer.geoms if g.bounds[3] < 1500}), [150.0, 300.0, 600.0, 750.0, 900.0])
+        groups = self.groups(longer, 1500)                                              # six positions; 450 m is within 50 m of the aiming point
+        self.assertEqual({k: len(v) for k, v in groups.items()}, {150.0: 3, 300.0: 3, 600.0: 2, 750.0: 1, 900.0: 1})
+
+    def test_touchdown_zone_stripes_stay_separate_and_inside_a_narrower_runway(self):
+        narrow = (10, [(0, 0), (0, 2000)], dict(aeroway="runway", width="30", ref="01/19", surface="asphalt"))
+        out = self.scene([narrow])
+        zone, runway = out["airfield-way-10-touchdown-zone"][1], out["airfield-way-10"][1]
+        self.assertTrue(zone.within(runway.buffer(.01)))
+        self.assertLessEqual(zone.bounds[2], 15 - 2 + .01)                              # 2 m short of the edge
+        stripes = self.groups(zone, 1000)[150.0]
+        self.assertTrue(all(b[0] - a[1] > 1.4 for a, b in zip(stripes, stripes[1:])))
 
     def test_short_or_unpaved_runways_get_designators_only(self):
         for length, tags in ((1000, {}), (1199, {}), (3000, dict(surface="grass"))):
@@ -220,7 +242,7 @@ class RunwayPaintTest(unittest.TestCase):
             self.assertNotIn("airfield-way-10-touchdown-zone", out, (length, tags))
         out = self.scene([self.runway([(0, 0), (0, 1200)], "01/19")])
         self.assertIn("airfield-way-10-aiming-point", out)                      # 1,200 m is the first paved length with them
-        self.assertEqual(len(out["airfield-way-10-touchdown-zone"][1].geoms), 8)   # pairs at 150 and 450 m (300 m is the aiming point), both sides, both ends
+        self.assertEqual(len(out["airfield-way-10-touchdown-zone"][1].geoms), 16)   # groups of 3 at 150 m and 1 at 450 m (300 m is the aiming point), both sides, both ends
 
     def test_without_a_usable_ref_no_designators_and_the_rest_is_unchanged(self):
         base = self.scene([self.runway([(0, 0), (0, 2000)], None)])

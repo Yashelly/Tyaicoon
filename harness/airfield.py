@@ -15,7 +15,7 @@ An area with `airfield` in its configuration adds, before any other mapped surfa
   - the designation at each end, read from `ref` ("09L/27R"): two numerals and an optional letter, 9 m high, 12 m
     beyond the threshold bars and upright for a pilot on approach (`-designators`);
   - on paved runways with a landing distance of at least 1,200 m, the aiming point (`-aiming-point`) and the
-    touchdown zone pairs (`-touchdown-zone`), sized by AIMING_POINT_TABLE and TDZ_PAIRS;
+    touchdown zone pairs (`-touchdown-zone`), sized by AIMING_POINT_TABLE and TDZ_PAIRS (groups of 3, 3, 2, 2, 1, 1 stripes);
   - at a displaced threshold, the threshold bars and everything after them move along the runway and the
     displaced stretch gets a transverse bar and arrows (`-displaced-threshold`). The displacement is the part of the
     runway a way tagged `runway=displaced_threshold` overlaps (or continues beyond a runway end), else
@@ -55,10 +55,14 @@ AIMING_POINT_TABLE = (
     (2400.0, 400.0, 60.0, 10.0, 18.0),
     (1200.0, 300.0, 45.0, 6.0, 18.0),
 )
-# Touchdown zone pairs by landing distance (Annex 14 5.2.6): (from m, number of pairs), one stripe per side at 150 m
-# spacing from the threshold, 22.5 x 3 m. The standard groups one to three stripes per side; one is drawn.
-TDZ_PAIRS = ((2400.0, 6), (1500.0, 4), (1200.0, 3))
-TDZ_SPACING_M, TDZ_LENGTH_M, TDZ_WIDTH_M = 150.0, 22.5, 3.0
+# Touchdown zone markings by landing distance (Annex 14 5.2.6, Figure 5-3): at 150 m spacing from the threshold, a
+# group of rectangles on each side of the centre line, the group shrinking with the distance from the threshold. Rows:
+# (landing distance from m, rectangles per side at each position from the threshold). The six-position sequence is the
+# standard's; the shorter ones are Derived from it (the nearest positions keep the larger groups). Each rectangle is
+# 22.5 x 1.8 m with 1.5 m between neighbours, the inner edge in line with the aiming point's. At 1.6 px/m that is
+# 2.9 texels with gaps of 2.4, so the stripes stay separate in the leaf raster and no widening was needed.
+TDZ_PAIRS = ((2400.0, (3, 3, 2, 2, 1, 1)), (1500.0, (3, 2, 2, 1)), (1200.0, (3, 2, 1)))
+TDZ_SPACING_M, TDZ_LENGTH_M, TDZ_WIDTH_M, TDZ_BETWEEN_M = 150.0, 22.5, 1.8, 1.5
 TDZ_KEEP_CLEAR_M = 50.0     # pairs on or within 50 m of the aiming point are left out (Annex 14 5.2.6.4)
 THRESHOLD_FIRST_M, THRESHOLD_LENGTH_M = 6.0, 30.0
 DESIGNATOR_GAP_M = 12.0     # from the end of the threshold bars to the designation (Annex 14 5.2.2.4)
@@ -230,16 +234,21 @@ def _table_row(rows, distance):
     return next((row for row in rows if distance >= row[0]), None)
 
 
-def _rectangles(line, pieces, half_gap, width, runway_width):
-    """Stripes on both sides of the centre line: [(s from, s to)] along the line, `half_gap` from it. Skipped where
-    the stripe would pass 2 m short of the runway edge."""
-    inner = min(half_gap, runway_width / 2 - 2.0 - width)
+def _rectangles(line, pieces, half_gap, width, runway_width, count=1, between=0.0, reference=None):
+    """Stripes on both sides of the centre line: [(s from, s to)] along the line, `count` stripes per side `between`
+    apart, the inner one `half_gap` from the line, or nearer when the `reference` stripe (default `width`) would pass
+    2 m short of the runway edge. A stripe that would is left out."""
+    limit = runway_width / 2 - 2.0
+    inner = min(half_gap, limit - (reference or width))
     if inner < 1.5:
         return []
     out = []
     for s0, s1 in pieces:
         for sign in (1, -1):
-            out += _offset_stripe(line, sign * (inner + width / 2), width, s0, s1)
+            for i in range(count):
+                start = inner + i * (width + between)
+                if start + width <= limit + 1e-9:
+                    out += _offset_stripe(line, sign * (start + width / 2), width, s0, s1)
     return out
 
 
@@ -472,20 +481,20 @@ def airfield_surfaces(context, document, to_metric, holding=None):
                     continue
                 _, begin, size, stripe, gap = row
 
-                def stripes(a, b, width_m, end=end, sign=sign):
+                def stripes(a, b, width_m, count=1, between=0.0, end=end, sign=sign):
                     """Stripes between a and b m past the threshold, none reaching past the middle of the runway."""
                     s0, s1 = sorted((threshold[end] + sign * a, threshold[end] + sign * b))
                     far = threshold[end] + sign * b
-                    return [] if (far - middle) * sign > 0 else _rectangles(line, [(s0, s1)], gap / 2, width_m, width)
+                    return [] if (far - middle) * sign > 0 else _rectangles(line, [(s0, s1)], gap / 2, width_m, width, count, between, stripe)
 
                 aiming += stripes(begin, begin + size, stripe)
-                for k in range(1, _table_row(TDZ_PAIRS, landing)[1] + 1):
+                for k, count in enumerate(_table_row(TDZ_PAIRS, landing)[1], 1):
                     a, b = k * TDZ_SPACING_M, k * TDZ_SPACING_M + TDZ_LENGTH_M
                     if a < begin + size + TDZ_KEEP_CLEAR_M and b > begin - TDZ_KEEP_CLEAR_M:
                         continue                      # on or beside the aiming point
-                    zones += stripes(a, b, TDZ_WIDTH_M)
+                    zones += stripes(a, b, TDZ_WIDTH_M, count, TDZ_BETWEEN_M)
             paint("aiming-point", "ICAO Annex 14 5.2.5 aiming point, table by landing distance (AIMING_POINT_TABLE)", aiming, key=key)
-            paint("touchdown-zone", "ICAO Annex 14 5.2.6 touchdown zone pairs at 150 m (TDZ_PAIRS)", zones, key=key)
+            paint("touchdown-zone", "ICAO Annex 14 5.2.6 touchdown zone groups of stripes at 150 m (TDZ_PAIRS)", zones, key=key)
             displaced = []
             for info in ends[key]:
                 if info:
