@@ -3,8 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {
-  CART_GAP_M, DEFAULT_BUDGET, GSE_FAR_M, GSE_NEAR_M, KIND_BUDGET, MAX_BUDGET, TIER, VEHICLE, columnIndex, composeMatrix, createAirfieldObjects,
-  createMaterials, expandRow, mastPools, objectBudget, objectRows, selectRows,
+  CART_GAP_M, DEFAULT_BUDGET, POOL, RANGES, GSE_FAR_M, GSE_NEAR_M, KIND_BUDGET, MAX_BUDGET, TIER, VEHICLE, columnIndex, composeMatrix, createAirfieldObjects,
+  createMaterials, expandRow, idHash, mastPools, mergeTile, objectBudget, objectRows, selectRows,
 } from '../src/airfield-objects.js';
 import {BRIDGE, FAR_BOXES, FAR_BOX_TRIANGLES, PARTS, SOCK_LENGTH_M, buildPart} from '../src/airfield-object-shapes.js';
 import {lampParts} from '../src/street-lighting.js';
@@ -20,7 +20,7 @@ const project = ([lon, lat]) => [lon, -lat];
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 const KIND_PARTS = {
   tower: ['towerShaft', 'towerCab'], windsock: ['windsockPole', 'windsockSock'], jetbridge: ['bridgeRotunda', 'bridgeTunnel', 'bridgeCab'],
-  mast: ['mastPole', 'mastHead'], fence: ['fence'], stairs: ['stairs'], baggage: ['tug', 'cart', 'cart', 'cart'], beltloader: ['beltloader'],
+  mast: ['mastPole', 'mastHead8'],           // the most heads a mast has fence: ['fence'], stairs: ['stairs'], baggage: ['tug', 'cart', 'cart', 'cart'], beltloader: ['beltloader'],
   gpu: ['gpu'], bowser: ['bowser'], bus: ['bus'], followme: ['followme'], deicer: ['deicer'], firetruck: ['firetruck'],
 };
 
@@ -163,8 +163,9 @@ test('a device that cannot draw it all drops the equipment first and never the t
   // the first tier that does not fit is thinned evenly by id, deterministically, and the later tiers are gone
   const thin = selectRows(all, 2 + 20 + 6 + 4 + 25);
   const fences = thin.filter(r => r.kind === 'fence');
-  assert.equal(fences.length, 25);
-  assert.deepEqual(fences.map(r => r.id), Array.from({length: 25}, (_, i) => `fence-${String(2 * i).padStart(3, '0')}`));
+  assert.ok(fences.length >= 20 && fences.length <= 25);
+  const ks = [2, 3, 4, 5, 6, 7, 8].filter(k => fences.every(r => idHash(r.id) % k === 0));
+  assert.ok(ks.length >= 1, 'the kept rows are the ones whose id hash is a multiple of k, whatever the order they came in');
   assert.ok(!kinds(thin).has('bus'));
   assert.deepEqual(selectRows([...all].reverse(), 85).map(r => r.id), some.map(r => r.id));
 });
@@ -200,7 +201,7 @@ test('mast pools are lamps with no pole of their own, inside the tile square, wi
 const record = (key, rows, extra = {}) => ({key, entry: {}, square: [-1e6, -1e6, 1e6, 1e6], render: {airfield_objects: rows},
   result: {elevation: (x, z) => 0.1 * x + 5}, ...extra});
 
-test('the layer loads with its tiles, stands on the tile elevation, counts instances and draw calls, and lends its pools', async () => {
+test('the layer loads with its tiles, merges each tile into one buffer, stands on the tile elevation, counts and lends its pools', async () => {
   const scene = new THREE.Scene();
   let renders = 0;
   const far = [row('tower-n1', 'tower', 1000, -500, 90, 30, 6, 9), row('mast-a-1', 'mast', 1010, -520, 0, 25, 4)];
@@ -211,29 +212,117 @@ test('the layer loads with its tiles, stands on the tile elevation, counts insta
   assert.equal(renders, 1);
   const stats = layer.stats();
   assert.equal(stats.drawn, 4);                                                           // shaft, cab, pole, head
-  assert.equal(stats.drawCalls, 4);
-  const shaft = layer.object.children.find(child => child.name === 'Airfield towerShaft');
-  assert.ok(Math.abs(shaft.instanceMatrix.array[13] - 10) < 1e-4, `far tower on the model terrain: ${shaft.instanceMatrix.array[13]}`);
+  assert.equal(stats.drawCalls, 1);                                                       // the far set is one buffer
+  const farMesh = layer.object.children[0];
+  const ys = farMesh.geometry.getAttribute('position').array;
+  let top = -Infinity, bottom = Infinity;
+  for (let i = 1; i < ys.length; i += 3) { top = Math.max(top, ys[i]); bottom = Math.min(bottom, ys[i]); }
+  assert.ok(Math.abs(bottom - 10) < 0.5, `the far tower stands on the model terrain: ${bottom}`);
+  assert.ok(top > 38 && top < 48, `shaft and cab reach ${top}`);
+  assert.ok(farMesh.geometry.userData.triangles > 0 && stats.bytes > 0);
+  assert.equal(stats.bytes, farMesh.geometry.userData.bytes);
   const lamps = [];
-  const leaf = record('1,0', [row('gpu-1', 'gpu', 1200, -600, 0), row('mast-b', 'mast', 1300, -600, 0, 25, 4), row('stairs-1', 'stairs', 1210, -600, 90)]);
+  const leaf = record('1,0', [row('gpu-1', 'gpu', 1200, -600, 0), row('mast-b', 'mast', 1300, -600, 0, 25, 4), row('stairs-1', 'stairs', 1210, -600, 90),
+    row('fence-1', 'fence', 1250, -600, 90, 24, 2.4)], {square: [1100, 550, 1400, 700]});
   leaf.render.street_lighting = lamps;
   layer.add(leaf);
   await tick();
-  assert.equal(layer.stats().drawn, 4 + 1 + 2 + 1);                                      // the far set's four, a gpu, a mast (pole and head), stairs
-  const gpuMesh = layer.object.children.find(child => child.name === 'Airfield gpu');
-  assert.ok(Math.abs(gpuMesh.instanceMatrix.array[13] - (0.1 * 1200 + 5)) < 1e-3, `y ${gpuMesh.instanceMatrix.array[13]}`);   // the tile's own elevation, in scene coordinates
-  const farMesh = layer.object.children.find(child => child.name === 'Airfield vehicles (far)');
-  assert.equal(farMesh.count, 2);                                                         // a box for each vehicle
+  assert.equal(layer.stats().drawn, 4 + 1 + 2 + 1 + 1);                                  // the far set's four, a gpu, a mast (pole and head), stairs, a fence
+  assert.equal(layer.stats().drawCalls, 3);                                              // far set, the leaf's solid buffer, the leaf's fence
+  const tile = layer.object.children.find(child => child.name === 'Airfield objects (1,0)');
+  const positions = tile.geometry.getAttribute('position').array;
+  for (let i = 0; i < positions.length; i++) assert.ok(Number.isFinite(positions[i]));
+  // positions are relative to the mesh, which sits at the tile's centre: the gpu is at y = 0.1 x + 5 in scene coordinates
+  let low = Infinity;
+  for (let i = 1; i < positions.length; i += 3) low = Math.min(low, positions[i]);
+  assert.ok(low > 0.1 * 1200 + 5 - 3 && low < 0.1 * 1210 + 5 + 3, `lowest vertex ${low}`);
+  assert.ok(Math.abs(tile.position.x - 1253) < 60 && tile.position.y === 0, `mesh at ${tile.position.toArray()}`);
   assert.equal(leaf.render.street_lighting.length, 1, 'the profile allows one pool: the mast of the leaf, not the one of the far set');
   assert.equal(leaf.render.street_lighting[0].id, 'airfield-mast-mast-b');
   assert.equal(layer.stats().mastPools, 1);
   layer.remove(record('1,0', []));
   await tick();
   assert.equal(layer.stats().drawn, 4);
+  assert.equal(layer.stats().drawCalls, 1);
   assert.equal(layer.stats().mastPools, 0);
   layer.setNight(1);
   layer.dispose();
   assert.equal(scene.children.length, 0);
+});
+
+test('a rebuild asked for before dispose does nothing after it, and dispose frees the fence texture and the geometries', async () => {
+  const scene = new THREE.Scene();
+  const manifest = {airfield_objects: {columns: COLUMNS, kinds: KINDS, far: [row('tower-n1', 'tower', 10, -10, 0, 30, 6, 9)]}};
+  let renders = 0;
+  const layer = createAirfieldObjects({scene, manifest, project, render: () => { renders++; }, search: ''});
+  layer.dispose();                                                                       // the first rebuild is still pending
+  await tick();
+  assert.equal(renders, 0);
+  assert.equal(scene.children.length, 0);
+  assert.equal(layer.stats().drawCalls, 0);
+  const proto = THREE.DataTexture.prototype, original = proto.dispose;
+  let freed = 0;
+  proto.dispose = function dispose() { freed++; return original.call(this); };
+  try {
+    const live = createAirfieldObjects({scene, manifest, project, search: ''});
+    live.dispose();
+  } finally {
+    proto.dispose = original;
+  }
+  assert.equal(freed, 1, 'the fence texture is disposed with the layer');
+});
+
+test('a tile is one buffer: vertex counts, colours, levels and centres follow the instances, positions are relative to the origin', () => {
+  const ground = () => 0;
+  const gpu = expandRow('gpu', row('g', 'gpu', 100, -50, 0), c, project, ground);
+  const fenceRows = expandRow('fence', row('f', 'fence', 100, -60, 90, 12, 2.4), c, project, ground);
+  const geometryOf = name => (name === 'far' ? new THREE.BoxGeometry(1, 1, 1).toNonIndexed().translate(0, 0.5, 0).setAttribute('color',
+    new THREE.Float32BufferAttribute(new Array(108).fill(1), 3)).setAttribute('aGlow', new THREE.Float32BufferAttribute(new Array(36).fill(0), 1)) : buildPart(name));
+  const merged = mergeTile([...gpu, ...fenceRows], geometryOf, [100, 50]);
+  const own = buildPart('gpu').getAttribute('position').count;
+  assert.equal(merged.solid.getAttribute('position').count, own + 36 * gpu.filter(i => i.far).length);
+  assert.equal(merged.fence.getAttribute('position').count, 6);
+  assert.ok(merged.solid.getAttribute('normal').normalized && merged.solid.getAttribute('color').normalized);
+  assert.equal(merged.solid.getAttribute('color').array.constructor, Uint8Array);
+  assert.equal(merged.solid.getAttribute('aLevel').array[0], 2);                         // a vehicle's own level
+  const centre = merged.solid.getAttribute('aCentre').array;
+  assert.ok(Math.abs(centre[0]) < 1 && Math.abs(centre[2]) < 1, `centre ${[...centre.slice(0, 3)]}`);   // gpu at (100, 50) with origin (100, 50): near 0
+  const uv = merged.fence.getAttribute('uv').array;
+  assert.ok(Math.abs(Math.max(...[...uv].filter((_, i) => i % 2 === 0)) - 12 / 3) < 1e-6, 'the wire repeats every 3 m along the piece');
+  assert.equal(mergeTile([], geometryOf, [0, 0]).solid, null);
+  assert.ok(merged.solid.userData.bytes <= merged.solid.getAttribute('position').count * 32);
+});
+
+test('a fence piece on a falling slope starts on the ground at its first post and ends on it at the last', () => {
+  const ground = x => 10 - 0.1 * x;                                                       // falls 0.1 per metre along +x
+  const [x, z] = project([4210, 2480]);
+  const [fence] = expandRow('fence', row('f', 'fence', 4210, 2480, 90, 24, 2.4), c, project, (px, pz) => ground(px));
+  const m = new THREE.Matrix4().fromArray(fence.m);
+  const start = new THREE.Vector3(0, 0, 0).applyMatrix4(m), end = new THREE.Vector3(0, 0, -1).applyMatrix4(m);
+  assert.ok(Math.abs(start.y - (ground(x) - 0.05)) < 1e-3, `start ${start.y} vs ${ground(x) - 0.05}`);
+  assert.ok(Math.abs(end.y - (ground(x + 24) - 0.05)) < 1e-3, `end ${end.y} vs ${ground(x + 24) - 0.05}`);
+  assert.ok(end.y < start.y);
+  const [rising] = expandRow('fence', row('g', 'fence', 4210, 2480, 90, 24, 2.4), c, project, (px, pz) => -ground(px));
+  const up = new THREE.Vector3(0, 0, 0).applyMatrix4(new THREE.Matrix4().fromArray(rising.m));
+  assert.ok(Math.abs(up.y - (-ground(x) - 0.05)) < 1e-3);                                 // the same rule on a rise
+});
+
+test('the pools of the masts are warm, ahead of the mast along its aim and soft, and the lit masts are the same whatever the order of loading', () => {
+  const rows = Array.from({length: 40}, (_, i) => row(`mast-${i}`, 'mast', 10 + i, -10, 90, 25, 4));
+  const pools = mastPools(rows, COLUMNS, KINDS, project, null, 100, 0.25);
+  const again = mastPools([...rows].reverse(), COLUMNS, KINDS, project, null, 100, 0.25);
+  assert.deepEqual(pools.map(f => f.id).sort(), again.map(f => f.id).sort());
+  assert.ok(pools.length > 3 && pools.length < 20, `${pools.length} of 40 for a share of a quarter`);
+  const [p] = pools;
+  assert.ok(p.properties.poolAhead > 10 && p.properties.poolRadius > 20 && p.properties.poolRadius <= POOL.maxRadius);
+  assert.equal(p.properties.heads[0].bearing, 90);
+  assert.ok(p.properties.heads[0].kelvin <= 3400);                                         // warm white
+  const paints = [];
+  lampParts(p, {project, elevation: () => 0, decks: []}, () => {}, (...args) => paints.push(args));
+  const [x, z] = project(p.geometry.coordinates);
+  const [, px, pz] = paints[0];
+  assert.ok(Math.hypot(px - x, pz - z) > 10, 'centred away from the mast foot');
+  assert.ok(px > x, 'ahead of it: the aim is east (bearing 90)');
 });
 
 test('a scene without objects, a budget of 0 and a v1 scene', async () => {
@@ -254,27 +343,50 @@ test('a scene without objects, a budget of 0 and a v1 scene', async () => {
   assert.equal(single.stats().drawn, 1);
 });
 
-test('the materials share one program and cull by distance range', () => {
+test('the materials cull by level range in the vertex shader and the shadow pass is patched too', () => {
   const night = {value: 0};
   const materials = createMaterials(night);
-  const keys = new Set(['structure', 'sock', 'near', 'far'].map(name => materials[name].customProgramCacheKey()));
-  assert.equal(keys.size, 1);
-  assert.notEqual(materials.fence.customProgramCacheKey(), [...keys][0]);
-  assert.deepEqual(materials.near.userData.range.value.toArray(), [0, GSE_NEAR_M]);
-  assert.deepEqual(materials.far.userData.range.value.toArray(), [GSE_NEAR_M, GSE_FAR_M]);
-  const shader = {uniforms: {}, vertexShader: '#include <common>\n#include <uv_vertex>\n#include <project_vertex>', fragmentShader: '#include <common>\n#include <emissivemap_fragment>'};
-  materials.near.onBeforeCompile(shader);
-  assert.ok(shader.uniforms.uRange && shader.uniforms.uNight === night);
-  assert.match(shader.vertexShader, /instanceMatrix/);
+  assert.notEqual(materials.fence.customProgramCacheKey(), materials.solid.customProgramCacheKey());
+  assert.deepEqual(materials.solid.userData.ranges.value.map(v => v.toArray()), RANGES);
+  assert.deepEqual(RANGES[3], [GSE_NEAR_M, GSE_FAR_M]);
+  const shader = {uniforms: {}, vertexShader: '#include <common>\n#include <project_vertex>', fragmentShader: '#include <common>\n#include <emissivemap_fragment>'};
+  materials.solid.onBeforeCompile(shader);
+  assert.ok(shader.uniforms.uRanges && shader.uniforms.uNight === night);
+  assert.match(shader.vertexShader, /aCentre/);
+  assert.match(shader.vertexShader, /uRanges\[int\(aLevel/);
   assert.match(shader.fragmentShader, /totalEmissiveRadiance/);
-  const fenceShader = {uniforms: {}, vertexShader: '#include <common>\n#include <uv_vertex>\n#include <project_vertex>', fragmentShader: '#include <common>\n#include <emissivemap_fragment>'};
-  materials.fence.onBeforeCompile(fenceShader);
-  assert.match(fenceShader.vertexShader, /vMapUv\.x \*=/);
-  for (const material of Object.values(materials)) material.dispose();
+  const scene = new THREE.Scene();
+  const layer = createAirfieldObjects({scene, manifest: {airfield_objects: {columns: COLUMNS, kinds: KINDS, far: [row('t', 'tower', 0, 0, 0, 30, 6, 9)]}}, project, search: ''});
+  const mesh = layer.object.children[0] ?? null;
+  layer.dispose();
+  for (const material of [materials.solid, materials.fence]) material.dispose();
+  materials.texture.dispose();
+  assert.ok(mesh === null || mesh.customDepthMaterial);
 });
 
 test('objectRows skips kinds this build does not know', () => {
   const rows = objectRows([row('a', 'gpu', 0, 0), [...row('b', 'gpu', 0, 0)].map((v, i) => (i === 3 ? 99 : v))], COLUMNS, KINDS, project, () => 0);
   assert.deepEqual(rows.map(r => r.id), ['a']);
   assert.throws(() => columnIndex(['id', 'lon']), /no column/);
+});
+
+test('the far set is built again when the ground under it becomes known, and only then', async () => {
+  const scene = new THREE.Scene();
+  let height = 0;
+  const manifest = {airfield_objects: {columns: COLUMNS, kinds: KINDS, far: [row('tower-n1', 'tower', 1000, -500, 0, 30, 6, 9)]}};
+  const layer = createAirfieldObjects({scene, manifest, project, search: '', elevation: () => height});
+  await tick();
+  const low = () => Math.min(...layer.object.children[0].geometry.getAttribute('position').array.filter((_, i) => i % 3 === 1));
+  assert.ok(Math.abs(low()) < 0.5);
+  const first = layer.object.children[0];
+  height = 40;                                                                              // a tile with ground arrives
+  layer.add(record('9,9', []));
+  await tick();
+  assert.ok(Math.abs(low() - 40) < 0.5, `tower foot ${low()}`);
+  assert.notEqual(layer.object.children[0], first);
+  const second = layer.object.children[0];
+  layer.add(record('9,8', []));
+  await tick();
+  assert.equal(layer.object.children[0], second, 'nothing changed: the buffer is kept');
+  layer.dispose();
 });

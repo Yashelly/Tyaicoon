@@ -21,7 +21,7 @@
 // the apron, the equipment of the stands. The first tier that does not fit is thinned evenly (every k-th row by id) and
 // the tiers after it are dropped.
 import * as THREE from 'three';
-import {BRIDGE, CAB_REFERENCE_M, FAR_BOXES, FAR_BOX_TRIANGLES, KIND_BUDGET, PALETTE, PARTS, SOCK_LENGTH_M, buildPart} from './airfield-object-shapes.js';
+import {BRIDGE, CAB_REFERENCE_M, FAR_BOXES, FAR_BOX_TRIANGLES, KIND_BUDGET, MAST_HEADS_DEFAULT, MAST_HEADS_MAX, MAST_HEADS_MIN, PALETTE, PARTS, SOCK_LENGTH_M, buildPart} from './airfield-object-shapes.js';
 
 export {KIND_BUDGET, PARTS};
 export const GSE_NEAR_M = 300, GSE_FAR_M = 1500, FENCE_FAR_M = 4000, SOCK_FAR_M = 2500, NEVER_M = 1e9;
@@ -37,7 +37,11 @@ export const TIER = {
 export const TIER_COUNT = 7;
 export const VEHICLE = {tug: [2.8, 1.5], cart: [3.0, 1.9]};            // length, width (harness/airfield_objects.py VEHICLES)
 export const CART_GAP_M = 0.7;
-export const POOL = {style: 'suspended', mountHeight: 18, kelvin: 3600};   // the light pool of a mast lamp bank, as a street lamp head
+// The light pool of a mast, as a street lamp head with no pole: warm white, centred AHEAD_RATIO x the mast height ahead of it
+// along its aim (the bearing of its row: at the stands), RADIUS_RATIO x the height wide (at most MAX_RADIUS_M: a pool
+// farther than 60 m from the mast would leave the tile lighting's reach), flat in the middle and soft at the edge, so that
+// masts 60 m apart overlap into an even light (street-lighting.js, `flood`).
+export const POOL = {style: 'suspended', mountHeight: 18, kelvin: 3200, aheadRatio: 0.7, radiusRatio: 1.6, maxRadius: 40, strength: 0.5};
 
 export const columnIndex = columns => {
   const index = Object.fromEntries(columns.map((name, i) => [name, i]));
@@ -103,12 +107,12 @@ export function expandRow(kind, row, c, project, ground) {
     case 'mast': {
       const g = ground(x, z);
       put('mastPole', x, g, z, bearing, 0, 1, p1, 1);
-      put('mastHead', x, g + p1, z);
+      put(`mastHead${Math.max(MAST_HEADS_MIN, Math.min(MAST_HEADS_MAX, Math.round(p2 ?? MAST_HEADS_DEFAULT)))}`, x, g + p1, z);
       break;
     }
     case 'fence': {
       const length = p1, g0 = ground(x, z), g1 = ground(x + fx * length, z + fz * length);
-      put('fence', x, Math.min(g0, g1) - 0.05, z, bearing, Math.atan2(g1 - g0, length), 1, p2, Math.hypot(length, g1 - g0));   // along the slope
+      put('fence', x, g0 - 0.05, z, bearing, Math.atan2(g1 - g0, length), 1, p2, Math.hypot(length, g1 - g0));   // from the start's ground, along the slope
       break;
     }
     case 'baggage': {
@@ -139,9 +143,17 @@ export function objectRows(rows, columns, names, project, ground) {
   return out;
 }
 
+// FNV-1a of a row id, 0 to 2^32: what thins the rows of a tier and picks the lit masts, the same whichever tiles are loaded.
+export function idHash(id) {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i++) { h ^= id.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+
 // Which rows a device with room for `cap` instances keeps: all of a tier, tiers in order, until one does not fit; that
-// tier is thinned (every k-th row by id, the smallest k that fits) and the later ones go. Tier 0 (the tower) is never
-// dropped, whatever the cap. Returns the kept rows in id order within each tier.
+// tier is thinned (the rows whose id hash is 0 modulo k, the smallest k that fits, so a row's fate does not depend on
+// which other tiles are loaded or in what order) and the later ones go. Tier 0 (the tower) is never dropped, whatever
+// the cap. Returns the kept rows in id order within each tier.
 export function selectRows(rows, cap) {
   const tiers = Array.from({length: TIER_COUNT}, () => []);
   for (const row of rows) tiers[row.tier].push(row);
@@ -155,8 +167,8 @@ export function selectRows(rows, cap) {
       room -= size;
       continue;
     }
-    for (let k = 2; k <= list.length && room > 0; k++) {
-      const some = list.filter((_, i) => i % k === 0);
+    for (let k = 2; k <= 4 * list.length + 1 && room > 0; k++) {
+      const some = list.filter(row => idHash(row.id) % k === 0);
       if (some.reduce((sum, row) => sum + row.instances.length, 0) <= room) { kept.push(...some); break; }
     }
     break;
@@ -171,21 +183,27 @@ export function objectBudget(search = globalThis.location?.search ?? '', profile
 }
 
 // Pseudo street lamps for the pools of the masts of a tile: `rows` are mast rows, `square` [x0, z0, x1, z1] the tile in
-// the scene frame; at most `room` are made. They have no pole or head of their own (`poolOnly`, street-lighting.js).
-export function mastPools(rows, columns, names, project, square, room) {
+// the scene frame; at most `room` are made, and only for the masts whose id hash is under `share` (0 to 1: the same masts
+// whichever tiles are loaded first). They have no pole or head of their own (`poolOnly`, street-lighting.js).
+export function mastPools(rows, columns, names, project, square, room, share = 1) {
   const c = columnIndex(columns);
   const out = [];
-  for (const row of rows) {
+  const seen = new Set();
+  for (const row of [...rows].sort((a, b) => (String(a[c.id]) < String(b[c.id]) ? -1 : 1))) {
     if (out.length >= room) break;
-    if (names[row[c.kind]] !== 'mast') continue;
+    if (names[row[c.kind]] !== 'mast' || seen.has(row[c.id])) continue;
+    seen.add(row[c.id]);
+    if (idHash(String(row[c.id])) / 4294967296 >= share) continue;
     const [x, z] = project([row[c.lon], row[c.lat]]);
     if (square && !(x >= square[0] && x < square[2] && z >= square[1] && z < square[3])) continue;
+    const height = row[c.p1] > 0 ? row[c.p1] : 25;
     out.push({
       type: 'Feature', id: `airfield-mast-${row[c.id]}`, order: 0,
       geometry: {type: 'Point', coordinates: [row[c.lon], row[c.lat]]},
       properties: {
         poolOnly: true, height: POOL.mountHeight, style: POOL.style, material: 'steel', streetBearing: 0,
-        heads: [{bearing: 0, mountHeight: POOL.mountHeight, kelvin: POOL.kelvin, role: 'path'}],
+        poolAhead: POOL.aheadRatio * height, poolRadius: Math.min(POOL.maxRadius, POOL.radiusRatio * height), poolStrength: POOL.strength,
+        heads: [{bearing: row[c.heading] ?? 0, mountHeight: POOL.mountHeight, kelvin: POOL.kelvin, role: 'path'}],
       },
     });
   }
@@ -219,28 +237,30 @@ function fenceTexture() {          // chain link: a post at the left edge of eac
   return texture;
 }
 
+// The level of an object's vertices: it picks the distance range in `RANGES` (metres from the camera to the object's centre).
+export const LEVEL = {structure: 0, sock: 1, near: 2, far: 3};
+export const RANGES = [[0, NEVER_M], [0, SOCK_FAR_M], [0, GSE_NEAR_M], [GSE_NEAR_M, GSE_FAR_M]];
+const NEAR_PARTS = new Set(['gpu', 'tug', 'cart', 'stairs', 'beltloader', 'bowser', 'bus', 'followme', 'deicer', 'firetruck']);
+export const levelOf = part => (part.startsWith('windsock') ? LEVEL.sock : NEAR_PARTS.has(part) ? LEVEL.near : LEVEL.structure);
+
 const GLOW_RGB = 'vec3(1.0, 0.86, 0.55)';
-function patchMaterial(material, range, night, fence = false) {
-  const uRange = {value: new THREE.Vector2(...range)};
-  material.userData.range = uRange;
-  material.customProgramCacheKey = () => (fence ? 'airfield-objects-fence' : 'airfield-objects');
+// The vertex cull of a merged buffer: aCentre is the centre of the vertex's object (relative to the mesh), aLevel its level.
+const CULL_DECLARE = 'attribute float aLevel;\nattribute vec3 aCentre;\nuniform vec2 uRanges[4];';
+const cullGlsl = (viewer) => `
+  float aoDist = distance((modelMatrix * vec4(aCentre, 1.0)).xyz, ${viewer});
+  vec2 aoRange = uRanges[int(aLevel + 0.5)];
+  if (aoDist < aoRange.x || aoDist > aoRange.y) gl_Position = vec4(0., 0., 2., 1.);`;
+function patchMaterial(material, night, fence = false) {
+  const uRanges = {value: RANGES.map(range => new THREE.Vector2(...range))};
+  if (fence) uRanges.value[0].set(0, FENCE_FAR_M);
+  material.userData.ranges = uRanges;
+  material.customProgramCacheKey = () => (fence ? 'airfield-objects-fence-v2' : 'airfield-objects-v2');
   material.onBeforeCompile = shader => {
-    shader.uniforms.uRange = uRange;
+    shader.uniforms.uRanges = uRanges;
     shader.uniforms.uNight = night;
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float aGlow;\nvarying float vGlow;\nuniform vec2 uRange;')
-      .replace('#include <project_vertex>', `#include <project_vertex>
-        vGlow = aGlow;
-        #ifdef USE_INSTANCING
-          float aoDist = distance((modelMatrix * instanceMatrix * vec4(0., 0., 0., 1.)).xyz, cameraPosition);
-          if (aoDist < uRange.x || aoDist > uRange.y) gl_Position = vec4(0., 0., 2., 1.);
-        #endif`);
-    if (fence) {
-      shader.vertexShader = shader.vertexShader.replace('#include <uv_vertex>', `#include <uv_vertex>
-        #ifdef USE_MAP
-          vMapUv.x *= length(instanceMatrix[2].xyz) / ${FENCE_TILE_M.toFixed(1)};
-        #endif`);
-    }
+      .replace('#include <common>', `#include <common>\nattribute float aGlow;\nvarying float vGlow;\n${CULL_DECLARE}`)
+      .replace('#include <project_vertex>', `#include <project_vertex>\n  vGlow = aGlow;${cullGlsl('cameraPosition')}`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\nvarying float vGlow;\nuniform float uNight;')
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
@@ -249,21 +269,116 @@ function patchMaterial(material, range, night, fence = false) {
   return material;
 }
 
-// The materials: vertex colours, one per range of the distance cut-off, all sharing one program; the fence its own.
-export function createMaterials(night) {
-  const base = {vertexColors: true, roughness: 0.66, metalness: 0.12};
-  const solid = range => patchMaterial(new THREE.MeshStandardMaterial(base), range, night);
-  const fence = patchMaterial(new THREE.MeshStandardMaterial({
-    roughness: 0.8, metalness: 0.2, map: fenceTexture(), vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide,
-  }), [0, FENCE_FAR_M], night, true);
-  return {
-    structure: solid([0, NEVER_M]), sock: solid([0, SOCK_FAR_M]), near: solid([0, GSE_NEAR_M]), far: solid([GSE_NEAR_M, GSE_FAR_M]), fence,
+// The shadow pass: the same cut-off measured from the viewer's camera (the shadow camera is elsewhere), and the far boxes
+// cast nothing, so the full models that stand within GSE_NEAR_M of the viewer are the only vehicle shadows.
+function depthMaterial(viewer) {
+  const uRanges = {value: RANGES.map(range => new THREE.Vector2(...range))};
+  uRanges.value[LEVEL.far].set(1, 0);                 // an empty range: never drawn into the shadow map
+  const material = new THREE.MeshDepthMaterial({depthPacking: THREE.RGBADepthPacking});
+  material.customProgramCacheKey = () => 'airfield-objects-depth-v2';
+  material.onBeforeCompile = shader => {
+    shader.uniforms.uRanges = uRanges;
+    shader.uniforms.uViewer = viewer;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\n${CULL_DECLARE}\nuniform vec3 uViewer;`)
+      .replace('#include <project_vertex>', `#include <project_vertex>${cullGlsl('uViewer')}`);
   };
+  return material;
 }
 
-const NEAR_PARTS = new Set(['gpu', 'tug', 'cart', 'stairs', 'beltloader', 'bowser', 'bus', 'followme', 'deicer', 'firetruck']);
-const MATERIAL_OF = part => (part === 'fence' ? 'fence' : NEAR_PARTS.has(part) ? 'near' : part.startsWith('windsock') ? 'sock' : 'structure');
-const CASTS = part => !part.startsWith('windsock') && part !== 'fence';
+// The materials: vertex colours, one for the solid things and one (with the wire texture) for the fence, both with the
+// distance cut-off of RANGES in the vertex shader.
+export function createMaterials(night) {
+  const base = {vertexColors: true, roughness: 0.66, metalness: 0.12};
+  const solid = patchMaterial(new THREE.MeshStandardMaterial(base), night);
+  const texture = fenceTexture();
+  const fence = patchMaterial(new THREE.MeshStandardMaterial({
+    roughness: 0.8, metalness: 0.2, map: texture, vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+  }), night, true);
+  return {solid, fence, texture};
+}
+
+// -------------------------------------------------------------------------------------------------------- merged tiles
+const NORMAL_SCALE = 127;
+const toByte = value => Math.max(0, Math.min(255, Math.round(value * 255)));
+const normalMatrix = new THREE.Matrix3(), matrix4 = new THREE.Matrix4();
+
+// The instances of one tile (or the far set) merged into non-indexed buffers: {solid, fence} (each a BufferGeometry or
+// null), positions relative to `origin` [x, z] (the mesh is placed there). Per vertex: position (3 floats), normal (3
+// signed bytes), colour (3 bytes, the linear value), glow (1 byte), level (1 byte), the object's centre (3 floats): 32 bytes,
+// and a fence vertex 8 more for its texture coordinate. `geometryOf(part)` gives a part's non-indexed geometry.
+export function mergeTile(instances, geometryOf, origin) {
+  const solid = [], fence = [];
+  for (const inst of instances) (inst.part === 'fence' ? fence : solid).push(inst);
+  return {solid: buildBuffers(solid, geometryOf, origin, false), fence: buildBuffers(fence, geometryOf, origin, true)};
+}
+
+function buildBuffers(list, geometryOf, origin, fence) {
+  if (!list.length) return null;
+  const [ox, oz] = origin;
+  let count = 0;
+  for (const inst of list) count += geometryOf(inst.part).getAttribute('position').count + (inst.far ? geometryOf('far').getAttribute('position').count : 0);
+  const position = new Float32Array(3 * count), centre = new Float32Array(3 * count), normal = new Int8Array(3 * count);
+  const colour = new Uint8Array(3 * count), glow = new Uint8Array(count), level = new Uint8Array(count);
+  const uv = fence ? new Float32Array(2 * count) : null;
+  let triangles = 0, v = 0;
+  const put = (geometry, m, tint, lvl, cx, cy, cz, uScale) => {
+    const p = geometry.getAttribute('position').array, n = geometry.getAttribute('normal').array;
+    const col = tint ? null : geometry.getAttribute('color').array, g = geometry.getAttribute('aGlow').array;
+    const t = geometry.getAttribute('uv')?.array;
+    matrix4.fromArray(m);
+    normalMatrix.getNormalMatrix(matrix4);
+    const e = normalMatrix.elements;
+    const vertices = p.length / 3;
+    for (let i = 0; i < vertices; i++, v++) {
+      const x = p[3 * i], y = p[3 * i + 1], z = p[3 * i + 2];
+      position[3 * v] = m[0] * x + m[4] * y + m[8] * z + m[12] - ox;
+      position[3 * v + 1] = m[1] * x + m[5] * y + m[9] * z + m[13];
+      position[3 * v + 2] = m[2] * x + m[6] * y + m[10] * z + m[14] - oz;
+      const nx = n[3 * i], ny = n[3 * i + 1], nz = n[3 * i + 2];
+      let wx = e[0] * nx + e[3] * ny + e[6] * nz, wy = e[1] * nx + e[4] * ny + e[7] * nz, wz = e[2] * nx + e[5] * ny + e[8] * nz;
+      const len = Math.hypot(wx, wy, wz) || 1;
+      normal[3 * v] = Math.round(wx / len * NORMAL_SCALE); normal[3 * v + 1] = Math.round(wy / len * NORMAL_SCALE); normal[3 * v + 2] = Math.round(wz / len * NORMAL_SCALE);
+      for (let k = 0; k < 3; k++) colour[3 * v + k] = toByte(tint ? tint[k] : col[3 * i + k]);
+      glow[v] = tint ? 0 : toByte(g[i]);
+      level[v] = lvl;
+      centre[3 * v] = cx - ox; centre[3 * v + 1] = cy; centre[3 * v + 2] = cz - oz;
+      if (uv) { uv[2 * v] = t[2 * i] * uScale; uv[2 * v + 1] = t[2 * i + 1]; }
+    }
+    triangles += vertices / 3;
+  };
+  for (const inst of list) {
+    put(geometryOf(inst.part), inst.m, null, levelOf(inst.part), inst.x, inst.y, inst.z, fence ? Math.hypot(inst.m[8], inst.m[9], inst.m[10]) / FENCE_TILE_M : 1);
+    if (inst.far) {
+      const [sx, sy, sz] = inst.far.size;
+      const m = composeMatrix(new Float32Array(16), 0, inst.x, inst.y, inst.z, inst.yaw, 0, sx, sy, sz);
+      const rgb = colourFor(FAR_BOXES[inst.far.key].colour);
+      put(geometryOf('far'), m, [rgb.r, rgb.g, rgb.b], LEVEL.far, inst.x, inst.y, inst.z, 1);
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(position, 3));
+  geometry.setAttribute('normal', new THREE.BufferAttribute(normal, 3, true));
+  geometry.setAttribute('color', new THREE.BufferAttribute(colour, 3, true));
+  geometry.setAttribute('aGlow', new THREE.BufferAttribute(glow, 1, true));
+  geometry.setAttribute('aLevel', new THREE.BufferAttribute(level, 1));
+  geometry.setAttribute('aCentre', new THREE.BufferAttribute(centre, 3));
+  if (uv) geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  geometry.computeBoundingSphere();
+  geometry.userData.triangles = triangles;
+  geometry.userData.bytes = position.byteLength + centre.byteLength + normal.byteLength + colour.byteLength + glow.byteLength + level.byteLength + (uv?.byteLength ?? 0);
+  return geometry;
+}
+
+// A short signature of what a tile's buffers are made of: the kept rows and the ground under their instances.
+function signature(rows) {
+  let h = 2166136261, n = 0;
+  for (const row of rows) {
+    h = Math.imul(h ^ idHash(row.id), 16777619);
+    for (const inst of row.instances) { h = Math.imul(h ^ (Math.round(inst.y * 10) | 0), 16777619); n++; }
+  }
+  return `${rows.length}:${n}:${h >>> 0}`;
+}
 
 export function createAirfieldObjects({scene, manifest, project, render = () => {}, profile = null, search, elevation = null}) {
   const legend = manifest?.airfield_objects;
@@ -275,102 +390,100 @@ export function createAirfieldObjects({scene, manifest, project, render = () => 
   if (!legend || !cap) return off();
   const names = legend.kinds;
   const night = {value: 0};
+  const viewer = {value: new THREE.Vector3()};
   const materials = createMaterials(night);
+  const depth = depthMaterial(viewer);
   const group = new THREE.Group();
   group.name = 'Airfield objects';
   group.visible = false;
   scene.add(group);
-  const meshes = new Map();           // part -> InstancedMesh (with a capacity); the far boxes under 'far'
   const geometries = new Map();
-  const farGeometry = (() => {
-    const geometry = new THREE.BoxGeometry(1, 1, 1);
-    geometry.translate(0, 0.5, 0);
-    const corners = geometry.getAttribute('position').count;               // the material reads vertex colours and glow like the parts do
-    geometry.setAttribute('color', new THREE.Float32BufferAttribute(new Array(3 * corners).fill(1), 3));
-    geometry.setAttribute('aGlow', new THREE.Float32BufferAttribute(new Array(corners).fill(0), 1));
-    geometry.userData.triangles = FAR_BOX_TRIANGLES;
-    return geometry;
-  })();
   const far = legend.far?.length ? legend.far : null;
+  const farMasts = far ? far.filter(row => names[row[columnIndex(legend.columns).kind]] === 'mast').length : 0;
+  const share = Math.min(1, poolCap / Math.max(1, farMasts));       // which masts light: by id hash, whichever tiles load first
   const pools = new Map();            // tile key -> number of mast pools handed to the street lighting
-  let nightValue = 0, pending = false, drawn = 0, total = 0, kept = [], triangles = 0;
+  const built = new Map();            // tile key -> {sig, solid, fence, triangles, bytes}
+  let nightValue = 0, pending = false, disposed = false, drawn = 0, total = 0, kept = [], triangles = 0, bytes = 0;
 
   function geometryOf(part) {
-    if (part === 'far') return farGeometry;
+    if (part === 'far') {
+      if (!geometries.has('far')) {
+        const box = new THREE.BoxGeometry(1, 1, 1).toNonIndexed();
+        box.translate(0, 0.5, 0);
+        box.setAttribute('color', new THREE.Float32BufferAttribute(new Array(3 * box.getAttribute('position').count).fill(1), 3));
+        box.setAttribute('aGlow', new THREE.Float32BufferAttribute(new Array(box.getAttribute('position').count).fill(0), 1));
+        geometries.set('far', box);
+      }
+      return geometries.get('far');
+    }
     if (!geometries.has(part)) geometries.set(part, buildPart(part));
     return geometries.get(part);
   }
-  function meshFor(part, count) {
-    let mesh = meshes.get(part);
-    if (mesh && mesh.instanceMatrix.count >= count) return mesh;
-    if (mesh) { group.remove(mesh); mesh.dispose(); }
-    const capacity = Math.max(16, 2 ** Math.ceil(Math.log2(count)));
-    const far = part === 'far';
-    mesh = new THREE.InstancedMesh(geometryOf(part), materials[far ? 'far' : MATERIAL_OF(part)], capacity);
-    mesh.name = far ? 'Airfield vehicles (far)' : `Airfield ${part}`;
-    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    if (far) mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(3 * capacity), 3).setUsage(THREE.DynamicDrawUsage);
-    mesh.castShadow = !far && CASTS(part);
+  function meshOf(geometry, material, name, key, casts) {
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.name = `Airfield ${name} (${key})`;
+    mesh.position.set(...geometry.userData.origin ?? [0, 0, 0]);
+    mesh.castShadow = casts;
     mesh.receiveShadow = true;
     mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
     mesh.raycast = () => {};
-    mesh.count = 0;
-    meshes.set(part, mesh);
+    if (casts) {
+      mesh.customDepthMaterial = depth;
+      mesh.onBeforeRender = (renderer, sceneArg, camera) => { if (camera.isPerspectiveCamera) viewer.value.setFromMatrixPosition(camera.matrixWorld); };
+    }
     group.add(mesh);
     return mesh;
   }
-  const tint = new THREE.Color();
+  function drop(entry) {
+    for (const mesh of [entry.solid, entry.fence]) {
+      if (!mesh) continue;
+      group.remove(mesh);
+      mesh.geometry.dispose();
+    }
+  }
   function rebuild() {
-    if (far) tiles.set('far', objectRows(far, legend.columns, names, project, (x, z) => (elevation ? elevation(x, z) ?? 0 : 0)));
+    if (disposed) return;
+    if (far) tiles.set('far', objectRows(far, legend.columns, names, project, (x, z) => (elevation ? elevation(x, z) ?? 0 : 0)).map(row => ({...row, tile: 'far'})));
     const all = [];
     for (const key of [...tiles.keys()].sort()) all.push(...tiles.get(key));
     kept = selectRows(all, cap);
-    const byPart = new Map(), boxes = [];
+    const byTile = new Map();
     for (const row of kept) {
-      for (const inst of row.instances) {
-        if (!byPart.has(inst.part)) byPart.set(inst.part, []);
-        byPart.get(inst.part).push(inst);
-        if (inst.far) boxes.push(inst);
-      }
+      if (!byTile.has(row.tile)) byTile.set(row.tile, []);
+      byTile.get(row.tile).push(row);
+    }
+    for (const [key, entry] of built) {
+      if (!byTile.has(key)) { drop(entry); built.delete(key); }
+    }
+    for (const [key, rows] of byTile) {
+      const sig = signature(rows);
+      if (built.get(key)?.sig === sig) continue;
+      if (built.has(key)) drop(built.get(key));
+      const instances = rows.flatMap(row => row.instances);
+      const origin = [Math.round(instances.reduce((sum, i) => sum + i.x, 0) / instances.length), Math.round(instances.reduce((sum, i) => sum + i.z, 0) / instances.length)];
+      const merged = mergeTile(instances, geometryOf, origin);
+      for (const geometry of [merged.solid, merged.fence]) if (geometry) geometry.userData.origin = [origin[0], 0, origin[1]];
+      built.set(key, {
+        sig, solid: merged.solid && meshOf(merged.solid, materials.solid, 'objects', key, true),
+        fence: merged.fence && meshOf(merged.fence, materials.fence, 'fence', key, false),
+      });
     }
     drawn = kept.reduce((sum, row) => sum + row.instances.length, 0);
-    triangles = 0;
-    for (const [part, mesh] of meshes) mesh.count = 0;
-    for (const [part, list] of byPart) {
-      const mesh = meshFor(part, list.length);
-      list.forEach((inst, i) => mesh.instanceMatrix.array.set(inst.m, 16 * i));
-      mesh.count = list.length;
-      triangles += list.length * geometryOf(part).userData.triangles;
-      mesh.boundingSphere = null;
-      mesh.instanceMatrix.clearUpdateRanges();
-      mesh.instanceMatrix.addUpdateRange(0, 16 * list.length);
-      mesh.instanceMatrix.needsUpdate = true;
-    }
-    if (boxes.length) {
-      const mesh = meshFor('far', boxes.length);
-      const m = new Float32Array(16);
-      boxes.forEach((inst, i) => {
-        const [sx, sy, sz] = inst.far.size, colourName = FAR_BOXES[inst.far.key].colour;
-        composeMatrix(m, 0, inst.x, inst.y, inst.z, inst.yaw, 0, sx, sy, sz);
-        mesh.instanceMatrix.array.set(m, 16 * i);
-        mesh.instanceColor.array.set(tint.copy(colourFor(colourName)).toArray(), 3 * i);
-      });
-      mesh.count = boxes.length;
-      mesh.boundingSphere = null;
-      for (const attribute of [mesh.instanceMatrix, mesh.instanceColor]) {
-        attribute.clearUpdateRanges();
-        attribute.addUpdateRange(0, attribute.itemSize * boxes.length);
-        attribute.needsUpdate = true;
+    triangles = 0; bytes = 0;
+    for (const entry of built.values()) {
+      for (const mesh of [entry.solid, entry.fence]) {
+        if (!mesh) continue;
+        triangles += mesh.geometry.userData.triangles;
+        bytes += mesh.geometry.userData.bytes;
       }
-      triangles += boxes.length * FAR_BOX_TRIANGLES;
     }
-    for (const mesh of meshes.values()) mesh.visible = mesh.count > 0;
-    group.visible = drawn > 0;
+    group.visible = built.size > 0;
   }
   function schedule() {
-    if (pending) return;
+    if (pending || disposed) return;
     pending = true;
-    queueMicrotask(() => { pending = false; rebuild(); render(); });
+    queueMicrotask(() => { pending = false; if (disposed) return; rebuild(); render(); });
   }
   if (far) schedule();
 
@@ -380,20 +493,22 @@ export function createAirfieldObjects({scene, manifest, project, render = () => 
     const used = [...pools.values()].reduce((sum, n) => sum + n, 0);
     const room = poolCap - used;
     if (room <= 0 || !record.render) return;
-    const lamps = mastPools([...rows, ...(far ?? [])], legend.columns, names, project, record.square, room);
+    const lamps = mastPools([...rows, ...(far ?? [])], legend.columns, names, project, record.square, room, share);
     if (!lamps.length) return;
     record.render.street_lighting = [...(record.render.street_lighting ?? []), ...lamps];
     pools.set(record.key, lamps.length);
   }
   return {
     add(record) {
-      if (record.entry?.parent || record.key === 'far' || tiles.has(record.key)) return;
+      if (record.entry?.parent || record.key === 'far') return;
+      if (far) schedule();                                     // a tile brings ground: the far set's heights may be known now
+      if (tiles.has(record.key)) return;
       const rows = rowsOf(record) ?? [];
       lendPools(record, rows);
       if (!rows.length) return;
       const {elevation: own} = record.result ?? {};
       const ground = (x, z) => (own ? own(x, z) : 0);              // scene coordinates, like the tile's own elevation
-      const list = objectRows(rows, legend.columns, names, project, ground);
+      const list = objectRows(rows, legend.columns, names, project, ground).map(row => ({...row, tile: record.key}));
       tiles.set(record.key, list);
       total += list.length;
       schedule();
@@ -409,15 +524,21 @@ export function createAirfieldObjects({scene, manifest, project, render = () => 
     setNight(value) { nightValue = value; night.value = value; },
     stats: () => ({
       enabled: true, rows: total + (far?.length ?? 0), tiles: tiles.size - (tiles.has('far') ? 1 : 0), far: far?.length ?? 0, cap,
-      drawn, drawCalls: [...meshes.values()].filter(mesh => mesh.visible && mesh.count > 0).length, triangles,
+      drawn, drawCalls: [...built.values()].reduce((sum, entry) => sum + (entry.solid ? 1 : 0) + (entry.fence ? 1 : 0), 0), triangles, bytes,
       night: nightValue, mastPools: [...pools.values()].reduce((sum, n) => sum + n, 0), poolCap,
     }),
     dispose() {
+      disposed = true;
+      pending = false;
       scene.remove(group);
-      for (const mesh of meshes.values()) mesh.dispose();
+      for (const entry of built.values()) drop(entry);
+      built.clear();
       for (const geometry of geometries.values()) geometry.dispose();
-      farGeometry.dispose();
-      for (const material of Object.values(materials)) material.dispose();
+      geometries.clear();
+      materials.solid.dispose();
+      materials.fence.dispose();
+      materials.texture.dispose();
+      depth.dispose();
       tiles.clear();
       pools.clear();
       total = 0;
