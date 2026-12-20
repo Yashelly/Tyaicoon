@@ -148,6 +148,10 @@ export function liveTransit({url,index,clock,interval=15000,stale=120,reach=60,w
   // cancelled one is not drawn (the operator says it does not run) and the stop board says so.
   let predicted=new Map();
   const shown=new Map();  // trip id -> delay drawn now (it eases toward the matched delay)
+  // Trips drawn on their timetable in the last roster: a first report for one of them eases in from no delay (a
+  // handover), so a bus already on screen slows down or hurries instead of jumping, however large the delay.
+  let onSchedule=new Set();
+  const handover=new Set();
   let previous=new Map();  // vehicle id -> trip id of the last match: kept while it still fits
 
   // The trip of `list` that the vehicle is on: within reach of its shape, inside its calls, nearest its schedule. Every
@@ -289,10 +293,13 @@ export function liveTransit({url,index,clock,interval=15000,stale=120,reach=60,w
   // new report slows or hurries a vehicle rather than moving it; a change of more than two minutes is taken at once.
   function delay(id,time){
     const target=matched.get(id)?.delay ?? predicted.get(id)?.delay;
-    if(target==null){shown.delete(id);return null;}
+    if(target==null){shown.delete(id);handover.delete(id);return null;}
     const step=lastClock==null?Infinity:Math.max(0,time-lastClock)*catchUp;
-    const was=shown.get(id);
-    const value=was==null || Math.abs(target-was)>120 ? target : was+Math.max(-step,Math.min(step,target-was));
+    let was=shown.get(id);
+    if(was==null && onSchedule.has(id)){was=0;handover.add(id);}
+    const jump=was==null || Math.abs(target-was)>120 && !handover.has(id);
+    const value=jump ? target : was+Math.max(-step,Math.min(step,target-was));
+    if(value===target)handover.delete(id);
     shown.set(id,value);
     return value;
   }
@@ -307,13 +314,14 @@ export function liveTransit({url,index,clock,interval=15000,stale=120,reach=60,w
     // The trips to draw at clock `time` and the time each is drawn at: matched trips at time minus their delay; the
     // scheduled `roster` for modes the feed does not report. Call once per frame.
     roster(roster,time){
-      if(!fresh()){lastClock=time;return null;}
+      if(!fresh()){lastClock=time;onSchedule=new Set(roster.map(trip=>trip[0]));return null;}
       const result=[];
       const drawn=new Set();
+      const scheduled=new Set();
       for(const trip of roster){
         const id=trip[0],p=predicted.get(id);
         if(matched.has(id) || p)continue;
-        if(!(hideUnreported && modes.has(trip[2])))result.push({trip,time});
+        if(!(hideUnreported && modes.has(trip[2]))){result.push({trip,time});scheduled.add(id);}
       }
       for(const [id,c] of matched){
         const d=delay(id,time);
@@ -326,7 +334,8 @@ export function liveTransit({url,index,clock,interval=15000,stale=120,reach=60,w
         const trip=index.byId.get(id) ?? p.trip,d=p.delay==null ? 0 : delay(id,time),at=time-d;
         if(at>=trip[5][0] && at<trip[5].at(-1))result.push({trip,time:at,live:{...p,predicted:true}});
       }
-      for(const id of shown.keys())if(!matched.has(id) && !predicted.has(id))shown.delete(id);
+      for(const id of shown.keys())if(!matched.has(id) && !predicted.has(id)){shown.delete(id);handover.delete(id);}
+      onSchedule=scheduled;
       lastClock=time;
       return result;
     },
@@ -345,6 +354,8 @@ export function liveTransit({url,index,clock,interval=15000,stale=120,reach=60,w
       return {vehicle:c.vehicle.label??c.vehicle.id,delay:c.delay,reported:Boolean(c.reported),
         text:'Live position'+(c.byRoute?' (matched by route)':'')+' · '+(minutes>0?minutes+' min late':minutes<0?-minutes+' min early':'on time')+' · '+how};
     },
+    // The delay a trip is drawn at (eased, as in roster), or null without a fresh report: for the follow camera.
+    shownDelay(id){return fresh() ? shown.get(id) ?? null : null;},
     // The live delay of a trip for predicted times (the stop board), or null: {delay, reported} while the feed is fresh.
     // A trip update adds {cancelled} and {skipped: stop ids or sequences} and marks a delay without a vehicle {predicted}.
     delayOf(id){

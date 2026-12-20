@@ -93,10 +93,24 @@ What the viewer does with trip updates:
 - **A predicted trip without a vehicle** runs at its delay, and its inspection says "Predicted by the operator (no vehicle position)".
 - **A cancelled trip is not drawn.** On the stop board it reads `00:30 cancelled`, as a departure at a skipped stop does.
 
+## The late bus and the cars around it
+
+With the car bubble (`carBubble` + `transitFollow`, the default where the scene ships lane sequences), the street sends the delays of the reported trips to the lane simulation (`traffic.setLiveDelays`, whole seconds, only when they change). The bubble's transit runs each such trip at its live time (`liveShiftedIndex` in `transit-follow.js`), so:
+
+- the drawn bus, the follow camera and the stop board agree: the vehicle is read from the simulation at its shown time, and the board and the camera use the same delay;
+- cars queue behind the bus where it is drawn, and move off when it leaves;
+- a scheduled layover does not hold a trip running late: it drives to the end of its shape;
+- a first report for a trip already drawn on its timetable eases in at half a second per second, however large the delay, so a bus on screen slows down instead of going back through the cars behind it; a trip that first appears with its report takes the delay at once;
+- the follow panel gives the arrival on the clock (the plan's next stop plus the live delay) beside the scheduled one;
+- when the feed expires the delays are cleared: the bus catches up with its timetable at the follower's step, and the cars of the street are kept (no re-seed).
+
+Without the bubble (the older lane simulation), a delayed live vehicle is still drawn from its plan, and cars yield to its scheduled position.
+
 ## Limits
 
-- The lane simulation keeps running scheduled trips at their timetable time. A delayed live vehicle is drawn from its plan, not from the simulation. Cars therefore yield to its scheduled position, not its drawn one. The simulation takes the timetable once and rebuilds every driver when it changes, so a trip cannot leave it for as long as it is live without resetting the street. This is why the feed is off unless asked for (`?live=1`) or turned on per area (`onByDefault`).
+- Without the car bubble, see above. The feed is off unless asked for (`?live=1`) or turned on per area (`onByDefault`).
+- The next trip of a late bus's block keeps its timetable: for a minute or two the block can show the late vehicle and its next departure at the same time.
 - Between reports a vehicle moves on its plan. It may dwell or move a little differently from the real one until the next report.
 - A trip outside the scene's service day cannot be drawn: a trip added on the day, or a timetable from another day type with only route matching. The viewer draws the vehicles it can match and says nothing about the rest.
 
-Checks: `node --test game/tests/transit-live.test.js game/tests/live-vehicles-feed.test.js` (fictional line and feed).
+Checks: `node --test game/tests/transit-live.test.js game/tests/live-vehicles-feed.test.js game/tests/live-late-bus.test.js` (fictional line and feed).

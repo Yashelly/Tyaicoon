@@ -519,15 +519,24 @@ export function selectBody(models,trip,date){
 // The trip's state on its one timeline: the plan at time minus the delay the lane simulation built up. With the
 // worker's snapshots the pose carries only the delay (and hidden / holding), so the position always comes from the
 // plan and moves continuously (traffic-frames.js); the synchronous path still returns poses with positions.
-export function transitStateWithTraffic(index,trip,time,traffic){
-  const pose=traffic?.transitPose?.(trip[0],time);
+// A live trip (transit-live.js) is drawn at `time` = the clock minus its delay; `clock` is then the time the lane
+// simulation shows, where its snapshots carry the trip (it runs the trip at the same delay: setLiveDelays).
+// The arrival it reports is on the clock: the next stop's time on the plan plus the live delay (liveDelay), with
+// scheduledEta still the timetable's.
+export function transitStateWithTraffic(index,trip,time,traffic,clock=time){
+  const state=plannedWithTraffic(index,trip,time,traffic,clock),live=clock-time;
+  if(!live || !state)return state;
+  return {...state,eta:state.eta+live,delay:(state.delay??0)+live,liveDelay:live};
+}
+function plannedWithTraffic(index,trip,time,traffic,clock){
+  const pose=traffic?.transitPose?.(trip[0],clock);
   if(traffic?.bubbleLanePaths){
     return laneSequenceState(traffic.bubbleLanePaths,index.data,trip,index.state(trip,time),
       Number.isFinite(pose?.meter) ? pose : null);
   }
   if(pose?.hidden)return null;
   const elapsedDelay=pose?.elapsedDelay??0;
-  const poseTime=pose?.xy?(traffic.transitFrame?.time??time):time;
+  const poseTime=pose?.xy?(traffic.transitFrame?.time??clock)-(clock-time):time;
   const state=index.state(trip,poseTime-elapsedDelay);
   return state && pose ? {...state,...pose,eta:state.eta+elapsedDelay,delay:state.delay+elapsedDelay,
     holding:state.holding,trafficYielding:pose.holding} : state;

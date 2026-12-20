@@ -73,7 +73,8 @@ export function transitControls(index, reference, clock, openStreet, stateAt=ind
             +(current.holding?' · Holding for timetable':'')
             +(current.trafficYielding?' · Waiting for road traffic':'')
             +(current.trafficMatched?'':' · Timetable travel estimate')
-          : 'Next arrival '+formatTime(current.eta))
+          : 'Next arrival '+formatTime(current.eta)
+            +(current.liveDelay?' · '+formatDeviation(current.delay)+' · Scheduled '+formatTime(current.scheduledEta):''))
         +(current.xy?'':' · Position unavailable')+(model?' · Estimated vehicle: '+model.name:'');
     } else if (trip) text = trip[1]+' → '+trip[3]+' · Outside service at this time';
     const info=get('info');
