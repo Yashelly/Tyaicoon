@@ -41,7 +41,7 @@ export const CART_GAP_M = 0.7;
 // along its aim (the bearing of its row: at the stands), RADIUS_RATIO x the height wide (at most MAX_RADIUS_M: a pool
 // farther than 60 m from the mast would leave the tile lighting's reach), flat in the middle and soft at the edge, so that
 // masts 60 m apart overlap into an even light (street-lighting.js, `flood`).
-export const POOL = {style: 'suspended', mountHeight: 18, kelvin: 3200, aheadRatio: 0.7, radiusRatio: 1.6, maxRadius: 40, strength: 0.5};
+export const POOL = {style: 'suspended', mountHeight: 18, kelvin: 3200, aheadRatio: 1.4, radiusRatio: 1.9, maxRadius: 55, strength: 0.4};
 
 export const columnIndex = columns => {
   const index = Object.fromEntries(columns.map((name, i) => [name, i]));

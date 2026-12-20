@@ -22,22 +22,25 @@ Rules (the names are the constants):
   already drawn, with its own height evidence and the landmark and roof rules, so no second tower is added (the report
   says which won and why). The cab is lit at night.
 - windsock: mapped `aeroway=windsock`; else one Synthetic beside each runway, WINDSOCK_TDZ_M from the way's first end and
-  WINDSOCK_OFFSET_M outside the pavement, unless a mapped one is within WINDSOCK_COVER_M of that spot.
-- jet bridge: only mapped `aeroway=jet_bridge` ways, never invented. The rotunda is at the end nearer a terminal.
+  WINDSOCK_SIDE_M from the centre line (stepping out until clear of pavement and buildings), unless a mapped one is within WINDSOCK_COVER_M of that spot.
+- jet bridge: only mapped `aeroway=jet_bridge` ways (or areas, by their long axis), never invented. The rotunda is at the end nearer a terminal.
 - floodlight mast: mapped (`man_made=mast|tower` with `tower:type=lighting`, or `lamp_mount=high_mast`) within
   MAST_REACH_M of an apron, taxiway or runway; else Synthetic along the apron edge, MAST_INSET_M inside it every
   MAST_SPACING_M, only where the edge is MAST_TAXI_CLEAR_M or more from every taxi centre line and the spot is clear of
-  the stands, buildings and water; at most MAST_MAX_PER_APRON per apron.
+  the stands, buildings and water, MAST_RUNWAY_CLEAR_M from a runway edge and not between a runway and a parallel
+  taxiway; thinned evenly to MAST_MAX_PER_APRON per apron. The row's heading is the aim of its light pool.
 - perimeter fence: mapped `barrier=fence` within FENCE_REACH_M of the airfield, cut into pieces of FENCE_PIECE_M or less
-  (longer where the perimeter would exceed FENCE_MAX_ROWS).
-- ground equipment, Synthetic: EQUIPPED_SHARE of the stands (chosen by a hash of the id) get a ground power unit, a belt
-  loader and a baggage tug with 2 or 3 carts; a stand no jet bridge serves (the bridge's stand end within JET_REACH_M)
-  also gets mobile stairs. Per apron: one fuel bowser (two where the apron is over BOWSER_TWO_M2), an apron bus for every
-  BUS_EVERY_N remote equipped stands. Per airfield: a follow-me car near the tower or the apron entrance; a fire truck at
-  each fire station; a de-icing truck at each `aeroway=deicing_pad`. Everything is placed in the stand's frame (`SLOTS`),
-  clear of the aircraft envelope of the stand's size class (airfield_stands.envelope), of every lead-in line, of
-  taxiways and runways, buildings, water and other vehicles, and on the apron where one is mapped. What fails is
-  counted in `dropped`.
+  (cut from each way's own start); where an `aeroway=aerodrome` outline is mapped, only pieces within
+  FENCE_OUTLINE_TOL_M of it.
+- ground equipment, Synthetic: EQUIPPED_SHARE of the stands (chosen by a hash of the id; class A stands get none) get a
+  ground power unit, a belt loader and a baggage tug with 2 or 3 carts; a stand no jet bridge serves also gets mobile
+  stairs. Each vehicle takes the first free slot of a priority list (the service positions, then a row at the head of the
+  stand, then the wingtip strips: `_service_candidates`), clear of the stand's aircraft envelope, every lead-in line and
+  painted number, taxiways, runways, buildings, water and other vehicles, and on the apron where one is mapped. Per apron
+  (chosen by a hash over all its stands, so any window agrees): one fuel bowser (two over BOWSER_TWO_M2) and an apron bus
+  for about a third of the remote stands. Per airfield: a follow-me car near the tower or the apron entrance; a fire truck
+  at each fire station; a de-icing truck at each `aeroway=deicing_pad`. A vehicle with no free slot is
+  counted in `dropped` (and by reason in `dropBuckets`).
 
 `airfield_objects` is a pure function of the features and the configuration. `object_layer` reads an area.
 

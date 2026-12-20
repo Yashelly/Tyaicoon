@@ -83,8 +83,8 @@ NOSE_WHEEL_FRACTION = 0.12
 WING_FRACTIONS = (0.35, 0.50, 0.58, 0.52)
 WING_MARGIN_M = 0.8
 # Paint. The stop bar crosses the heading at the nose wheel position; the number is read by a pilot looking along the
-# heading, beside the lead-in line where it leaves the taxi line. 5.5 m high on the 0.625 m ground texel is 8.8 texels
-# (a character 3.6 m wide, 1.0 m strokes: 1.6 texels, so a stroke never drops under a texel).
+# heading, beside the lead-in line where it leaves the taxi line. NUMBER_HEIGHT_M (7.0 m) on the 0.625 m ground texel is
+# 11 texels (a character 4.4 m wide, 1.25 m strokes: two texels, so a stroke never drops under a texel).
 STOP_BAR_M = 4.0
 NUMBER_HEIGHT_M, NUMBER_WIDTH_M, NUMBER_STROKE_M, NUMBER_GAP_M = 7.0, 4.4, 1.25, 1.7
 NUMBER_LINE_GAP_M = 1.6          # between the lead-in line and the number
