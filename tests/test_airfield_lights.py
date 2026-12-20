@@ -337,6 +337,18 @@ class MappedTest(unittest.TestCase):
         self.assertEqual(by_id["txe-n2"]["bearing"], 90.0)
         self.assertEqual(len(of(lights, "txe")), 1)
 
+    def test_mapped_centre_line_lights_stop_the_edge_rule_on_that_taxiway_only(self):
+        centre = Taxiway("20", LineString([(30, 1000), (630, 1000)]), 23)
+        other = Taxiway("21", LineString([(30, 1400), (630, 1400)]), 23)
+        lights, _ = airfield_lights([runway()], [centre, other], [Mapped("1", "txc", [(300.0, 1000.0)])], {}, BIG)
+        self.assertEqual(of(lights, "txe", "txe-t20"), [])
+        self.assertTrue(of(lights, "txe", "txe-t21"))
+        self.assertEqual(len(of(lights, "txc")), 1)
+
+    def test_a_rule_papi_outside_the_area_is_not_in_the_summary(self):
+        _, summary = airfield_lights([runway()], [], [], {}, (-100, -100, 100, 1000))
+        self.assertEqual([(p["way"], p["end"]) for p in summary["papi"]], [("10", 0)])
+
     def test_a_mapped_light_outside_the_area_is_dropped(self):
         lights, summary = airfield_lights([], [], [Mapped("1", "rwe", [(9000.0, 0.0)])], {}, BIG)
         self.assertEqual(lights, [])

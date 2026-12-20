@@ -307,6 +307,8 @@ def _mapped_lights(layer, runways, taxiways, mapped, config):
                     s = t.line.project(Point(x, y))
                     d = _tangent(t.line, s)
                     suppressed.add((kind, t.key))
+                    if kind == "txc":
+                        suppressed.add(("txe", t.key))        # a taxiway lit down its centre line has no edge lights by rule
                 else:
                     d = (0.0, 1.0)
                 colour = BLUE if kind == "txe" else GREEN
@@ -564,7 +566,9 @@ def airfield_lights(runways, taxiways, mapped=(), config=None, bounds=None):
         dropped=dict(sorted(layer.dropped.items())), notNearARunway=layer.counts["not near a runway"],
         runways=[dict(way=r.key, lit=r.lit, litStatus=STATUSES[r.lit_status], lengthM=round(r.length, 1),
                       displacedM=[round(v, 1) for v in r.shifts], **({"noRules": r.ruled} if r.ruled else {})) for r in runways],
-        papi=sorted(layer.papi + ruled.papi, key=lambda p: (_sort_key(p["way"]), p["end"])),
+        papi=sorted((p for p in layer.papi + ruled.papi if p["source"] == "mapped"
+                     or any(l["id"].startswith(f"papi-r{p['way']}-{p['end']}-") for l in layer.lights)),
+                    key=lambda p: (_sort_key(p["way"]), p["end"])),
     )
     return layer.lights, summary
 
