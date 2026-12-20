@@ -173,7 +173,7 @@ def assemble(context, slots, args):
         slots["clock"] = dict(latitude=(s + n) / 2, longitude=(w + e) / 2) | clock
 
 
-@stage("airfield-lights", version=2, reads=("metrics", "buildings", "geography"), writes=("metrics", "airfield_lights"))
+@stage("airfield-lights", version=3, reads=("metrics", "buildings", "geography"), writes=("metrics", "airfield_lights"))
 def airfield_lights(context, slots, args):
     """Runway, taxiway and approach lights and PAPI of an area with an `airfield` block (harness/airfield_lights.py)."""
     if not context.config.get("airfield"):
