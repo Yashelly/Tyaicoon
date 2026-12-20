@@ -298,6 +298,7 @@ def main():
     for command, help_text in [
         ("export-tiles", "Tile a version 1 scene and verify the feature round trip."),
         ("water", "Report open and buried water features in a built district or tiled scene."),
+        ("access-exits", "List street lanes whose only movement leads into a driveway or other access road."),
         ("verify", "Check a scene or bundle and its file hashes."),
         ("preview", "Draw a static SVG map of a version 1 scene."),
         ("package", "Stage a local preview site and a verified version 3 bundle for a viewer."),
@@ -377,6 +378,15 @@ def main():
                           for kind in getattr(args, "expect_" + role)]
                 layer = scene.get("hydrography", {"features": []})
                 print(json.dumps(check_water(layer, checks), indent=2))
+            elif args.command == "access-exits":
+                from .traffic_network import access_only_exits
+
+                ref = json.loads(path.read_text()).get("trafficNetwork")
+                if not ref:
+                    raise ValueError("The scene has no traffic network")
+                traffic = json.loads((path.parent / ref["file"]).read_text())
+                found = access_only_exits(traffic["lanes"], traffic["movements"])
+                print(json.dumps(dict(count=len(found), lanes=found), indent=2))
             elif args.command == "export-tiles":
                 export(path, args.out, args.city)
             elif args.command == "package":
