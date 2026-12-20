@@ -402,6 +402,41 @@ class TownFacts(CityCommands):
         scene = json.loads((self.output / "lindenmere" / "scene.json").read_text())
         return scene, {f["id"]: f for f in scene["buildings"]["features"]}
 
+    def test_local_panel_designs_keep_the_wall_facts_and_survive_a_warm_tiled_build(self):
+        examples = {"slab": (1965, "panel-balcony"), "tower": (1975, "panel-loggia"), "court": (1985, "panel-relief")}
+        profile = dict(rules=[
+            dict(id=f"town-{name}", family=family, after="wall-brick", evidence="Estimated",
+                 when=dict(kind=["apartments"], wall=["panel"], year=[year, year],
+                           not_finish_differs=[True], not_floors_conflict=[True]))
+            for name, (year, family) in examples.items()
+        ])
+
+        def records():
+            return [record(id=self.ids[name], year_built=year, wall="panel") for name, (year, _) in examples.items()]
+
+        config = self.project(records=records, rules=profile)
+        self.build(config, "--tiles")
+        _, buildings = self.built()
+        tiles = self.output / "lindenmere-tiles"
+        render = {
+            f["id"]: f["properties"]["fabric"]
+            for path in tiles.glob("tile-*.json")
+            for f in json.loads(path.read_text()).get("buildings", [])
+        }
+        for name, (year, family) in examples.items():
+            key = self.ids[name]
+            fabric = buildings[key]["properties"]["fabric"]
+            self.assertEqual((fabric["family"], fabric["evidence"]), (family, "Estimated"))
+            self.assertEqual(fabric["facts"]["wall"], dict(value="panel", status="Observed", source="survey"))
+            self.assertEqual(fabric["facts"]["year_built"]["value"], year)
+            self.assertEqual(render[key], dict(family=family, roof="flat"))
+        self.build(config, "--tiles")
+        self.assertEqual(json.loads((self.output / "lindenmere" / "stages.json").read_text())["runs"], 0)
+        self.cli("verify", tiles, "--against", self.output / "lindenmere")
+        self.build(self.project_again([record(id=self.ids["slab"], wall="panel")]), "--tiles")
+        _, buildings = self.built()
+        self.assertEqual(buildings[self.ids["slab"]]["properties"]["fabric"]["family"], "panel")
+
     def test_a_facts_file_feeds_the_rules_and_the_scene_keeps_what_was_used(self):
         self.build(self.project(records=self.standard))
         scene, buildings = self.built()

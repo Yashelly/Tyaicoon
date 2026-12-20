@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {panelBays, paintPanels} from './panel-blocks.js';
 import {activityMap, darkness, toneAtNight, workplaceLight} from './building-light.js';
 import {nextFrame, textureUploader, uploadRenderer} from './gpu-upload.js';
 
@@ -8,6 +9,9 @@ export const palettes = {
   brick: ['#a47865', '#ae8c70', '#a9947e', '#bc927c'],
   timber: ['#a59368', '#859581', '#b59a6b', '#a68978', '#94a1a0'],
   panel: ['#b8b7aa', '#c5bdb3', '#b4babb', '#c5b4a1'],
+  'panel-balcony': ['#c1bdb3', '#bdb9b0', '#c6c2b9'],
+  'panel-loggia': ['#c1bfb9', '#bdbcb6', '#c7c5be'],
+  'panel-relief': ['#bebdb8', '#bcbab5', '#c3c2bd'],
   office: ['#9ca8a9', '#b4b9b4', '#91a4ac'],
   hall: ['#a3aba9', '#ada69a', '#9dabae'],
   service: ['#938d7e', '#ac9c8b', '#9b9f99'],
@@ -25,6 +29,9 @@ export const familyNames = {
   university: 'University teaching block', 'academic-court': 'Historic academic courtyard',
   service: 'Utility building', canopy: 'Open canopy', shopfront: 'Shopfront block',
   rendered: 'Rendered apartment block',
+  'panel-balcony': 'Panel block with projecting balconies',
+  'panel-loggia': 'Panel block with recessed loggias',
+  'panel-relief': 'Panel block with moulded balcony screens',
 };
 
 // What the selection card calls a building's facade: the city variant's label, else the archetype.
@@ -110,6 +117,7 @@ export function paintFacade(family, wall, mask = false) {
       ctx.fillRect(x, y, w, h);
     }
     rect(0, 0, 384, 128, wall);
+    if (Object.hasOwn(panelBays, family)) return paintPanels(ctx, rect, family, wall);
     if (family === 'shopfront' || family === 'shopfront-upper') return paintShop(ctx, rect, family === 'shopfront');
     if (family === 'rendered') return paintRendered(ctx, rect, wall);
     if (family === 'brick' || family === 'timber') {

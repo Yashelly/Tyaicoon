@@ -1,11 +1,12 @@
 import * as THREE from 'three';
+import {panelBlock, panelBays} from './panel-blocks.js';
 import {dormantFacadeTint} from './visible-ruins.js';
 import {mappedColor, renderedTones, wallOf} from './fabric-materials.js';
 import {fabricRoof} from './fabric-roofs.js';
 import {entryIndexAt, entryTriangles} from './feature-ranges.js';
 import {weldEntries, simplifyEntries, simplifierReady} from './geometry-optimize.js';
 
-export const bayWidths = {plaster: 3.2, brick: 3.0, timber: 2.8, panel: 3.3, office: 2.1, kindergarten: 3.8, school: 5.2, university: 3.5, 'academic-court': 3.3, hall: 6, service: 3.7, shopfront: 4, rendered: 3.4};
+export const bayWidths = {plaster: 3.2, brick: 3.0, timber: 2.8, panel: 3.3, office: 2.1, kindergarten: 3.8, school: 5.2, university: 3.5, 'academic-court': 3.3, hall: 6, service: 3.7, shopfront: 4, rendered: 3.4, ...panelBays};
 const tile = ['#9a5841', '#a76249', '#975440', '#8e6051', '#ad6c4a'];
 const sheet = ['#747d7d', '#777771', '#6c797c', '#8b7669'];
 const felt = ['#757877', '#868782', '#7a807e', '#828784'];
@@ -60,7 +61,8 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
   const parapetFace = tones ? trim.clone().multiplyScalar(.85) : plinth;
   const white = new THREE.Color(dormantFacadeTint(feature.properties));
   const cap = Math.min(rendered ? 0.3 : 0.25, height * 0.06);
-  const plant = !plan && flat && clearance > 3 && height > 7 && ['office', 'panel', 'hall', 'rendered'].includes(family);
+  const isPanelBlock = Object.hasOwn(panelBays, family);
+  const plant = !plan && flat && clearance > 3 && height > 7 && (isPanelBlock || ['office', 'panel', 'hall', 'rendered'].includes(family));
   // A city that builds without chimneys says so in its defaults (`fabric.chimney: false`).
   const stack = !flat && clearance > 1.4 && height > 4 && fabric.chimney !== false && ['plaster', 'brick', 'timber', 'shopfront'].includes(family);
   const relief = Math.max(plant ? .8 : 0, ...(plan?.runs ?? []).map(run => run.rise_m));
@@ -82,6 +84,7 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
     vertex(a, lowA, 0, from, color); vertex(b, highB, repeat, rows, color); vertex(a, highA, 0, rows, color);
   }
   const spans = [], upper = [];
+  const panels = isPanelBlock && !roofGrid ? panelBlock(rings[0], family, levels, sill, wallTop, seed, white, dropBelow, vertex) : null;
   for (const ring of rings) {
     ring.forEach((a, i) => {
       const b = ring[(i + 1) % ring.length], length = a.distanceTo(b);
@@ -90,6 +93,7 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
       if (length < 1.4 && !roofGrid || family === 'canopy') return;
       const bays = Math.max(1, Math.round(length / bayWidths[family]));
       if (roofGrid) quad(a, b, elevation(a.x, -a.y) - 0.15, elevation(b.x, -b.y) - 0.15, eave, eave, white, bays / 3, levels);
+      else if (panels) panels.wall(a, b, length, i, ring === rings[0]);
       else if (shop) {
         quad(a, b, sill, sill, sill + ground, sill + ground, white, bays / 3, 1);
         if (levels > 1) upper.push([a, b, bays / 3]);
@@ -122,7 +126,8 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
   }
   // Offset a single entrance from the exterior wall so it remains visible at street level.
   const entrance = spans.filter(span => span[3]).sort((a, b) => b[2] - a[2])[0];
-  if (!roofGrid && entrance && entrance[2] > 4 && !['canopy', 'service'].includes(family)) {
+  if (panels) panels.fittings(quad, elevation, spans);
+  else if (!roofGrid && entrance && entrance[2] > 4 && !['canopy', 'service'].includes(family)) {
     const [a, b, length] = entrance;
     const direction = b.clone().sub(a).normalize();
     const outside = new THREE.Vector2(direction.y, -direction.x)
@@ -223,7 +228,10 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
   }
   return {
     start, wallEnd: wallVertices, groundEnd, end: positions.length / 3, surfaceStart, surfaceNormals,
-    family, seed, roofFinish, wallColor,
+    // At L2+ the wall is one repeated quad. The panel atlas contains separate
+    // stair and balcony cells, so use the plain window repeat on this shell.
+    family: isPanelBlock && roofGrid ? 'panel' : family, seed, roofFinish,
+    wallColor: isPanelBlock && roofGrid ? wallOf(family, seed, wallColor) : wallColor,
     roofDeckY: flat ? eave - cap * .6 : eave, modeledRoof: !flat,
   };
 }
