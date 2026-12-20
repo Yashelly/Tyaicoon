@@ -1,9 +1,9 @@
 {
   "code": "NAX",
   "name": "Norwegian Air Shuttle",
-  "status": "Observed",
+  "status": "Estimated",
   "date": "2026-12-20",
-  "reference": "https://airlinersgallery.smugmug.com/Airlines-Europe-1/Airlines-Norway/Norwegian-Air-Shuttle/i-Kxgkc5W",
+  "reference": "https://www.norwegian.com/globalassets/ip/documents/about-us/company/investor-relations/reports-and-presentations/sustainability-reports/environmental-sustainability-strategy-2023.pdf#page=6",
   "base": "#f3f3f0",
   "belly": "#dfe2e4",
   "tail": "#173759",

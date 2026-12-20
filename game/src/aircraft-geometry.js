@@ -8,15 +8,27 @@ export const swatches = ['base', 'engine', 'winglet', 'wing', 'trim', 'intake', 
 const rad = Math.PI / 180;
 const sides = [-1, 1];
 
+// Estimated nose sections [fraction of nose run, radius / body radius, axis height / diameter].
+// The cockpit break, radome and underside change independently of the length of the cabin.
+const noseSections = {
+  blunt: [[0,0,-.109],[.04,.32,-.11],[.12,.53,-.09],[.24,.686,-.069],[.43,.794,-.045],[.65,.97,0],[.8,1,0]],
+  dash: [[0,0,-.135],[.04,.205,-.13],[.16,.386,-.112],[.34,.565,-.085],[.52,.708,-.042],[.74,.954,0],[.88,.995,0]],
+  boeing: [[0,0,-.175],[.045,.16,-.145],[.16,.33,-.105],[.32,.52,-.082],[.49,.665,-.055],[.66,.936,-.01],[.81,.995,0]],
+  airbus: [[0,0,-.115],[.035,.285,-.12],[.12,.5,-.105],[.27,.655,-.084],[.44,.74,-.055],[.655,.95,0],[.82,.995,0]],
+  cSeries: [[0,0,-.155],[.04,.166,-.14],[.145,.355,-.106],[.265,.5,-.077],[.43,.695,-.04],[.7,.961,0],[.86,.995,0]],
+  regional: [[0,0,-.12],[.035,.21,-.121],[.12,.405,-.093],[.27,.58,-.064],[.42,.73,-.032],[.64,.954,0],[.8,.99,0]]
+};
+
 export function airframeGeometry(a, level) {
   const {length:L, diameter:D, span:S, height:H, mount, type} = a;
   const near = level === 'near', far = level === 'far';
   const prop = mount === 'prop', rear = mount === 'rear', light = mount === 'nose', rotor = mount === 'rotor';
   const boeing = type.startsWith('B7') || type === 'B38M';
   const embraer = type.startsWith('E');
-  const wide = type === 'A333', jet = type.startsWith('E') || type === 'BCS3';
+  const wide = type === 'A333', cSeries = type === 'BCS3';
+  const dash = type === 'DH8D', atr = type === 'AT76', max = type === 'B38M';
   const radius = D/2, half = S/2;
-  const y = D * (rotor ? .83 : light ? .98 : prop ? .94 : boeing ? .93 : rear ? .91 : 1.05);
+  const y = D * (rotor ? .83 : light ? .98 : dash ? 1.01 : atr ? .87 : boeing ? .93 : rear ? .91 : 1.05);
   const x = t => (t - .5) * L;
   const pos = [], uv = [], gear = [], indices = [], lamps = [];
   let moving = 0;
@@ -62,12 +74,14 @@ export function airframeGeometry(a, level) {
       for(const end of [p,q]) indices.push(vertex(end,paint),vertex(point(end,i),paint),vertex(point(end,i+1),paint));
     }
   }
-  const nose = rotor ? .16 : light ? .09 : D/L*(boeing?1.62:jet?1.52:rear?1.65:1.28);
+  const family = atr ? 'blunt' : dash ? 'dash' : boeing ? 'boeing' : cSeries ? 'cSeries'
+    : embraer || rear ? 'regional' : 'airbus';
+  const nose = rotor ? .16 : light ? .09 : D/L*(atr ? 1.13 : dash ? 1.87 : boeing ? 1.58
+    : cSeries ? 1.78 : embraer ? 1.52 : rear ? 1.65 : 1.28);
   const profile = rotor ? [[0,0,-.12],[.03,.6,-.05],[.095,.99,0],[.18,1,0],[.28,.8,.04],[.36,.34,.17],[.94,.09,.38],[1,0,.4]]
     : light ? [[0,0,0],[.006,.4,0],[.036,.76,0],[.15,.82,0],[.23,.96,.04],[.36,1,.04],[.55,.65,.04],[.98,.14,.08],[1,0,.09]]
-    : [[0,0,boeing?-.16:-.12],[nose*.035,boeing?.17:.245,-.121],
-      [nose*.12,boeing?.33:.44,-.093],[nose*.27,boeing?.51:.62,-.064],
-      [nose*.42,boeing?.65:.73,-.032],[nose*(boeing?.59:.64),.954,0],[nose*.8,.99,0],[nose,1,0],[.74,1,0],[.825,.94,.025],[.91,.65,.105],[.985,.17,.22],[1,0,.23]];
+    : [...noseSections[family].map(([t,r,h])=>[nose*t,r,h]),[nose,1,0],
+      [dash ? .775 : atr ? .71 : .74,1,0],[.825,.94,.025],[.91,.65,.105],[.985,.17,.22],[1,0,.23]];
   const rows = far ? [[0,0,-.08],[nose,1,0],[rotor?.28:.78,1,0],[1,0,.27]]
     : near ? profile : profile.filter((_,i)=>i!==1 && i!==3 && i!==profile.length-2);
   loft(rows.map(([t,r,h])=>[x(t),radius*r,D*h]),far?4:near?24:10,null,y,0);
@@ -98,15 +112,15 @@ export function airframeGeometry(a, level) {
       quad(p,q,[q[0],q[1],-q[2]],[p[0],p[1],-p[2]],'trim');
     });
   }
-  const wingY = y + D*(light?.44:prop?.33:rear?-.23:-.26);
-  const root = light?.21:prop?.36:rear?.395:jet?.365:.322;
+  const wingY = y + D*(light ? .44 : dash ? .44 : atr ? .38 : rear ? -.23 : -.26);
+  const root = light ? .21 : dash ? .388 : atr ? .36 : rear ? .395 : embraer ? .365 : cSeries ? .326 : .322;
   const wingHalf = half - (far ? 0 : S*({fence:.0034, split:.0238, sharklet:.014, blended:.014}[a.winglet] || 0));
   const tip = x(root)+Math.tan(a.sweep*rad)*wingHalf;
   const tipY = wingY+Math.tan(a.dihedral*rad)*half;
-  const chord = L*(light?.19:prop?.09:rear?.067:.048);
+  const chord = L*(light?.19:dash?.056:atr?.079:rear?.067:.048);
   for(const s of sides) {
     if (!rotor) {
-      const sections=[[x(root),x(root+(light?.24:prop?.17:rear?.2:.278)),wingY,0,D*.10]];
+      const sections=[[x(root),x(root+(light?.24:dash?.126:atr?.17:rear?.2:.278)),wingY,0,D*.10]];
       if (near && !light && !prop) sections.push([x(root)+(tip-x(root))*.37,x(root+.282),wingY+.37*(tipY-wingY),s*half*.37,D*.058]);
       sections.push([tip,tip+chord,tipY,s*wingHalf,.014*D]);
       plane(sections);
@@ -130,7 +144,8 @@ export function airframeGeometry(a, level) {
           [tip+chord*.7,tip+chord*1.13,tipY-rise*(split?.45:.76),s*wingHalf+out*1.7,.005*D]],'winglet');
       }
       const ty=a.tail==='t'?H-.04*D:y+.21*D;
-      plane([[x(.825),x(.985),ty,0,.042*D],[x(.932),x(.989),ty+(a.tail==='t'?0:.12*D),s*S*.195,.009*D]]);
+      plane([[x(dash ? .826 : .825),x(.985),ty,0,.042*D],
+        [x(dash ? .892 : .932),x(.989),ty+(a.tail==='t'?0:.12*D),s*S*(dash ? .224 : .195),.009*D]]);
     }
     const nav = rotor ? [x(.24),y,s*radius] : [tip+.08*chord,tipY,s*wingHalf];
     lamps.push([s===1?'red':'green',...nav],['strobe',nav[0]+chord*.4,nav[1],nav[2]]);
@@ -140,6 +155,14 @@ export function airframeGeometry(a, level) {
     ['beacon',x(rotor?.16:.48),y-.51*D,0]);
   if(rotor) lamps.push(['landing',x(.01),y-.25*D,0]);
 
+  // ATR main legs fold into low side fairings. The fixed fairings stay when the wheels retract.
+  if(atr && !far) for(const side of sides) {
+    const belly=y-.37*D, centre=x(a.mainGear);
+    const fairing=near ? [[-1.10,0],[-.75,.145],[-.36,.205],[.22,.21],[.64,.17],[1.08,0]]
+      : [[-1.1,0],[-.35,.2],[.4,.2],[1.08,0]];
+    loft(fairing.map(([dx,r])=>[centre+dx*D,r*D]),near ? 12 : 6,'base',belly,side*.457*D);
+  }
+  const nacelles=[];
   if(rotor) {
     const hub = x(.19);
     if(!far) rod([hub,y,0],[hub,H,0],D*.045,'metal');
@@ -153,36 +176,59 @@ export function airframeGeometry(a, level) {
   } else if(!far) {
     for(let i=0;i<a.engines;i++) {
       const z = a.engines===1 ? 0 : sides[i]*a.engineOffset;
-      const r=a.engineDiameter/2, len=r*(prop?5:rear?3.9:3.05);
-      const cy=light?y:rear?y+.23*D:prop?wingY-.14*D:Math.max(r+.32,wingY-r-.08*D);
-      const cx=x(a.engineStation), front=light ? x(0)+.07 : cx-len*.41;
-      const shell = near ? [[0,.83],[.035,.97],[.18,1],[.55,.94],[.78,.74],[1,.59]] : [[0,1],[.69,.95],[1,.55]];
+      const underWing=mount==='wing';
+      const r=a.engineDiameter/2;
+      const len=dash ? L*.295 : atr ? L*.218 : r*(rear ? 3.9 : boeing ? 3.35 : 3.12);
+      const leading=x(root)+Math.tan(a.sweep*rad)*Math.abs(z);
+      const localWing=wingY+Math.tan(a.dihedral*rad)*Math.abs(z);
+      // Locate the fan at its own span station, including the rise and sweep of the wing.
+      const cy=light ? y : rear ? y+.23*D : prop ? localWing-.135*D
+        : localWing-r*(boeing ? .93 : 1.22);
+      const front=light ? x(0)+.07 : x(a.engineStation)-(rear ? len*.41 : 0);
+      const cx=front+len*.41;
+      nacelles.push({front,length:len,cy,z,r,leading,localWing});
+      const shell = prop
+        ? (near ? [[0,.61],[.06,.89],[.17,1],[.51,.97],[.75,.86],[.92,.58],[1,.25]] : [[0,.7],[.22,1],[.77,.84],[1,.25]])
+        : near ? [[0,.89],[.04,.977],[.19,1],[.59,.967],[.8,.8],[1,.59]] : [[0,1],[.69,.95],[1,.55]];
       const ring = (t,k)=>[front+t*len,k*r];
-      const tube=(path,paint)=>loft(path.map(([t,k])=>ring(t,k)),near?16:6,paint,cy,z,boeing && type==='B738');
+      const tube=(path,paint,segments=near?16:6)=>loft(path.map(([t,k])=>ring(t,k)),segments,paint,cy,z,type==='B738');
       if(light) {
         tube([[0,.12],[.045,.22],[.1,0]],'metal');
       } else {
-        tube(shell,'engine');
-        tube([[0,shell[0][1]],[.018,.71]],'metal');
-        tube([[.018,.71],[.08,0]],'intake');
-        tube([[1,.59],[1,0]],'intake');
+        if(max && near) {
+          // Exposed sawtooth fan-cowl lip around the narrower core, with open valleys.
+          tube(shell.slice(0,4),'engine',24);
+          tube([[.59,.69],[1,.54]],'metal');
+          const rim=(j,t,k)=>[front+t*len,cy+r*k*Math.cos(j*Math.PI/12),z+r*k*Math.sin(j*Math.PI/12)];
+          for(let j=0;j<24;j++) {
+            const edge=i=>rim(i,i%2 ? .835 : .68,i%2 ? .79 : .91);
+            quad(rim(j,.59,.967),rim(j+1,.59,.967),edge(j+1),edge(j),'engine');
+          }
+        } else tube(shell,'engine');
+        const inlet=prop ? .48 : .76;
+        tube([[0,shell[0][1]],[.018,inlet]],'metal',max && near ? 24 : undefined);
+        tube([[.018,inlet],[.08,0]],'intake');
+        tube([[1,prop ? .25 : max && near ? .54 : .59],[1,0]],'intake');
       }
       if(near && !light) {
-        tube([[.075,.23],[-.016,0]],'trim');
-        if(!prop) {
+        tube([[.075,prop ? .37 : .23],[prop ? -.064 : -.016,0]],'trim');
+        if(prop) {
+          // A chin intake below the spinner and an exhaust collar distinguish a turboprop pod.
+          loft([[front+.24,r*.23],[front+.82,r*.32],[front+1.6,0]],10,'trim',cy-.73*r,z);
+          loft([[front+.23,0],[front+.23,r*.195]],10,'intake',cy-.73*r,z);
+          tube([[.945,.514],[1,.294]],'metal');
+        } else {
           const blade = (i,k)=>[front+.014*len,cy+r*k*Math.cos(i*Math.PI/9),z+r*k*Math.sin(i*Math.PI/9)];
           for(let j=0;j<18;j++) quad(blade(j,.19),blade(j+.45,.19),blade(j+.86,.69),blade(j+.65,.69),'glass');
 
-          tube([[.77,.73],[.84,.69]],'metal');
+          if(!max) tube([[.77,.83],[.84,.755]],'metal');
           tube([[1,.31],[1.09,0]],'metal');
         }
       }
       if(rear) plane([[cx-.35*len,cx+.35*len,cy,0,D*.032],[cx-.25*len,cx+.35*len,cy,z,D*.024]]);
-      else if(!light) {
-        const h=wingY+Math.tan(a.dihedral*rad)*Math.abs(z);
-        const junction=x(root)+Math.tan(a.sweep*rad)*Math.abs(z)+.055*L;
-        // Pylon sections run vertically, with a closed leading face visible on approach.
-        const lower=[cx-.22*len,cx+.54*len,cy], upper=[junction-.37*len,junction+.21*len,h];
+      else if(underWing) {
+        const lower=[front+.28*len,front+.88*len,cy+.55*r];
+        const upper=[leading-.105*len,leading+.43*len,localWing];
         const edge=([l,b,y],s)=>[[l,y,z+s*r*.105],[b,y,z+s*r*.105]];
         for(const s of sides) {
           const [p,q]=edge(lower,s),[u,v]=edge(upper,s);
@@ -194,7 +240,7 @@ export function airframeGeometry(a, level) {
         const n=light?2:6, pr=a.propDiameter/2;
         if(near) rod([front-.07,cy,z],[front+.12,cy,z],pr*.083,'metal',8);
         for(let j=0;j<n;j++) {
-          const blade = (d,w)=>[front-.05, cy+pr*(d*Math.cos((j+.125)*2*Math.PI/n)-w*Math.sin((j+.125)*2*Math.PI/n)),
+          const blade = (d,w)=>[front-.06+w*pr*1.12, cy+pr*(d*Math.cos((j+.125)*2*Math.PI/n)-w*Math.sin((j+.125)*2*Math.PI/n)),
             z+pr*(d*Math.sin((j+.125)*2*Math.PI/n)+w*Math.cos((j+.125)*2*Math.PI/n))];
           quad(blade(0,-.04),blade(.94,-.039),blade(.94,.046),blade(.12,.07),'rubber');
           if(near) quad(blade(.94,-.039),blade(1,-.03),blade(1,.03),blade(.94,.046),'tip');
@@ -213,9 +259,21 @@ export function airframeGeometry(a, level) {
     } else {
       for(const s of [0,...sides]) {
         const cx=x(s?a.mainGear:a.noseGear), z=s*a.track/2, r=D*(s?.132:.094);
-        const attach = s && !light ? wingY+Math.tan(a.dihedral*rad)*Math.abs(z) : y-.25*D;
-        rod([cx,r,z],[cx,attach,light?0:z],.032*D,'metal');
-        rod([cx,r*1.5,z],[cx+.24*D,attach,0],.017*D,'trim',5);
+        if(s && atr) {
+          const pivot=[cx-.12*D,y-.39*D,s*.52*D];
+          rod([cx,r,z],pivot,D*.049,'metal');
+          rod([cx,r*1.35,z],[cx+.27*D,y-.405*D,s*.46*D],D*.027,'trim',6);
+        } else if(s && dash) {
+          const pod=nacelles[s<0 ? 0 : 1];
+          const attach=pod.cy-.49*pod.r;
+          rod([cx,r,z],[cx-.18,attach,pod.z],D*.043,'metal');
+          rod([cx,r*2.35,z],[cx+1.12,attach,pod.z],D*.027,'trim',6);
+          rod([cx,r,z],[cx-.055,r*2.4,z],D*.062,'trim',8);
+        } else {
+          const attach = s && !light ? wingY+Math.tan(a.dihedral*rad)*Math.abs(z) : y-.25*D;
+          rod([cx,r,z],[cx,attach,light?0:z],.032*D,'metal');
+          rod([cx,r*1.5,z],[cx+.24*D,attach,0],.017*D,'trim',5);
+        }
         for(const ax of wide && s ? [-1,1] : [0]) for(const side of light ? [0] : sides) {
           const wx=cx+ax*r*1.17,wz=z+side*r*.4;
           rod([wx,r,wz-r*.33],[wx,r,wz+r*.33],r,'rubber',12);
@@ -230,6 +288,6 @@ export function airframeGeometry(a, level) {
   g.setAttribute('gear',new T.Float32BufferAttribute(gear,1));
   g.setIndex(indices);
   g.computeVertexNormals();
-  g.userData = {lamps,nose,y,fin};
+  g.userData = {lamps,nose,y,fin,nacelles};
   return g;
 }

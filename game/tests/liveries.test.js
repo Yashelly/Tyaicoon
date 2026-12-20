@@ -88,3 +88,14 @@ test('coverage command lists unique missing codes and accepts timetable files', 
     rmSync(temp, { recursive: true, force: true });
   }
 });
+
+test('RGBA8 paint plus all mip levels fit the batch and default fleet budgets', async () => {
+  const {atlasLayout,atlasBudgetBytes}=await import('../src/aircraft-paint.js');
+  assert.equal(atlasBudgetBytes,4*1024*1024);
+  for(const level of ['near','mid','far']) for(let n=1;n<=180;n++) {
+    const {width,height,bytes}=atlasLayout(n,level);
+    assert.ok(width>0 && height<=4096);
+    assert.ok(bytes>4*width*height && bytes<=atlasBudgetBytes);
+    if(n<=40) assert.ok(bytes/n*40<=32*1024*1024);
+  }
+});

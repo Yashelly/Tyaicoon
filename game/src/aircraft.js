@@ -8,16 +8,31 @@ import {parseLiveries, resolveLivery} from './liveries.js';
 // Vite imports raw text, never parsing untrusted JSON at bundle time. Node tests supply their own files.
 export const liveries = parseLiveries(import.meta.env
   ? import.meta.glob('../liveries/*.json', {query:'?raw', import:'default', eager:true}) : {});
-const families = [
-  [/^A318/,'A319'], [/^A19N/,'A319S'], [/^A20N/,'A320S'], [/^A21/,'A321S'], [/^A32/,'A320'],
-  [/^(BCS|A22)/,'BCS3'], [/^B3[789X]M/,'B38M'], [/^B73/,'B738'],
-  [/^(A3[3458]|B7[4678])/,'A333'], [/^E(95|29)/,'E195'], [/^E[127]/,'E190'],
-  [/^AT/,'AT76'], [/^DH8/,'DH8D'], [/^CRJ/,'CRJ9'], [/^C[125]5/,'C25C'],
-  [/^C1/,'C172'], [/^(R22|R66|EC1|H1)/,'R44']
-];
+// Explicit aliases avoid classifying arbitrary strings by a short prefix.
+const aliases = Object.fromEntries([
+  ['A319', 'A318'],
+  ['A319S', 'A19N'],
+  ['A320S', 'A20N'],
+  ['A321S', 'A21N', 'A321NX'],
+  ['BCS3', 'BCS1', 'A221', 'A223'],
+  ['B738', 'B733', 'B734', 'B735', 'B737', 'B736', 'B739', 'B73H'],
+  ['B38M', 'B37M', 'B39M', 'B3XM'],
+  ['A321', 'B752', 'B753', 'B757'],
+  ['A333', 'A306', 'A310', 'A343', 'A346', 'A388', 'B744', 'B748', 'B762', 'A332', 'A339', 'A338', 'A359', 'A35K', 'B763', 'B764', 'B772', 'B773', 'B77W', 'B788', 'B789', 'B78X'],
+  ['E190', 'E170', 'E175', 'E290', 'E75L', 'E75S'],
+  ['E195', 'E295'],
+  ['AT76', 'AT42', 'AT43', 'AT45', 'AT46', 'AT72', 'AT75', 'AT73', 'ATR72'],
+  ['DH8D', 'DH8A', 'DH8B', 'DH8C', 'Q400', 'DHC8'],
+  ['CRJ9', 'CRJ1', 'CRJ2', 'CRJ7', 'CRJX', 'B712'],
+  ['C25C', 'C25A', 'C25B', 'C25M', 'C56X', 'C680', 'C68A'],
+  ['C172', 'C152', 'C150', 'C182', 'C182T'],
+  ['R44', 'R22', 'R66', 'EC135', 'H135']
+].flatMap(([target, ...keys]) => keys.map(key => [key, target])));
+
+const finiteFloat = n => typeof n === 'number' && Number.isFinite(Math.fround(n));
 export function lookupAircraft(type, airline, catalogue=liveries) {
   const key=typeof type==='string'?type.trim().toUpperCase():'';
-  const id=Object.hasOwn(airframes,key)?key:families.find(([re])=>re.test(key))?.[1] ?? 'A320';
+  const id=Object.hasOwn(airframes,key)?key:Object.hasOwn(aliases,key)?aliases[key]:'A320';
   return {airframe:airframes[id],livery:resolveLivery(catalogue,airline,id)};
 }
 
@@ -103,6 +118,13 @@ function batchFor(a,lod,capacity,atlas) {
         finLight = vec3((localU-.03)/.94, (uv.y-.01)/.79,
           uv.x > .667 && uv.y < .81 ? aircraftState.z : 0.);
         vMapUv.y += aircraftState.y * mapTransform[1][1];`);
+      // Bound the filtering footprint in atlas units. This keeps coarse mips from mixing
+      // adjacent liveries and the colour chips on the right of the row.
+      shader.fragmentShader=shader.fragmentShader.replace('#include <map_fragment>',`
+        vec2 du = dFdx(vMapUv), dv = dFdy(vMapUv);
+        vec2 limits = vec2(1./144., float(textureSize(map,0).x) / (144.*float(textureSize(map,0).y)));
+        vec2 scale = min(vec2(1.), limits / max(max(abs(du),abs(dv)),vec2(1e-8)));
+        diffuseColor *= textureGrad(map,vMapUv,du*scale,dv*scale);`);
       shader.fragmentShader='varying vec3 finLight;\n'+shader.fragmentShader.replace('#include <emissivemap_fragment>',`#include <emissivemap_fragment>
         if (finLight.z > 0.) {
           vec2 offset = finLight.xy - vec2(.69, .58);
@@ -187,7 +209,7 @@ export function createAircraftLayer({capacity=40,catalogue=liveries,atlas=paintA
     if(!batches.has(key)) {
       const batch=batchFor(h.airframe,lod,capacity,atlas);
       batch.mesh.name=key;
-      batch.mesh.visible=!(night && lod==='far');
+      if(lod==='far' && night) batch.mesh.material.color.setScalar(.42);
       batches.set(key,batch);
       group.add(batch.mesh);
     }
@@ -209,8 +231,14 @@ export function createAircraftLayer({capacity=40,catalogue=liveries,atlas=paintA
       airframe:h.airframe,livery:h.livery,
       setPose(position,heading=0,pitch=0,roll=0) {
         if(h.index<0) return;
-        if(Array.isArray(position)) pivot.fromArray(position);
-        else pivot.copy(position);
+        const array = Array.isArray(position) || (ArrayBuffer.isView(position) && !(position instanceof DataView));
+        if (!array && (position === null || typeof position !== 'object')) return;
+        const x = array ? position[0] : position.x;
+        const y = array ? position[1] : position.y;
+        const z = array ? position[2] : position.z;
+        if (!finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) ||
+            !finiteFloat(heading) || !finiteFloat(pitch) || !finiteFloat(roll)) return;
+        pivot.set(x,y,z);
         // Heading clockwise from north (-Z), pitch nose up, roll right wing down. All radians.
         rotation.set(-roll,-Math.PI/2-heading,-pitch,'YZX');
         h.matrix.compose(pivot,q.setFromEuler(rotation),unit);
@@ -252,7 +280,7 @@ export function createAircraftLayer({capacity=40,catalogue=liveries,atlas=paintA
     setTime(seconds) { light.clock.value=seconds; },
     setNight(value) {
       night=!!value;
-      for(const b of batches.values()) if(b.lod==='far') b.mesh.visible=!night;
+      for(const b of batches.values()) if(b.lod==='far') b.mesh.material.color.setScalar(night ? .42 : 1);
     },
     dispose() {
       if(disposed) return;

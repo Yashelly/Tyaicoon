@@ -41,12 +41,26 @@ function paintSide(c, a, l, nose, width, height, reverse, detail) {
       polygon(glass,[.145,.37],[.218,.09],[.30,.09],[.315,.46],[.18,.46]);
       polygon(glass,[.32,.1],[.435,.16],[.475,.415],[.33,.46]);
     } else {
-      const sharp = a.type.startsWith('B7') || a.type==='B38M';
-      // Cockpit glazing follows the rising nose profile. The centre post sits on the seam.
-      const k = sharp ? .91 : 1;
-      polygon(glass,[nose*.30*k,.195],[nose*.43*k,.12],[nose*.595*k,.209],[nose*.53*k,.36],[nose*.355*k,.357]);
-      polygon(glass,[nose*.555*k,.36],[nose*.62*k,.217],[nose*.775*k,.251],[nose*.765*k,.366]);
-      polygon(glass,[nose*.787*k,.37],[nose*.796*k,.255],[nose*.912*k,.277],[nose*.9*k,sharp?.438:.34]);
+      const pane=(...points)=>polygon(glass,...points.map(([x,y])=>[nose*x,y]));
+      if(a.type==='B738' || a.type==='B38M') {
+        // The two forward panes dip to a V over the radome.
+        pane([.32,.19],[.48,.115],[.63,.222],[.56,.405],[.40,.347]);
+        pane([.586,.399],[.653,.231],[.795,.266],[.786,.354]);
+        pane([.806,.355],[.814,.268],[.91,.29],[.899,.417]);
+      } else if(a.type==='BCS3') {
+        pane([.28,.215],[.455,.104],[.624,.168],[.58,.393],[.368,.379]);
+        pane([.604,.393],[.646,.174],[.843,.209],[.908,.279],[.87,.395]);
+      } else if(a.type==='DH8D' || a.type==='AT76') {
+        const shift=a.type==='DH8D' ? .095 : 0;
+        pane([.26+shift,.14],[.42+shift,.1],[.59+shift,.213],[.52+shift,.383],[.31+shift,.34]);
+        pane([.55+shift,.382],[.615+shift,.218],[.813+shift,.262],[.82+shift,.392]);
+      } else {
+        pane([.3,.195],[.43,.12],[.595,.209],[.53,.36],[.355,.357]);
+        pane([.555,.36],[.62,.217],[.775,.251],[.765,.366]);
+        if(a.type.startsWith('A3')) {
+          pane([.787,.37],[.796,.255],[.952,.252],[.946,.304],[.889,.366]);
+        } else pane([.787,.37],[.796,.255],[.912,.277],[.9,.34]);
+      }
       const first = nose+.04, last = a.mount==='rear'?.70:.805;
       const windowWidth = Math.min(scale*.082,width*(last-first)/a.windows*.58);
       c.fillStyle = '#243b50';
@@ -174,11 +188,27 @@ function paintFin(c, l, fin, reverse, detail) {
   c.restore();
 }
 
+// RGBA8, including all generated mip levels. An atlas belongs to one type and level.
+// With 40 near handles even the worst case of 40 distinct single-row batches stays below 32 MiB.
+export const atlasBudgetBytes=4*1024*1024;
+export function atlasLayout(count,lod) {
+  const limit=lod==='near' ? 160 : lod==='mid' ? 72 : 40;
+  const row=4*Math.floor(Math.min(limit,4096/count,Math.sqrt(atlasBudgetBytes/(32*count)))/4);
+  if(!Number.isInteger(count) || count<1 || !row) throw new RangeError('Invalid aircraft paint row count');
+  const width=6*row,height=row*count;
+  let bytes=0;
+  for(let w=width,h=height;;w=Math.max(1,w>>1),h=Math.max(1,h>>1)) {
+    bytes+=4*w*h;
+    if(w===1 && h===1) break;
+  }
+  return {row,width,height,bytes};
+}
+
 export function paintAtlas(a, nose, schemes, lod, fin) {
   const canvas=document.createElement('canvas');
-  const row=Math.min(lod==='near'?256:lod==='mid'?96:48,Math.floor(4096/schemes.length));
-  canvas.width=row*6;
-  canvas.height=row*schemes.length;
+  const {row,width,height,bytes}=atlasLayout(schemes.length,lod);
+  canvas.width=width;
+  canvas.height=height;
   const c=canvas.getContext('2d');
   for(const l of schemes) {
     for(let i=0;i<2;i++) {
@@ -207,7 +237,8 @@ export function paintAtlas(a, nose, schemes, lod, fin) {
   const map=new T.CanvasTexture(canvas);
   map.flipY=false;
   map.colorSpace=T.SRGBColorSpace;
-  map.generateMipmaps=false;
-  map.minFilter=T.LinearFilter;
+  map.userData.bytes=bytes;
+  map.generateMipmaps=true;
+  map.minFilter=T.LinearMipmapLinearFilter;
   return map;
 }

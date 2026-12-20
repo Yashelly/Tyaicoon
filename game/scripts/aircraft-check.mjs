@@ -85,7 +85,7 @@ try {
     assert(brighter>1000,'Fin did not brighten at '+lod);
   }
   await page.evaluate(()=>window.__aircraft.show({type:'A320',photo:'quarter',time:'22:00',lod:'far'}));
-  // With the far body hidden, only light phases can change these fixed-camera pixels.
+  // The dim far body is static. Only light phases should change these fixed-camera pixels.
   const phase = async seconds => {
     await page.evaluate(t=>window.__aircraft.draw(t),seconds);
     return page.screenshot();
@@ -93,6 +93,20 @@ try {
   const quiet=await phase(.5), beacon=await phase(.09), first=await phase(.02), second=await phase(.18);
   assert(!quiet.equals(beacon) && !beacon.equals(first) && !quiet.equals(second),'Missing beacon or strobe');
   assert(quiet.equals(await phase(1.5)) && first.equals(await phase(1.02)),'Clock seek changed light phases');
+  const parked=await page.evaluate(()=>window.__aircraft.park());
+  assert(parked.triangles>2,'A parked aircraft disappeared from the night apron');
+  await page.screenshot({path:resolve(output,'parked-far.png')});
+  for(const type of ['AT76','DH8D','A320','B738','B38M','BCS3','E195']) {
+    const settings={type,airline:representative[type],time:'13:30'};
+    await capture(type+'-front',{...settings,photo:'front'});
+    await capture(type+'-above',{...settings,photo:'above'});
+    const down=await capture(type+'-down',{...settings,photo:'quarter'});
+    await page.evaluate(()=>window.__aircraft.setGear(false));
+    const up=await page.screenshot({path:resolve(output,type+'-up.png')});
+    assert(!down.equals(up),type+' did not retract gear');
+    await page.evaluate(()=>window.__aircraft.setGear(true));
+    assert(down.equals(await page.screenshot()),type+' did not restore gear');
+  }
   await page.goto(origin+'/aircraft.html');
   await page.locator('[name=type]').selectOption('E195');
   await page.locator('[name=photo]').selectOption('side');
@@ -123,7 +137,10 @@ try {
     const empty = results[profile].empty;
     for (const lod of ['near','mid','far']) {
       const row = results[profile][lod];
-      assert(Number.isFinite(row.calls) && row.calls <= empty.calls + 2, profile + ' ' + lod + ': draw calls');
+      assert.equal(row.calls-empty.calls,2,profile+' '+lod+': body and light draws');
+      assert.equal(row.points,360);
+      assert(row.triangles>empty.triangles);
+      assert(row.paintBytes>0 && row.paintBytes<=4*1024*1024);
       assert.equal(row.aircraft, 40, profile + ' ' + lod + ': aircraft count');
     }
     await benchmarkPage.close();

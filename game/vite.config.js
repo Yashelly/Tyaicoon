@@ -137,7 +137,7 @@ function demoSite() {
   };
 }
 
-export default defineConfig(({command}) => {
+export default defineConfig(({command,mode}) => {
   const build = command === 'build' ? buildId() : null;
   const root = join(dirname(fileURLToPath(import.meta.url)), '..');
   const scene = process.env.VITE_DEFAULT_SCENE || '/generated/harbor-tiles/scene.json';
@@ -151,7 +151,11 @@ export default defineConfig(({command}) => {
   const clock = manifest?.clock;
   const initialClock = clock && {timeZone:clock.timeZone,date:clock.date,latitude:clock.latitude,longitude:clock.longitude};
   return {
-    build: {rollupOptions: {input: {index: 'index.html', aircraft: 'aircraft.html'}}},
+    // The catalogue is a separate opt-in site. City packages only build the game.
+    ...(mode === 'aircraft' ? {publicDir:false} : {}),
+    build: mode === 'aircraft'
+      ? {outDir:'output/aircraft-site', rollupOptions:{input:{aircraft:'aircraft.html'}}}
+      : {},
     server: {host:'127.0.0.1'},
     // Keep worker URLs relative to the installed package in development.
     optimizeDeps: {exclude:['three-mesh-bvh']},

@@ -15,12 +15,12 @@ test('all 18 airframes have source and field provenance', () => {
     assert.equal(a.type,type);
     assert.match(a.provenance.url,/^https:\/\//);
     assert.match(a.provenance.date,/^\d{4}-\d{2}-\d{2}$/);
-    const {observed,estimated}=a.provenance;
+    const {observed,estimated,derived}=a.provenance;
     assert.ok(observed.length && estimated.length,type);
-    assert.equal(new Set([...observed,...estimated]).size,observed.length+estimated.length,type);
+    assert.equal(new Set([...observed,...estimated,...derived]).size,observed.length+estimated.length+derived.length,type);
     for(const field of ['length','span','height','diameter','sweep','dihedral','noseGear',
       'mainGear','track','engineStation','engineOffset','engineDiameter','propDiameter','windows'])
-      assert.ok([...observed,...estimated].includes(field),type+' '+field);
+      assert.ok([...observed,...estimated,...derived].includes(field),type+' '+field);
   }
 });
 
@@ -132,9 +132,10 @@ test('gear, lights and night LOD change state without clock-driven instance uplo
   h.setLevel('far'); h.setLights(true);
   const far=meshes(layer)[0];
   layer.setNight(true);
-  assert.equal(far.visible,false);
+  assert.equal(far.visible,true);
+  assert.ok(far.material.color.r>0 && far.material.color.r<1);
   assert.ok([...kinds.array].some(v=>v>0));
-  layer.setNight(false); assert.equal(far.visible,true);
+  layer.setNight(false); assert.equal(far.material.color.r,1);
   h.dispose(); assert.equal(points(layer).geometry.drawRange.count,0);
   layer.dispose();
 });
@@ -204,4 +205,82 @@ test('round fin marks have clearance from both swept edges on every type', () =>
     }
     g.dispose();
   }
+});
+
+test('underwing inlets lead the local wing edge with a close fitting nacelle', () => {
+  for(const a of Object.values(airframes).filter(a=>a.mount==='wing')) {
+    for(const level of ['near','mid']) {
+      const g=airframeGeometry(a,level);
+      for(const {leading,front,cy,localWing,r,length} of g.userData.nacelles) {
+        const ahead=(leading-front)/length;
+        assert.ok(ahead>.51 && ahead<.92,a.type+' inlet '+ahead);
+        assert.ok(localWing-(cy+r)<r*.25 && cy-r>.3,a.type+' pylon or clearance');
+        if(a.type==='B738' || a.type==='B38M') assert.ok(ahead>.74 && cy+r>=localWing);
+      }
+      g.dispose();
+    }
+  }
+});
+
+test('ATR main legs reach low sponsons and Dash legs reach the nacelles', () => {
+  for(const type of ['AT76','DH8D']) {
+    const a=airframes[type], g=airframeGeometry(a,'near');
+    const {gear,position}=g.attributes;
+    const main=[];
+    for(let i=0;i<position.count;i++) {
+      if(gear.getX(i) && position.getX(i)>-a.length*.15) main.push(i);
+    }
+    const highest=main.reduce((u,i)=>position.getY(u)>position.getY(i)?u:i);
+    const top=position.getY(highest), z=Math.abs(position.getZ(highest));
+    if(type==='AT76') {
+      assert.ok(top<g.userData.y && z<a.diameter*.7);
+    } else {
+      const pod=g.userData.nacelles[0];
+      assert.ok(Math.abs(z-a.engineOffset)<pod.r && Math.abs(top-pod.cy)<pod.r);
+      const station=(a.mainGear-.5)*a.length;
+      assert.ok(station>pod.front && station<pod.front+pod.length);
+    }
+    g.dispose();
+  }
+});
+
+test('unlit far aircraft remain dimly visible across night, attachment and LOD changes', () => {
+  const layer=layerFor();
+  layer.setNight(true);
+  const a=layer.createAircraft('Q400','XYZ','far');
+  a.setLights(false);
+  const dim=()=>meshes(layer).some(m=>m.visible && m.material.color.r>0 && m.material.color.r<1);
+  assert.ok(dim());
+  a.setLevel('near');
+  assert.equal(meshes(layer)[0].material.color.r,1);
+  a.setLevel('far');
+  assert.ok(dim());
+  layer.dispose();
+});
+
+test('40 lit aircraft at each level share a single body draw and a single point draw', () => {
+  const layer=layerFor();
+  const fleet=Array.from({length:40},(_,i)=>layer.createAircraft('A320S',i%2?'ABC':'XYZ'));
+  for(const aircraft of fleet) aircraft.setLights(true);
+  for(const level of ['near','mid','far']) {
+    for(const aircraft of fleet) aircraft.setLevel(level);
+    const draws=[];
+    layer.group.traverseVisible(o=>{ if(o.geometry && o.material.visible) draws.push(o); });
+    assert.equal(draws.length,2,level);
+    assert.ok(draws.every(o=>!Array.isArray(o.material)));
+    assert.equal(draws.find(o=>o.isInstancedMesh).count,40);
+    assert.equal(draws.find(o=>o.isPoints).geometry.drawRange.count,360);
+  }
+  layer.dispose();
+});
+
+test('A220 gear and large nacelles follow the -300 drawing', () => {
+  const a=airframes.BCS3;
+  close(a.length*(a.mainGear-a.noseGear),15.306);
+  close(a.engineOffset+a.engineDiameter/2,6.6802);
+  close(a.engineOffset-(a.engineDiameter+a.diameter)/2,2.4511);
+  const g=airframeGeometry(a,'near');
+  const {front,length}=g.userData.nacelles[0];
+  assert.ok(front+length<(a.mainGear-.5)*a.length);
+  g.dispose();
 });

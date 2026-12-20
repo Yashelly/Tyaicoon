@@ -21,7 +21,7 @@ Open [the harbor](http://127.0.0.1:8000/?time=13:30&speed=1). The clock is local
 
 ## Aircraft gallery
 
-Open [the aircraft catalogue](http://127.0.0.1:8000/aircraft.html) alongside the game, or [build it without a district](../docs/AIRCRAFT.md). Compare airframes, liveries and light phases on a synthetic apron. The [paint guide](../docs/LIVERIES.md) covers airline withdrawal and checking missing codes.
+Open `/aircraft.html` on the Vite development server to compare airframes, liveries and light phases on a synthetic apron. The normal city build excludes the catalogue. To build the [standalone gallery](../docs/AIRCRAFT.md), run `npm --prefix game run build:aircraft` from the repository root. Serve `game/output/aircraft-site` over HTTP and open `/aircraft.html`. The [paint guide](../docs/LIVERIES.md) covers airline withdrawal and checking missing codes.
 
 ## Opening and credits
 

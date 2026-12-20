@@ -3,6 +3,7 @@ import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {airframes} from './airframes.js';
 import {createAircraftLayer, liveries, lookupAircraft} from './aircraft.js';
 import {chooseProfile, readSignals} from './device-profile.js';
+import {createGpuTimer, GPU_EXTENSION, summarizeFrames} from './gpu-timer.js';
 
 const query=new URLSearchParams(location.search);
 const shots=query.get('shots')==='1';
@@ -65,7 +66,7 @@ function pavement() {
 }
 const ground=pavement();
 scene.add(ground);
-let layer, current;
+let layer, current, selected;
 function resize() {
   renderer.setSize(innerWidth,innerHeight,false);
   if(current) show(current);
@@ -109,6 +110,7 @@ function lighting(time,size,shadow) {
   return dark;
 }
 function reset(capacity) {
+  selected=null;
   layer?.dispose();
   layer=createAircraftLayer({capacity});
   scene.add(layer.group);
@@ -146,7 +148,7 @@ function show({type='BCS3',airline='BTI',photo='quarter',time='13:30',lod='near'
     }
     frame([0,1,.24],new T.Vector3(),width,height);
   } else {
-    const h=layer.createAircraft(a.type,l.code,lod);
+    const h=selected=layer.createAircraft(a.type,l.code,lod);
     h.setPose([0,0,0],-Math.PI/2);
     h.setLights(lights);
     for(const m of layer.group.children) if(m.isInstancedMesh) m.castShadow=true;
@@ -162,7 +164,7 @@ function show({type='BCS3',airline='BTI',photo='quarter',time='13:30',lod='near'
   }
   document.querySelector('h1').textContent=all?'Full apron':a.name;
   document.querySelector('output').textContent=all?types.length+' airframes × '+airlines.length+' schemes':
-    l.name+' · '+a.length+' m long · '+a.span+' m '+(a.mount==='rotor'?'rotor':'span')+(dark && lod==='far'?' · Lights only':'');
+    l.name+' · '+a.length+' m long · '+a.span+' m '+(a.mount==='rotor'?'rotor':'span');
   draw(shots ? .08 : performance.now()/1000);
 }
 const nextFrame=()=>new Promise(resolve=>requestAnimationFrame(resolve));
@@ -177,21 +179,34 @@ async function benchmark(lod) {
     h.setLights(true);
   }
   frame([0,1,.21],new T.Vector3(),230,368);
-  const intervals=[],cpu=[];
-  let previous;
-  for(let i=0;i<145;i++) {
-    const now=await nextFrame(), start=performance.now();
+  const gl=renderer.getContext();
+  const timer=createGpuTimer({gl,ext:gl.getExtension(GPU_EXTENSION)});
+  const tokens=[];
+  for(let i=0;i<25;i++) draw((await nextFrame())/1000);
+  for(let i=0;i<120;i++) {
+    const now=await nextFrame();
+    timer.poll();
+    const token=timer.beginFrame({});
+    timer.begin('main');
+    const start=performance.now();
     draw(now/1000);
-    if(i>=25) { intervals.push(now-previous); cpu.push(performance.now()-start); }
-    previous=now;
+    token.cpu_ms=performance.now()-start;
+    timer.endFrame();
+    tokens.push(token);
   }
-  intervals.sort((a,b)=>a-b); cpu.sort((a,b)=>a-b);
+  for(let i=0;i<60 && timer.pending();i++) {
+    await nextFrame();
+    timer.poll();
+  }
+  const costs=summarizeFrames(tokens,timer.available);
+  timer.dispose();
   const {calls,triangles,points}=renderer.info.render;
   const aircraft=layer.group.children.reduce((sum,m)=>sum+(m.isInstancedMesh && m.visible ? m.count : 0),0);
-  const gl=renderer.getContext(), ext=gl.getExtension('WEBGL_debug_renderer_info');
-  return {profile:profile.name,aircraft,calls,triangles,points,frames:intervals.length,
-    buffer:[gl.drawingBufferWidth,gl.drawingBufferHeight],gpu:ext?gl.getParameter(ext.UNMASKED_RENDERER_WEBGL):'unavailable',
-    medianMs:intervals[59],p95Ms:intervals[113],cpuMedianMs:cpu[59],cpuP95Ms:cpu[113]};
+  const ext=gl.getExtension('WEBGL_debug_renderer_info');
+  const paintBytes=layer.group.children.reduce((sum,m)=>sum+(m.material.map?.userData.bytes ?? 0),0);
+  return {profile:profile.name,aircraft,calls,triangles,points,frames:tokens.length,paintBytes,
+    buffer:[gl.drawingBufferWidth,gl.drawingBufferHeight],
+    device:ext?gl.getParameter(ext.UNMASKED_RENDERER_WEBGL):'unavailable',...costs};
 }
 form.addEventListener('change',()=>{
   const data={...current,...Object.fromEntries(new FormData(form)),landing:fields.landing.checked,logo:fields.logo.checked};
@@ -203,5 +218,8 @@ form.addEventListener('change',()=>{
 resize();
 show({...Object.fromEntries(query),landing:query.get('landing')==='true',logo:query.get('logo')!=='false'});
 window.addEventListener('resize',resize);
-if(shots) window.__aircraft={show,types,airlines,benchmark,draw};
+if(shots) window.__aircraft={show,types,airlines,benchmark,draw,
+  setGear(down) { selected.setGear(down); renderer.shadowMap.needsUpdate=true; draw(.08); },
+  park() { selected.setLights(false); draw(.08); return {...renderer.info.render}; }
+};
 else renderer.setAnimationLoop(ms=>draw(ms/1000));
