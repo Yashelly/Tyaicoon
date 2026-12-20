@@ -284,3 +284,21 @@ test('A220 gear and large nacelles follow the -300 drawing', () => {
   assert.ok(front+length<(a.mainGear-.5)*a.length);
   g.dispose();
 });
+
+test('fixed-wing landing lights shine ahead of the swept leading edge',()=>{
+  for(const a of Object.values(airframes)) {
+    if(a.mount==='rotor') continue;
+    const g=airframeGeometry(a,'near');
+    const lights=g.userData.lamps.filter(row=>row[0]==='landing');
+    assert.equal(lights.length,2);
+    close(lights[0][3],-lights[1][3]);
+    // A ray to the nose should not encounter a wing panel or a lamp housing.
+    const material=new T.MeshBasicMaterial({side:T.DoubleSide});
+    const mesh=new T.Mesh(g,material);
+    for(const [,x,y,z] of lights) {
+      const ray=new T.Raycaster(new T.Vector3(x,y,z),new T.Vector3(-1,0,0));
+      assert.equal(ray.intersectObject(mesh).length,0,a.type);
+    }
+    material.dispose(); g.dispose();
+  }
+});

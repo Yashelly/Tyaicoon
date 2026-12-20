@@ -149,7 +149,18 @@ export function airframeGeometry(a, level) {
     }
     const nav = rotor ? [x(.24),y,s*radius] : [tip+.08*chord,tipY,s*wingHalf];
     lamps.push([s===1?'red':'green',...nav],['strobe',nav[0]+chord*.4,nav[1],nav[2]]);
-    if(!rotor) lamps.push(['landing',x(root)+.025*L,wingY+.025*D,s*.62*D]);
+    if(!rotor) {
+      // Estimated leading-edge units. Follow the actual sweep and dihedral
+      // at the lamp station instead of burying an emitter inside the airfoil.
+      const station=Math.min(wingHalf*.4,D*.72), f=station/wingHalf;
+      const front=x(root)+(tip-x(root))*f, height=wingY+(tipY-wingY)*f;
+      const r=Math.min(.18,D*.045);
+      if(near) {
+        loft([[front-.75*r,r],[front+2*r,r*.88]],8,'metal',height,s*station);
+        loft([[front-.83*r,0],[front-.76*r,r*.84]],8,'glass',height,s*station);
+      }
+      lamps.push(['landing',front-r,height,s*station]);
+    }
   }
   lamps.push(['white',x(1),y+D*(rotor?.4:.23),0],['beacon',x(rotor?.21:.44),y+.51*D,0],
     ['beacon',x(rotor?.16:.48),y-.51*D,0]);

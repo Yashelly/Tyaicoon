@@ -70,6 +70,14 @@ try {
     overhead:{type:'B38M',airline:'RYR',photo:'above',time:'13:30'},
     distant:{type:'A320',photo:'quarter',time:'22:00',lod:'far'}
   })) await capture(name,settings);
+  const front={type:'B738',airline:'RYR',photo:'front',time:'22:00'};
+  const off=PNG.sync.read(await capture('lamps-off',front));
+  const on=PNG.sync.read(await capture('lamps-on',{...front,landing:true}));
+  const bright=[0,0];
+  for(let i=0;i<on.data.length;i+=4) {
+    if(on.data[i]-off.data[i]>60) bright[Number((i/4)%on.width>=on.width/2)]++;
+  }
+  assert(bright.every(n=>n>20),'Both front landing lights must brighten: '+bright);
   // At a fixed phase a fin wash must leave the apron, cabin and navigation lights untouched.
   for(const lod of ['near','mid']) {
     const view={type:'B38M',airline:'RYR',photo:'quarter',lod,time:'22:00'};

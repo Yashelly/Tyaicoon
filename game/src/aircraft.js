@@ -54,7 +54,9 @@ function lightLayer(capacity) {
       attribute float kind;
       uniform float clock;
       varying vec3 tint;
+      varying float headlamp;
       void main() {
+        headlamp = kind == 6. ? 1. : 0.;
         vec4 eye = modelViewMatrix * vec4(position,1.);
         gl_Position = projectionMatrix * eye;
         float phase = fract(clock);
@@ -66,14 +68,20 @@ function lightLayer(capacity) {
         gl_Position.z -= .00006 * gl_Position.w;
         tint = kind == 1. || kind == 4. ? vec3(1.,.025,.01)
           : kind == 2. ? vec3(.01,1.,.18) : kind == 6. ? vec3(1.,.9,.65) : vec3(1.);
-        gl_PointSize = clamp(650./max(1.,-eye.z),5.,19.) * (kind >= 5. ? 1.4 : 1.);
+        gl_PointSize = headlamp>.5 ? clamp(4800./max(1.,-eye.z),7.,42.)
+          : clamp(650./max(1.,-eye.z),5.,19.) * (kind >= 5. ? 1.4 : 1.);
       }`,
     fragmentShader:`
       varying vec3 tint;
+      varying float headlamp;
       void main() {
         float r = length(gl_PointCoord-.5)*2.;
         float gain = 1.-smoothstep(.05,.35,r) + .58*pow(max(1.-r,0.),2.);
-        gl_FragColor = vec4(tint,gain);
+        if (headlamp>.5) {
+          float core = 1.-smoothstep(.07,.22,r);
+          float glow = .57*pow(max(1.-r,0.),3.);
+          gl_FragColor = vec4(mix(vec3(1.,.84,.53),vec3(1.,.99,.91),core),1.55*core+glow);
+        } else gl_FragColor = vec4(tint,gain);
       }`
   });
   const points=new T.Points(g,material);
