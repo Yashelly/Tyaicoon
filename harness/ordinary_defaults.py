@@ -24,6 +24,8 @@ DEFAULT_ROOFS = {
     "panel-balcony": "flat",
     "panel-loggia": "flat",
     "panel-relief": "flat",
+    "panel-tower": "flat",
+    "panel-renovated": "flat",
 }
 STOREY_HEIGHT_M = 3.2
 # A building without a mapped height or storeys is as tall as the footprint suggests: the first step whose

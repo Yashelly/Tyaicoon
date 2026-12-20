@@ -217,9 +217,19 @@ For a simple rectangular hall, use [`gabled_hall`](../harness/gabled_hall.py). T
 
 ### Ordinary buildings
 
-Every footprint without an architectural model gets a `fabric` record. It names a renderer **family** (`plaster`, `brick`, `timber`, `panel`, `panel-balcony`, `panel-loggia`, `panel-relief`, `rendered`, `office`, `hall`, `shopfront`, `service` or `canopy`), a roof, the `rule` that chose the family and the `evidence` behind it: **Observed** (a mapped or supplied wall material), **Derived** (a mapped building type or supplied use), **Estimated** (context, size, form or age) or **Synthetic** (a fallback, nothing known). A fallback rule also sets `review: true`. Rules are data. The built-in set lives in [fabric_rules.json](../harness/fabric_rules.json). A city adds its own in `building_fabric_file`. Area rules come first, then city rules, then the built-in ones, and the first rule that matches wins.
+Every footprint without an architectural model gets a `fabric` record. It names a renderer **family** (`plaster`, `brick`, `timber`, `panel`, the optional panel designs below, `rendered`, `office`, `hall`, `shopfront`, `service` or `canopy`), a roof, the `rule` that chose the family and the `evidence` behind it. The evidence can be **Observed** (a mapped or supplied wall material), **Derived** (a mapped building type or supplied use), **Estimated** (context, size, form or age) or **Synthetic** (a fallback, nothing known). A fallback rule also sets `review: true`. Rules are data. The built-in set lives in [fabric_rules.json](../harness/fabric_rules.json). A city adds its own in `building_fabric_file`. Area rules come first, then city rules, then the built-in ones, and the first rule that matches wins.
 
-Three optional panel families let a city distinguish projecting balconies (`panel-balcony`), loggias (`panel-loggia`) and patterned concrete panels (`panel-relief`). Each defaults to a flat roof. The built-in rules still choose `panel` for a panel wall. Keep the structural fact `wall: panel` even when a local rule estimates a particular design.
+The optional panel families default to a flat roof. Keep the structural fact `wall: panel` even when a local rule estimates a particular design. Without a local rule, a panel wall still selects `panel` and a documented renovation of a residential block still selects `rendered`.
+
+| Family | When to use it |
+| --- | --- |
+| `panel-balcony` | Projecting balconies above ground-floor windows. |
+| `panel-loggia` | Recessed loggias, with a perforated concrete stair screen on taller blocks. |
+| `panel-relief` | Patterned concrete balcony fronts on a stepped plan. |
+| `panel-tower` | A ten- or twelve-storey point block with one escape stair. Rectangular twelve-storey blocks place it on an end wall and have paired, slightly projecting loggias. Stepped plans keep their mapped returns. |
+| `panel-renovated` | A panel block with evidence of a retrofit. Insulation covers panel joints, the stair glazing has horizontal divisions and the loggias are enclosed. Put the local rule before the built-in renovation rule. |
+
+These are estimates of a facade. A storey count alone cannot identify a building series. Mapped wall colour and roof finishes take priority over the defaults.
 
 For example, a fictional survey in Lindenmere found projecting balconies on five-storey slabs from 1962–1969. A rule in the profile's `rules` array can use that local finding. Placing it after `wall-brick` gives the built-in renovation rules priority. Missing dates and conflicting storey counts leave this rule unmatched.
 

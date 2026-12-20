@@ -21,9 +21,9 @@ function build(family, coords = rectangle, options = {}, floors = 5, holes = [],
   return {...out, part, walls};
 }
 
-test('the three named panel families use the same palettes as the scene builder', () => {
+test('named panel families use the same palettes as the scene builder', () => {
   const source = readFileSync(new URL('../../harness/city_classify.py', import.meta.url), 'utf8');
-  assert.equal(families.length, 3);
+  assert.equal(families.length, 5);
   assert.equal(facadeName({family:'panel'}), 'Panel apartment block');
   for (const family of families) {
     const row = source.split('\n').find(line => line.includes('"' + family + '": ['));
@@ -64,7 +64,7 @@ test('window cells stay independent and the same footprint rebuilds identically'
     const far = build(family, rectangle, {dropBelow:1, roofGrid:4});
     assert.ok(mid.part.end < part.end && far.part.end < mid.part.end);
     assert.equal(far.part.wallEnd, 24);
-    assert.equal(far.part.family, 'panel');
+    assert.equal(far.part.family, family === 'panel-renovated' ? 'rendered' : 'panel');
     assert.equal(far.part.wallColor, '#c4c0b9');
     assert.equal(far.part.wallEnd, far.part.surfaceStart);
   }
@@ -86,8 +86,23 @@ test('balcony fronts never tint concrete and frames at near or medium detail', (
 test('the plain far shell keeps the selected family colour even without a city override', () => {
   for (const family of families) {
     const {part} = build(family, rectangle, {dropBelow:1, roofGrid:4}, 5, [], null);
-    assert.equal(part.family, 'panel');
+    assert.equal(part.family, family === 'panel-renovated' ? 'rendered' : 'panel');
     assert.equal(part.wallColor, wallOf(family, part.seed));
+  }
+});
+
+test('mapped wall and roof finishes override the panel defaults at every distance', () => {
+  const shape = new THREE.Shape(rectangle.map(p => new THREE.Vector2(...p)));
+  const finish = {wall_color:'#e2ded1', roof_color:'#6b635b', roof_material:'roof_tiles'};
+  for (const family of families) for (const options of [{}, {dropBelow:.5}, {dropBelow:1, roofGrid:4}]) {
+    const fabric = {family, wall_color:'#c0bdb5', roof:'flat', roof_finish:'felt'};
+    const properties = {fabric, finish, height_m:34, floors:12};
+    const out = {positions:[], uvs:[], colors:[]};
+    const part = appendOrdinaryBuilding({id:'slab-2', properties}, shape, 0, () => 0, out, [0,0], options);
+    assert.equal(part.wallColor, finish.wall_color);
+    assert.equal(part.roofFinish, 'tile');
+    const start = part.surfaceStart * 3;
+    assert.deepEqual(out.colors.slice(start, start + 3), new THREE.Color(finish.roof_color).toArray());
   }
 });
 
@@ -109,6 +124,82 @@ test('a mapped stair projection is used once and never duplicated along the oppo
   }
 });
 
+function verticesInCell({walls, uvs}, left, right) {
+  return walls.filter((_, i) => {
+    const u = (uvs[i * 2] % 1) * 384;
+    return left < u && u < right;
+  });
+}
+
+test('a twelve-storey point block has one end stair and paired loggias above the plinth', () => {
+  const plan = [[0,0],[23,0],[23,16],[0,16]];
+  for (const ring of [plan, [...plan].reverse()]) for (const dropBelow of [0, .5]) {
+    const result = build('panel-tower', ring, {dropBelow}, 12);
+    const stair = verticesInCell(result, 257, 330);
+    assert.equal(stair.length, 6);
+    assert.ok(stair.every(([x,y,z]) => (x < .5 || x > 22.5) && z < -6 && z > -10));
+    const glazing = verticesInCell(result, 129, 255);
+    assert.ok(glazing.every(([x,y,z]) => y > 2.8 && (z > .3 || z < -16.3)));
+    if (dropBelow) assert.equal(glazing.length, 8 * 6);
+    assert.equal(verticesInCell(result, 332, 382).length, 4 * 6);
+  }
+});
+
+test('survey splits keep the original outline and continuous bays across windows, loggias and stairs', () => {
+  // The first point bisects a long side across the end of the ring. Another
+  // cuts a stair face, and a short segment cuts through a projecting stack.
+  const plan = [[11.9,.007],[23,0],[23,8],[23,16],[22.4,16],[0,16],[0,8],[0,0]];
+  const simple = [[23,0],[23,16],[0,16],[0,0]];
+  function cells({part, uvs}) {
+    const ids = new Set();
+    for (let i = 0; i < part.wallEnd; i++) ids.add(Math.floor(uvs[i * 2] * 3));
+    return [...ids].sort((a,b) => a - b);
+  }
+  for (const family of ['panel-tower', 'panel-renovated']) for (const dropBelow of [0, .5]) {
+    const result = build(family, plan, {dropBelow}, 12);
+    const whole = build(family, simple, {dropBelow}, 12);
+    assert.deepEqual(cells(result), cells(whole));
+    assert.ok(result.walls.some(([x,y,z]) => x === 11.9 && z === -.007));
+    // Both halves of the cut have identical vertex coordinates and atlas U
+    // values. No additional transverse wall closes off the stack at the cut.
+    const seam = [];
+    for (let i = 0; i < result.part.wallEnd; i += 6) {
+      const [a,b] = result.walls.slice(i,i+2);
+      if (a[0] !== 22.4 && b[0] !== 22.4) continue;
+      assert.notEqual(a[0], b[0]);
+      const j = a[0] === 22.4 ? i : i + 1;
+      seam.push([...result.walls[j], result.uvs[2 * j]]);
+    }
+    assert.ok(seam.length >= 2);
+    for (const v of seam) assert.equal(seam.filter(w => w.every((x,k) => x === v[k])).length, 2);
+  }
+});
+
+test('ten-storey blocks retain stepped returns and put a single stair on either plan', () => {
+  const stepped = [[0,0],[7,0],[7,1],[10,1],[10,0],[14,0],[14,1],[17,1],[17,0],[24,0],
+    [24,18],[17,18],[17,17],[14,17],[14,18],[10,18],[10,17],[7,17],[7,18],[0,18]];
+  for (const ring of [stepped, [...stepped].reverse(), rectangle]) {
+    const result = build('panel-tower', ring, {}, 10);
+    assert.equal(verticesInCell(result, 257, 330).length, 6);
+    assert.ok(verticesInCell(result, 129, 255).length > 0);
+    const depth = ring === rectangle ? 12 : 18;
+    assert.ok(result.walls.every(([x,y,z]) => z <= 0 && z >= -depth));
+    for (const [x, v] of ring) assert.ok(result.walls.some(([u,y,z]) => u === x && z === -v));
+  }
+});
+
+test('insulated blocks use enclosed stacks without building a mesh per floor', () => {
+  for (const floors of [5, 9]) {
+    const result = build('panel-renovated', rectangle, {}, floors);
+    const glazing = verticesInCell(result, 129, 255);
+    assert.ok(glazing.length > 0);
+    assert.equal(new Set(glazing.map(([,y]) => y)).size, 2);
+    assert.ok(glazing.every(([x,y,z]) => Math.abs(z + .24) < .001 || Math.abs(z + 11.76) < .001));
+    assert.ok(verticesInCell(result, 257, 330).length > 0);
+    assert.ok(verticesInCell(result, 332, 382).length > 0);
+  }
+});
+
 test('courtyards and single-storey buildings have no projecting balcony walls', () => {
   for (const family of families) {
     const courtyard = [[6,3],[6,9],[42,9],[42,3]];
@@ -118,9 +209,9 @@ test('courtyards and single-storey buildings have no projecting balcony walls', 
   }
 });
 
-test('the night mask covers glass and leaves concrete screens, relief and frames dark', () => {
+test('the night mask covers glass and leaves concrete screens, rails and mullions dark', () => {
   for (const family of families) {
-    const points = [[44,60],[175,30],[202,98],[281,65],[25,4],[349,55]];
+    const points = [[44,60],[175,30],[202,98],[281,65],[25,4],[349,55],[281,41],[281,35]];
     const mask = [];
     paintFacade(family, palettes[family][0], true)({
       createLinearGradient: () => ({addColorStop(){}}),
@@ -130,6 +221,8 @@ test('the night mask covers glass and leaves concrete screens, relief and frames
         });
       },
     });
-    assert.deepEqual(mask, ['#fff','#fff','#000','#000','#000','#fff']);
+    const retrofit = family === 'panel-renovated', tower = family === 'panel-tower';
+    assert.deepEqual(mask, ['#fff','#fff','#000',retrofit ? '#fff' : '#000','#000','#fff',
+      tower ? '#fff' : '#000',tower || retrofit ? '#fff' : '#000'], family);
   }
 });

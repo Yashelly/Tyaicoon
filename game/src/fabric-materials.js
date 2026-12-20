@@ -12,6 +12,8 @@ export const palettes = {
   'panel-balcony': ['#c1bdb3', '#bdb9b0', '#c6c2b9'],
   'panel-loggia': ['#c1bfb9', '#bdbcb6', '#c7c5be'],
   'panel-relief': ['#bebdb8', '#bcbab5', '#c3c2bd'],
+  'panel-tower': ['#bebdb8', '#c2c1bb', '#c7c5c0'],
+  'panel-renovated': ['#e1dfd5', '#e6ddcc', '#d4dfe2'],
   office: ['#9ca8a9', '#b4b9b4', '#91a4ac'],
   hall: ['#a3aba9', '#ada69a', '#9dabae'],
   service: ['#938d7e', '#ac9c8b', '#9b9f99'],
@@ -32,6 +34,8 @@ export const familyNames = {
   'panel-balcony': 'Panel block with projecting balconies',
   'panel-loggia': 'Panel block with recessed loggias',
   'panel-relief': 'Panel block with moulded balcony screens',
+  'panel-tower': 'Panel block with a tower stair core',
+  'panel-renovated': 'Panel block with an insulated facade',
 };
 
 // What the selection card calls a building's facade: the city variant's label, else the archetype.
@@ -117,7 +121,9 @@ export function paintFacade(family, wall, mask = false) {
       ctx.fillRect(x, y, w, h);
     }
     rect(0, 0, 384, 128, wall);
-    if (Object.hasOwn(panelBays, family)) return paintPanels(ctx, rect, family, wall);
+    if (Object.hasOwn(panelBays, family)) {
+      return paintPanels(ctx, rect, family, wall, family === 'panel-renovated' ? renderedAccent(wall) : null);
+    }
     if (family === 'shopfront' || family === 'shopfront-upper') return paintShop(ctx, rect, family === 'shopfront');
     if (family === 'rendered') return paintRendered(ctx, rect, wall);
     if (family === 'brick' || family === 'timber') {

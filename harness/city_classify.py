@@ -21,6 +21,8 @@ WALL_PALETTES = {
     "panel-balcony": ["#c1bdb3", "#bdb9b0", "#c6c2b9"],
     "panel-loggia": ["#c1bfb9", "#bdbcb6", "#c7c5be"],
     "panel-relief": ["#bebdb8", "#bcbab5", "#c3c2bd"],
+    "panel-tower": ["#bebdb8", "#c2c1bb", "#c7c5c0"],
+    "panel-renovated": ["#e1dfd5", "#e6ddcc", "#d4dfe2"],
     "office": ["#9ca8a9", "#b4b9b4", "#91a4ac"],
     "hall": ["#a3aba9", "#ada69a", "#9dabae"],
     "service": ["#938d7e", "#ac9c8b", "#9b9f99"],

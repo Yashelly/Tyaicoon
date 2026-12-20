@@ -35,7 +35,7 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
   const start = positions.length / 3;
   const {fabric, height_m: height, floors} = feature.properties;
   const {family, roof} = fabric;
-  const shop = family === 'shopfront', rendered = family === 'rendered';
+  const shop = family === 'shopfront', rendered = family === 'rendered' || family === 'panel-renovated';
   const seed = seedFor(feature.id);
   const flat = roof === 'flat';
   const {rings, faces, faceSamples, ends, rise, axis, aboveEave, surfaceNormal, interior, clearance} = fabricRoof(shape, roof, height, {minGrid: roofGrid, detail: roofGrid ? '' : roofDetail});
@@ -85,12 +85,14 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
   }
   const spans = [], upper = [];
   const panels = isPanelBlock && !roofGrid ? panelBlock(rings[0], family, levels, sill, wallTop, seed, white, dropBelow, vertex) : null;
+  const joined = panels?.joined;
   for (const ring of rings) {
     ring.forEach((a, i) => {
       const b = ring[(i + 1) % ring.length], length = a.distanceTo(b);
-      if (length < 0.01) return;
+      const split = joined && ring === rings[0];
+      if (length < 0.01 && !split) return;
       spans.push([a, b, length, ring === rings[0]]);
-      if (length < 1.4 && !roofGrid || family === 'canopy') return;
+      if (length < 1.4 && !split && !roofGrid || family === 'canopy') return;
       const bays = Math.max(1, Math.round(length / bayWidths[family]));
       if (roofGrid) quad(a, b, elevation(a.x, -a.y) - 0.15, elevation(b.x, -b.y) - 0.15, eave, eave, white, bays / 3, levels);
       else if (panels) panels.wall(a, b, length, i, ring === rings[0]);
@@ -112,7 +114,7 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
       corners.forEach((p, i) => quad(p, corners[(i + 1) % 4], bottomA, bottomA, wallTop, wallTop, plinth));
     } else {
       quad(a, b, bottomA, bottomB, sill, sill, plinth);
-      if (length < 1.4) quad(a, b, sill, sill, wallTop, wallTop, trim);
+      if (length < 1.4 && !(joined && exterior)) quad(a, b, sill, sill, wallTop, wallTop, trim);
     }
     quad(a, b, wallTop, wallTop, eave, eave, trim);
     if (flat && length > .75 && family !== 'canopy') {
@@ -230,7 +232,7 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
     start, wallEnd: wallVertices, groundEnd, end: positions.length / 3, surfaceStart, surfaceNormals,
     // At L2+ the wall is one repeated quad. The panel atlas contains separate
     // stair and balcony cells, so use the plain window repeat on this shell.
-    family: isPanelBlock && roofGrid ? 'panel' : family, seed, roofFinish,
+    family: isPanelBlock && roofGrid ? (rendered ? 'rendered' : 'panel') : family, seed, roofFinish,
     wallColor: isPanelBlock && roofGrid ? wallOf(family, seed, wallColor) : wallColor,
     roofDeckY: flat ? eave - cap * .6 : eave, modeledRoof: !flat,
   };

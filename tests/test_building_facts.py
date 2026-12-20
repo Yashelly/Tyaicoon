@@ -305,6 +305,22 @@ class Rules(unittest.TestCase):
         self.assertEqual((fabric["family"], fabric["variant"], fabric["roof"]), ("rendered", "renovated-block", "flat"))
         self.assertEqual(fabric["wall_color"], "#e0d4b0")
 
+    def test_local_panel_designs_preserve_the_structural_wall_and_default_to_a_flat_roof(self):
+        profile = dict(rules=[
+            dict(id="insulated", when=dict(wall=["panel"], renovated=[True]),
+                 family="panel-renovated", evidence="Estimated"),
+            dict(id="point", when=dict(wall=["panel"], floors=[10, 12]),
+                 family="panel-tower", evidence="Estimated"),
+        ])
+        for floors, renovated in [(10, False), (12, False), (5, True), (12, True)]:
+            family = "panel-renovated" if renovated else "panel-tower"
+            entries = supplied(props(), wall="panel", renovated=renovated)
+            fabric = decide(profile, entries, floors=floors)
+            self.assertEqual((fabric["family"], fabric["roof"]), (family, "flat"))
+            self.assertEqual(fabric["facts"]["wall"]["value"], "panel")
+            self.assertEqual(fabric["facts"]["renovated"]["value"], renovated)
+            self.assertEqual(decide(entries=entries, floors=floors)["family"], "rendered" if renovated else "panel")
+
     def test_decisions_without_facts_are_the_same_with_an_empty_supply(self):
         profile = load_profile()
         for kind, height, area in (("apartments", 15, 400), ("retail", 5, 100), ("house", 6, 90)):

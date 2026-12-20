@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import * as THREE from 'three';
 
-export const panelBays = {'panel-balcony': 2.95, 'panel-loggia': 3.2, 'panel-relief': 3.1};
+export const panelBays = {
+  'panel-balcony': 2.95, 'panel-loggia': 3.2, 'panel-relief': 3.1,
+  'panel-tower': 3.2, 'panel-renovated': 3.15,
+};
 
 // The existing 384 x 128 layer holds one floor. Each opening fits inside one
 // 128 px light cell, including the two narrower pieces in the last cell.
 const windowBay = [2, 126], balcony = [130, 254], screen = [258, 329], landing = [333, 381];
 const concrete = [5, 17], reversedWindow = [windowBay[1], windowBay[0]];
-export function paintPanels(ctx, rect, family, wall) {
-  const early = family === 'panel-balcony', relief = family === 'panel-relief';
-  const frame = early ? '#e2ded1' : '#e8e7de';
-  const aggregate = new THREE.Color(wall).getHex();
-  let noise = aggregate;
+function concreteJoints(rect, wall) {
+  let noise = new THREE.Color(wall).getHex();
   // Fine aggregate, seam sealant and a slightly dirty drip edge.
   for (let i = 0; i < 980; i++) {
     noise = (Math.imul(noise, 1664525) + 1013904223) >>> 0;
@@ -24,6 +24,13 @@ export function paintPanels(ctx, rect, family, wall) {
     rect(x, 0, 1.7, 128, '#554f4689');
     rect(x + 2, 0, 1, 128, '#fff6db91');
   }
+}
+
+export function paintPanels(ctx, rect, family, wall, accent) {
+  const early = family === 'panel-balcony', relief = family === 'panel-relief';
+  const tower = family === 'panel-tower', renovated = family === 'panel-renovated';
+  const frame = early ? '#e2ded1' : renovated ? '#eef0ed' : '#e8e7de';
+  if (!renovated) concreteJoints(rect, wall);
   // Gradients write the night mask. Frames, parapets and grille shadows remain solid.
   function glass(x, y, w, h, panes, trim) {
     rect(x - 4, y - 5, w + 9, h + 13, '#37302a61');
@@ -47,7 +54,23 @@ export function paintPanels(ctx, rect, family, wall) {
     rect(x - 3, y + h, w + 7, 2, '#e1ded2');
     rect(x - 4, y + h + 3, w + 8, 3, '#211e1a47');
   }
-  glass(early ? 23 : 26, 27, early ? 83 : 76, 64, early ? 3 : 2, frame);
+  if (renovated) {
+    // Insulation covers the joints. Carry the stair colour down the balcony
+    // spandrels, with a continuous aluminium frame across each storey.
+    glass(26, 27, 76, 64, 2, frame);
+    rect(128, 0, 128, 128, accent);
+    glass(132, 4, 120, 77, 4, frame);
+    for (let x = 132; x < 254; x += 30) rect(x, 81, 2, 47, '#c7cac8');
+    rect(128, 124, 128, 4, '#697174');
+    rect(256, 0, 75, 128, accent);
+    glass(269, 2, 49, 122, 2, frame);
+    for (const y of [41, 83]) rect(269, y, 49, 3, frame);
+    rect(332, 0, 52, 128, accent);
+    glass(338, 27, 40, 64, 2, frame);
+    return;
+  }
+  if (tower) glass(21, 28, 102, 61, 4, frame);
+  else glass(early ? 23 : 26, 27, early ? 83 : 76, 64, early ? 3 : 2, frame);
   if (early) rect(24, 45, 28, 2, frame);
   // A glazed upper half and a concrete breast. Open balconies reuse only the breast.
   rect(128, 0, 128, 83, '#32393b');
@@ -75,6 +98,17 @@ export function paintPanels(ctx, rect, family, wall) {
   }
   rect(128, 122, 128, 4, '#e4dfd1');
   rect(128, 126, 128, 2, '#434744');
+  if (tower) {
+    // The escape landing is open in front of a glazed stairwell. Its rails
+    // and floor edge must also occlude the light mask behind them.
+    rect(256, 0, 75, 128, '#3e4343');
+    glass(269, 12, 47, 98, 2, '#a9aaa4');
+    rect(256, 63, 75, 5, '#434443');
+    for (let x = 260; x < 330; x += 7) rect(x, 68, 2, 49, '#535655');
+    rect(256, 117, 75, 11, wall);
+    glass(339, 28, 38, 61, 2, frame);
+    return;
+  }
   // Stagger the slots of the precast stair screen. A painted recess avoids a
   // separate mesh for each hole in a nine-storey flight.
   rect(256, 0, 75, 128, wall);
@@ -93,21 +127,82 @@ export function paintPanels(ctx, rect, family, wall) {
   glass(338, 42, 40, 35, 2, frame);
 }
 
+// A point block has one escape stair. On a stepped plan prefer an inset
+// span so that mapped projections can keep their enclosed loggias.
+function towerStair(sides, axis, projections, stepped, highTower) {
+  let preferred = -1, longest = -1;
+  sides.forEach((edge, i) => {
+    const length = edge.length();
+    if (length < 2.7) return;
+    if (longest < 0 || length > sides[longest].length()) longest = i;
+    const end = Math.abs(edge.dot(axis)) < .6 * length;
+    if (stepped ? projections[i] : end !== highTower) return;
+    if (preferred < 0 || length > sides[preferred].length()) preferred = i;
+  });
+  return preferred < 0 ? longest : preferred;
+}
+
+// Survey points can split a straight facade into several edges. Plan the bays
+// across the full side but draw each edge on the original eave and plinth.
+function rectangularFronts(ring) {
+  const corners = [];
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[(i + ring.length - 1) % ring.length], b = ring[i], c = ring[(i + 1) % ring.length];
+    const before = b.clone().sub(a), after = c.clone().sub(b);
+    if (before.dot(after) <= 0 || Math.abs(before.cross(after)) > .02 * a.distanceTo(c)) corners.push(i);
+    if (corners.length > 4) return null;
+  }
+  if (corners.length !== 4) return null;
+  const spans = [];
+  for (let side = 0; side < 4; side++) {
+    const first = corners[side], last = corners[(side + 1) % 4];
+    const delta = ring[last].clone().sub(ring[first]), length = delta.length();
+    if (length < 1.4) return null;
+    const along = delta.normalize();
+    let start = 0;
+    for (let i = first; i !== last; i = (i + 1) % ring.length) {
+      const next = (i + 1) % ring.length;
+      const offset = ring[next].clone().sub(ring[first]);
+      const end = next === last ? length : offset.dot(along);
+      // A sequence of small bends can still form a real curve.
+      if (Math.abs(offset.cross(along)) > .02 || end <= start) return null;
+      spans[i] = {side, start, end, length};
+      start = end;
+    }
+  }
+  return {outline: corners.map(i => ring[i]), spans};
+}
+
+// Two pieces of a split bay must sample the same window at the cut.
+function clipCell(cell, start, end) {
+  if (start === 0 && end === 1) return cell;
+  const width = cell[1] - cell[0];
+  return [cell[0] + width * start, cell[0] + width * end];
+}
+
 // Compute in footprint space while the tile is built. Only the walls use texture
 // coordinates. Horizontal surfaces and entrance canopies share the roof batch.
 export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, vertex) {
   const early = family === 'panel-balcony', loggia = family === 'panel-loggia';
+  const tower = family === 'panel-tower', renovated = family === 'panel-renovated';
+  const highTower = tower && levels === 12;
   const storey = (top - sill) / levels, sign = THREE.ShapeUtils.isClockWise(ring) ? -1 : 1;
   const detailed = drop < .5 && storey > 2.1 && levels > 1;
-  const sides = ring.map((a, i) => ring[(i + 1) % ring.length].clone().sub(a));
+  const fronts = (tower || renovated) && ring.length > 4 ? rectangularFronts(ring) : null;
+  const outline = fronts?.outline ?? ring;
+  const sides = outline.map((a, i) => outline[(i + 1) % outline.length].clone().sub(a));
   const axis = sides.reduce((u, v) => v.lengthSq() > u.lengthSq() ? v : u).clone().normalize();
+  const stepped = family === 'panel-relief' || (tower || renovated) && outline.length > 4;
   const projections = sides.map((edge, i) => {
     if (early || edge.length() < 2.7 || edge.length() > 7.6) return false;
     const out = new THREE.Vector2(edge.y, -edge.x).normalize().multiplyScalar(sign);
     return sides[(i + sides.length - 1) % sides.length].dot(out) > .65
       && sides[(i + 1) % sides.length].dot(out) < -.65;
   });
-  const cores = projections.map((raised, i) => raised && loggia && levels >= 8 && sides[i].length() >= 4.5);
+  const stairSide = tower ? towerStair(sides, axis, projections, stepped, highTower) : -1;
+  const projects = early || highTower && !stepped;
+  const recess = early ? .9 : projects ? .36 : renovated ? -.24 : loggia ? -1.12 : -.78;
+  const cores = projections.map((raised, i) => raised && (loggia || renovated) && levels >= 8 && sides[i].length() >= 4.5);
   const mappedCores = cores.some(Boolean);
   const caps = [], doors = [];
   const shade = tint.clone().multiplyScalar(.62);
@@ -117,72 +212,103 @@ export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, ve
     vertex(a, y, u, low, color); vertex(b, y, v, low, color); vertex(b, z, v, high, color);
     vertex(a, y, u, low, color); vertex(b, z, v, high, color); vertex(a, z, u, high, color);
   }
-  function wall(a, b, length, index, exterior) {
-    const along = b.clone().sub(a).normalize();
+  function wall(a, b, spanLength, edge, exterior) {
+    const span = exterior ? fronts?.spans[edge] : null;
+    const index = span?.side ?? edge, length = span?.length ?? spanLength;
+    const along = (span ? sides[index].clone() : b.clone().sub(a)).normalize();
     const out = new THREE.Vector2(along.y * sign, -along.x * sign);
     const alignment = along.dot(axis);
     const n = Math.max(1, Math.round(length / panelBays[family]));
-    const stepped = !early && !loggia;
     const gable = !stepped && Math.abs(alignment) < .6;
     const raised = exterior && projections[index];
     const core = exterior && cores[index];
-    const entrySide = exterior && (core || !mappedCores && alignment > .72 && length >= (stepped ? 6 : 12));
-    const sections = Math.max(1, Math.round(length / (early ? 14.4 : levels >= 8 ? 23 : 18)));
-    const columns = core ? 1 : n;
+    const entrySide = exterior && (tower ? index === stairSide :
+      core || !mappedCores && alignment > .72 && length >= (stepped ? 6 : 12));
+    const sections = tower ? 1 : Math.max(1, Math.round(length / (early ? 14.4 : levels >= 8 ? 23 : 18)));
+    // Keep an odd number of bays on the stair face to centre the opening.
+    const centreStair = tower && !stepped && entrySide && n % 2 === 0;
+    const columns = core ? 1 : centreStair ? n + 1 : n;
+    const from = span ? span.start / length * columns : 0;
+    const to = span ? span.end / length * columns : columns;
+    const solid = gable || length < (stepped ? 2.7 : 2.15);
+    function hasDeck(i, distance) {
+      if (!exterior || solid || levels <= 1 || storey <= 2.1) return false;
+      if (stepped) return raised || columns >= 3 && (i === 0 || columns >= 5 && i === columns - 1);
+      if (tower) {
+        const atEnd = Math.min(i, columns - 1 - i);
+        return columns >= 4 && atEnd < (highTower && columns >= 7 ? 2 : 1);
+      }
+      if (length <= 8) return false;
+      if (early) return distance === 1;
+      return distance === 2 || distance === 1 && levels < 8 && !(renovated && entrySide);
+    }
     let previousDeck = false;
-    for (let i = 0; i < columns; i++) {
-      const p = i ? a.clone().lerp(b, i / columns) : a;
-      const q = i + 1 === columns ? b : a.clone().lerp(b, (i + 1) / columns);
+    for (let i = Math.max(0, Math.floor(from) - 1); i < to; i++) {
       const k = Math.floor((i + .5) * sections / columns);
       const center = Math.floor((k + .5) * columns / sections);
-      const stair = !gable && entrySide && (core || i === center && !raised);
+      const stair = entrySide && (tower ? i === center : !gable && (core || i === center && !raised));
       const distance = Math.abs(i - center);
-      const solid = gable || length < (stepped ? 2.7 : 2.15);
-      const deck = exterior && !stair && !solid && levels > 1 && storey > 2.1 &&
-        (stepped ? raised || columns >= 3 && (i === 0 || columns >= 5 && i === columns - 1)
-          : length > 8 && (early ? distance === 1 : distance >= (levels >= 8 ? 2 : 1) && distance <= 2));
+      const flank = highTower && gable && distance === 1;
+      const deck = !stair && hasDeck(i, distance);
+      if (i + 1 <= from) { previousDeck = deck; continue; }
+      const p = i <= from ? a : a.clone().lerp(b, (i - from) / (to - from));
+      const q = i + 1 >= to ? b : a.clone().lerp(b, (i + 1 - from) / (to - from));
+      const start = Math.max(0, from - i), end = Math.min(1, to - i);
+      // Only a real bay boundary gets a jamb or a door.
+      const left = start === 0, right = end === 1;
       const key = index * 64 + i;
       const hash = Math.imul((seed ^ Math.imul(key + 1, 0x9e3779b1)) >>> 0, 0x45d9f3b) >>> 0;
       if (stair) {
-        face(p, q, 0, levels, loggia && levels >= 8 ? screen : landing, key);
-        if (storey > 2.1 && levels > 1 && drop < 1) doors.push([p, q, out]);
-      } else if (!deck || !detailed && !early) {
-        const cell = solid ? concrete : deck ? balcony : hash & 256 ? reversedWindow : windowBay;
-        face(p, q, 0, levels, cell, key);
+        const cell = clipCell(tower || renovated || loggia && levels >= 8 ? screen : landing, start, end);
+        if (tower && detailed) {
+          const l = p.clone().addScaledVector(out, -.48), r = q.clone().addScaledVector(out, -.48);
+          if (left) face(p, l, 0, levels, concrete, key, shade);
+          face(l, r, 0, levels, cell, key);
+          if (right) face(r, q, 0, levels, concrete, key, shade);
+          caps.push([p, q, r, l, 0]);
+        } else face(p, q, 0, levels, cell, key);
+        if (left && storey > 2.1 && levels > 1 && drop < 1) {
+          doors.push([p, right ? q : p.clone().addScaledVector(along, length / columns), out]);
+        }
+      } else if (!deck || !detailed && !projects) {
+        const accent = renovated && !solid && !deck && distance === 1 && entrySide;
+        const cell = flank || accent ? landing : solid ? concrete : deck ? balcony : hash & 256 ? reversedWindow : windowBay;
+        face(p, q, 0, levels, clipCell(cell, start, end), key);
       } else {
         // Later blocks already have their projecting sections in the outline.
         // Keep their panels inside it, including on shared end walls.
-        const recess = early ? .9 : loggia ? -1.12 : -.78;
         const delta = out.clone().multiplyScalar(recess);
         const l = p.clone().add(delta), r = q.clone().add(delta);
-        const bottom = early ? 1 : 0;
-        if (bottom) face(p, q, 0, bottom, windowBay, key);
-        if (!previousDeck) face(p, l, bottom, levels, concrete, key, shade);
-        face(r, q, bottom, levels, concrete, key, shade);
+        const bottom = projects ? 1 : 0;
+        const glazing = clipCell(balcony, start, end), opening = clipCell(windowBay, start, end);
+        if (bottom) face(p, q, 0, bottom, opening, key);
+        if (!previousDeck && left) face(p, l, bottom, levels, concrete, key, shade);
+        if (right) face(r, q, bottom, levels, concrete, key, shade);
         // Keep the projecting silhouette and ground-floor windows at L1.
         // The individual open floor is only visible at close range.
-        if (!detailed) {
-          face(l, r, bottom, levels, balcony, key);
-          caps.push([p, q, r, l, bottom], [p, q, r, l, levels]);
+        if (!detailed || renovated) {
+          face(l, r, bottom, levels, glazing, key);
+          caps.push([p, q, r, l, bottom]);
+          if (projects) caps.push([p, q, r, l, levels]);
           previousDeck = true;
           continue;
         }
         // Keep stretches of closed glazing in one quad. One open floor per
         // stack exposes the back wall and undersides at street level.
         const opened = bottom + ((hash >>> 12) % (levels - bottom));
-        const frontL = early ? l : p.clone().addScaledVector(out, -.2);
-        const frontR = early ? r : q.clone().addScaledVector(out, -.2);
-        const backL = early ? p : l, backR = early ? q : r;
+        const frontL = projects ? l : p.clone().addScaledVector(out, -.2);
+        const frontR = projects ? r : q.clone().addScaledVector(out, -.2);
+        const backL = projects ? p : l, backR = projects ? q : r;
         // Only the glass varies in the texture. A vertex tint here also dyes
         // the frames and concrete and disappears when the stack simplifies.
-        if (opened > bottom) face(frontL, frontR, bottom, opened, balcony, key);
-        if (opened + 1 < levels) face(frontL, frontR, opened + 1, levels, balcony, key);
-        face(frontL, frontR, opened, opened + .365, balcony, key);
-        face(backL, backR, opened, opened + 1, windowBay, key, shade);
+        if (opened > bottom) face(frontL, frontR, bottom, opened, glazing, key);
+        if (opened + 1 < levels) face(frontL, frontR, opened + 1, levels, glazing, key);
+        face(frontL, frontR, opened, opened + .365, glazing, key);
+        face(backL, backR, opened, opened + 1, opening, key, shade);
         caps.push([frontL, frontR, backR, backL, opened]);
         if (opened + 1 < levels) caps.push([frontL, frontR, backR, backL, opened + 1]);
-        if (early && opened !== bottom) caps.push([p, q, r, l, bottom]);
-        if (early) caps.push([p, q, r, l, levels]);
+        if (projects && opened !== bottom) caps.push([p, q, r, l, bottom]);
+        if (projects) caps.push([p, q, r, l, levels]);
         else caps.push([p, q, frontR, frontL, bottom]);
       }
       previousDeck = deck;
@@ -226,5 +352,5 @@ export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, ve
       flat(l, r, r.clone().addScaledVector(out, -1.3), l.clone().addScaledVector(out, -1.3), head + .19, slab);
     }
   }
-  return {wall, fittings};
+  return {wall, fittings, joined: Boolean(fronts)};
 }
