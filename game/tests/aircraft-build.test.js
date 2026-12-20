@@ -25,4 +25,5 @@ test('normal city entry keeps flight modules lazy and omits the aircraft gallery
   assert.ok(!outputs.some(o=>o.fileName==='aircraft.html'));
   const html=outputs.find(o=>o.fileName==='index.html').source;
   assert.ok(!String(html).includes('aircraft.html'));
+  assert.doesNotMatch(html,/modulepreload[^>]+(?:flight-entry|BufferGeometryUtils)-/);
 });

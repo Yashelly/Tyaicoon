@@ -2,10 +2,41 @@
 // Different silhouettes share one draw. Repack only on a change of occupants or detail.
 // In steady motion only the fixed-size pose texture and the aircraft layer's point buffer change.
 import * as T from 'three';
-import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {aircraftMaterial} from './aircraft.js';
 import {airframeGeometry} from './aircraft-geometry.js';
 import {paintAtlas} from './aircraft-paint.js';
+
+// Copy each active template once, straight into its final ranges. Keeping this
+// local avoids splitting a shared geometry utility out of the city's startup bundle.
+function pack(active) {
+  let vertices=0,indices=0;
+  for(const h of active) {
+    vertices+=h.batch.geometry.attributes.position.count;
+    indices+=h.batch.geometry.index.count;
+  }
+  const mesh=new T.BufferGeometry();
+  const index=vertices>65535?new Uint32Array(indices):new Uint16Array(indices);
+  const slots=new Uint8Array(vertices);
+  const columns=['position','normal','uv','gear'];
+  for(const key of columns) {
+    const n=active[0].batch.geometry.attributes[key].itemSize;
+    mesh.setAttribute(key,new T.BufferAttribute(new Float32Array(vertices*n),n));
+  }
+  let v=0,i=0;
+  for(const h of active) {
+    const g=h.batch.geometry;
+    for(const key of columns) {
+      const attr=g.attributes[key];
+      mesh.attributes[key].array.set(attr.array,v*attr.itemSize);
+    }
+    slots.fill(h.index,v,v+g.attributes.position.count);
+    for(let k=0;k<g.index.count;k++) index[i++]=v+g.index.array[k];
+    v+=g.attributes.position.count;
+  }
+  mesh.setIndex(new T.BufferAttribute(index,1));
+  mesh.setAttribute('flightIndex',new T.BufferAttribute(slots,1));
+  return mesh;
+}
 
 export function mixedBodies(capacity, atlas=paintAtlas) {
   const values=new Float32Array(capacity*16);
@@ -51,23 +82,17 @@ export function mixedBodies(capacity, atlas=paintAtlas) {
       dirty=false;
       mesh.visible=active.length>0;
       if(!mesh.visible) return;
-      const rows=[], paints=new Map(), geometries=[];
+      const rows=[], paints=new Map();
       let level='far';
       for(const h of active) {
         const key=h.airframe.type+'/'+h.livery.code;
         if(!paints.has(key)) { paints.set(key,rows.length); rows.push(h); }
         h.paint=paints.get(key);
         update(h);
-        const g=h.batch.geometry.clone();
-        const slots=new Uint8Array(g.attributes.position.count);
-        slots.fill(h.index);
-        g.setAttribute('flightIndex',new T.BufferAttribute(slots,1));
-        geometries.push(g);
         if(h.batch.lod==='near' || level==='far') level=h.batch.lod;
       }
       mesh.geometry.dispose();
-      mesh.geometry=mergeGeometries(geometries);
-      for(const g of geometries) g.dispose();
+      mesh.geometry=pack(active);
       material.map.dispose();
       material.map=atlas(null,null,rows.map(h=>h.livery),level,null,rows);
       material.map.repeat.y=1/rows.length;
