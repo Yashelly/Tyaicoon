@@ -520,6 +520,9 @@ def compile_network(
             # The street ways ahead, without driveways and other access roads: a lane's turn markings describe the
             # junction with the next street, so a driveway on the way there does not take the lane's continuation.
             street_ways = {b["way"] for b, turn in options if turn != "reverse" and not _access_road(b)}
+            # Only where that is evident: the same lane of the same way goes on past the access point. A different
+            # road ahead may have fewer lanes, and then the marking is a genuine turn-only lane (#74).
+            same_lane = lambda b: b["way"] == a["way"] and b["direction"] == a["direction"] and b["order"] == a["order"]
             markings = {
                 t.removeprefix("slight_").removeprefix("sharp_")
                 for t in a.get("turns", ())
@@ -532,10 +535,10 @@ def compile_network(
                     continue
                 # A crosswalk or mapped way boundary can split a signed approach
                 # before its junction. The restriction applies at the decision.
-                # So does a driveway: where the only street ahead is this through continuation, a marked lane keeps
-                # it, and the driveway stays an extra option for the lanes marked towards it.
+                # So does a driveway: where the only street ahead is this lane's own continuation, a marked lane
+                # keeps it, and the driveway stays an extra option for the lanes marked towards it.
                 continuation = turn == "through" and (
-                    len(forward_ways) == 1 or not _access_road(b) and street_ways == {b["way"]}
+                    len(forward_ways) == 1 or same_lane(b) and not _access_road(b) and street_ways == {b["way"]}
                 )
                 if markings and not continuation and turn not in markings:
                     continue

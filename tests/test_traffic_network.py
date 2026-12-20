@@ -336,10 +336,10 @@ class DrivewayTest(unittest.TestCase):
     vertices = {101: (5.01, 53.05), 102: (5.02, 53.05), 103: (5.021, 53.05), 104: (5.03, 53.05),
                 105: (5.02, 53.049), 106: (5.021, 53.04)}
 
-    def compile(self, rules=()):
-        roads = [(30, "secondary", [101, 102, 103, 104], [True, False], dict(lanes=2, width=6)),
-                 (31, "service", [102, 105], [True, True], {}),
-                 (32, "secondary", [103, 106], [True, True], {})]
+    def compile(self, rules=(), roads=None):
+        roads = roads or [(30, "secondary", [101, 102, 103, 104], [True, False], dict(lanes=2, width=6)),
+                          (31, "service", [102, 105], [True, True], {}),
+                          (32, "secondary", [103, 106], [True, True], {})]
         features = [dict(id=f"road-{way}", geometry=dict(type="LineString", coordinates=[self.vertices[n] for n in refs]),
                          properties=dict(kind="road", osmId=way, highway=highway, motorDirections=directions, **extra))
                     for way, highway, refs, directions, extra in roads]
@@ -372,3 +372,12 @@ class DrivewayTest(unittest.TestCase):
         self.assertEqual(self.moves(traffic, 102), {1: {(31, "right")}})
         listed = access_only_exits(traffic["lanes"], traffic["movements"])
         self.assertEqual([(r["way"], r["node"], r["to"]) for r in listed], [(30, 102, [31])])
+
+    def test_a_marked_lane_onto_another_road_with_fewer_lanes_stays_turn_only(self):
+        # The review's case in #74: way 30 ends at 102; straight on is another road with one lane, and the right turn
+        # is a residential dead end (local access). Nothing shows the right lane going on, so its marking holds.
+        traffic = self.compile(roads=[(30, "secondary", [101, 102], [True, False], dict(lanes=2, width=6)),
+                                      (32, "secondary", [102, 104], [True, False], dict(lanes=1, width=3.5)),
+                                      (31, "residential", [102, 105], [True, True], {})])
+        self.assertEqual(next(l for l in traffic["lanes"] if l["way"] == 31)["trafficRole"], "local-access")
+        self.assertEqual(self.moves(traffic, 102), {0: {(32, "through")}, 1: {(31, "right")}})
