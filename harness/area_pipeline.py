@@ -291,7 +291,7 @@ def architecture(context, slots, args):
     slots.absorb(scene)
 
 
-@stage("traffic", version=1, reads=("geography",), writes=("_lanes",))
+@stage("traffic", version=2, reads=("geography",), writes=("_lanes",))
 def traffic(context, slots, args):
     if context.config.get("traffic", False):
         from .traffic_network import area_network
