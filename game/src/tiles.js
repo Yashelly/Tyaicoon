@@ -317,6 +317,8 @@ export function flightLead(previous, target, time, frame) {
   return state;
 }
 
+const FAILED_TRIES = 6;  // a weak connection drops the same tile more than once
+
 // options: manifest, baseUrl (scene.json URL), builder ({build(render, {signal})}), parent (THREE.Object3D),
 // budgetBytes (default 1 GB), maxFetches (6), fetchJson(url, signal), onChange(event), frame (sceneFrame).
 export function createTileManager(options) {
@@ -364,7 +366,7 @@ export function createTileManager(options) {
   const keepPostedMerges = options.keepPostedMerges ?? true;
   const prefetchHeldParents = options.prefetchHeldParents ?? false;
   // retryFailedMs: a tile whose fetch or build failed (a worker killed for memory, a dropped connection) is tried
-  // once more after this long; a second failure leaves it to the base layer for the rest of the load.
+  // again after this long, then after twice as long each time, at most FAILED_TRIES times.
   const retryFailedMs = options.retryFailedMs ?? 3000;
   // onEvent({type, key, ...}): tile starts, builds, unloads and ceiling holds, for the flight recorder.
   const onEvent = options.onEvent ?? null;
@@ -847,14 +849,14 @@ export function createTileManager(options) {
         record.state = 'failed';
         stats.failed++;
         console.error(error);
-        if (!record.retried) {
-          record.retried = true;
+        record.retries = (record.retries ?? 0) + 1;
+        if (record.retries <= FAILED_TRIES) {
           setTimeout(() => {
             if (record.state !== 'failed') return;
             record.state = 'idle';
             stats.retried++;
             pump();
-          }, retryFailedMs).unref?.();
+          }, retryFailedMs * 2 ** (record.retries - 1)).unref?.();
         }
       }
     } finally {

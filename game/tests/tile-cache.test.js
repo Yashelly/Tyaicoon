@@ -162,3 +162,29 @@ test('a known destination prioritizes six nearby blocks without changing the dis
     manager.dispose();
   }
 });
+
+test('a tile dropped twice by a weak connection still arrives, and a missing one is not asked for forever', async () => {
+  for (const [failures, built, requests] of [[2, 1, 3], [Infinity, 0, 7]]) {
+    let asked = 0;
+    const errors = console.error;
+    console.error = () => {};
+    const {manager} = fixture({retryFailedMs: 1, fetchJson: async () => {
+      if (asked++ < failures) throw new TypeError('Failed to fetch');
+      return {version: 3, buildings: []};
+    }});
+    try {
+      const camera = new THREE.PerspectiveCamera(20, 1, 1, 200), target = new THREE.Vector3(250, 0, 250);
+      camera.position.set(250, 100, 251);
+      camera.lookAt(target);
+      camera.updateMatrixWorld(true);
+      manager.update(camera, target, 130);
+      // Six retries wait 1 + 2 + ... + 32 ms; leave room for a seventh that must not come.
+      await new Promise(resolve => setTimeout(resolve, 400));
+      assert.equal(manager.stats().built, built);
+      assert.equal(asked, requests);
+    } finally {
+      console.error = errors;
+      manager.dispose();
+    }
+  }
+});
