@@ -144,3 +144,18 @@ test('poseAt: headings run clockwise from north with z south, positions clamp to
   assert.equal(poseAt(r, 1e9).x, 100);
   assert.equal(poseAt(r, -5).x, 0);
 });
+
+test('nothing but the debug view imports the network: the normal entry loads it only by a dynamic import behind the flag', async () => {
+  const {readdirSync, readFileSync: read} = await import('node:fs');
+  const dir = new URL('../src/', import.meta.url);
+  const importers = [];
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith('.js')) continue;
+    const source = read(new URL(name, dir), 'utf8');
+    if (/from\s+['"]\.\/airfield-network(-debug)?\.js['"]/.test(source) || /import\(\s*['"]\.\/airfield-network(-debug)?\.js['"]\s*\)/.test(source)) importers.push(name);
+  }
+  assert.deepEqual(importers.sort(), ['airfield-network-debug.js', 'main.js']);
+  const main = read(new URL('main.js', dir), 'utf8');
+  assert.ok(!/^import .*airfield-network/m.test(main), 'main.js must not import it statically');
+  assert.match(main, /params\.get\('airfieldNetwork'\) === '1'[^\n]*import\('\.\/airfield-network-debug\.js'\)/);
+});

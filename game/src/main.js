@@ -2847,6 +2847,10 @@ async function loadViewer(data, baseUrl) {
       return true;
     },
   } : {};
+  // ?airfieldNetwork=1: the taxi graph, stands, holds and exits drawn over the airfield (airfield-network-debug.js). Loaded on
+  // demand behind the flag, so nothing of it is in an ordinary visit.
+  if (params.get('airfieldNetwork') === '1' && data.airfield_network) import('./airfield-network-debug.js').then(({installAirfieldNetworkDebug}) =>
+    installAirfieldNetworkDebug({block: data.airfield_network, model, scene, camera, controls, canvas: renderer.domElement, render, params}));
   if (perfFlags.bench) runBench(perf, {renderer, camera, controls, model, data: benchData, roads, setView, cascades, ...benchStops});
   // ?perf=report: the same route in the game view, then the on-device report (perf-report.js). The view presets
   // jump instead of flying, as they do in the benchmark; the device profile stays the one chosen for this device.
