@@ -6,6 +6,7 @@ import datetime
 import hashlib
 import io
 import json
+import os
 import re
 import ssl
 import urllib.error
@@ -54,8 +55,15 @@ def _request(url, headers=None):
         import certifi
 
         context.load_verify_locations(certifi.where())
+    request = urllib.request.Request(
+        url, headers={"User-Agent": "Tyaicoon-flight-archive/1", **(headers or {})}
+    )
+    # Never forward a token to release storage, including redirects from the metadata URL.
+    token = os.environ.get("GITHUB_TOKEN")
+    if url.startswith(API) and token:
+        request.add_unredirected_header("Authorization", "Bearer " + token)
     return urllib.request.urlopen(
-        urllib.request.Request(url, headers={"User-Agent": "Tyaicoon-flight-archive/1", **(headers or {})}),
+        request,
         timeout=60,
         context=context,
     )

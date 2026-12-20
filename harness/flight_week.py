@@ -25,18 +25,28 @@ def _date(value):
     return parsed
 
 
-def _inputs(movements, days):
+def _inputs(movements, days, coverage=None):
     dates = list(days)
     if len(set(dates)) != len(dates) or not dates:
         raise ValueError("Expected unique observed dates")
     weekdays = {d: _date(d).weekday() for d in dates}
+    if coverage is None:
+        coverage = {d: set(range(24)) for d in dates}
+    else:
+        if set(coverage) - set(dates):
+            raise ValueError("Coverage date outside observed days")
+        coverage = {d: set(coverage.get(d, ())) for d in dates}
+        if any(type(h) is not int or not 0 <= h < 24 for hours in coverage.values() for h in hours):
+            raise ValueError("Invalid coverage hour")
     rows = []
     for row in movements:
         if row["date"] not in weekdays:
             raise ValueError("Movement date outside observed days")
         _validate(row)
+        if row["minute"] // 60 not in coverage[row["date"]]:
+            raise ValueError("Movement outside observed hours")
         rows.append((weekdays[row["date"]], row))
-    return weekdays, rows
+    return weekdays, rows, coverage
 
 
 def _label(value):
@@ -82,9 +92,9 @@ def _mix(counter):
     return [[key, counter[key]] for key in sorted(counter, key=lambda x: (x is not None, x or ""))]
 
 
-def reference_profile(movements, days):
+def reference_profile(movements, days, coverage=None):
     """Count directly from history. Mix entries are [value or null, count] pairs."""
-    dates, rows = _inputs(movements, days)
+    dates, rows, coverage = _inputs(movements, days, coverage)
     counts, hourly = Counter(), Counter()
     mix = defaultdict(lambda: {k: Counter() for k in MIX_FIELDS})
     for w, row in rows:
@@ -100,26 +110,32 @@ def reference_profile(movements, days):
 
     slots, hours, weekdays = {}, {}, {}
     for w in range(7):
-        observed = sorted(d for d, day in dates.items() if day == w)
+        observed = sorted(d for d, day in dates.items() if day == w and coverage[d])
         weekdays[str(w)] = {"days": len(observed), **{k: _mix(mix[f"day:{w}"][k]) for k in MIX_FIELDS}}
         if not observed:
             continue
         for h in range(24):
+            observed_hour = [d for d in observed if h in coverage[d]]
+            if not observed_hour:
+                continue
             hour = f"{w}/{h:02d}"
-            med = median(hourly[d, h] for d in observed)
+            med = median(hourly[d, h] for d in observed_hour)
             hours[hour] = {
                 "median": med,
-                "count": _rounded(med),
+                "days": len(observed_hour),
+                "count": 0,
                 **{k: _mix(mix[f"hour:{hour}"][k]) for k in MIX_FIELDS},
             }
             for direction in ("arrival", "departure"):
                 slot = f"{hour}/{direction}"
-                med = median(counts[d, h, direction] for d in observed)
+                med = median(counts[d, h, direction] for d in observed_hour)
                 slots[slot] = {
                     "median": med,
+                    "days": len(observed_hour),
                     "count": _rounded(med),
                     **{k: _mix(mix[f"slot:{slot}"][k]) for k in MIX_FIELDS},
                 }
+                hours[hour]["count"] += slots[slot]["count"]
     return {"slots": slots, "hours": hours, "weekdays": weekdays}
 
 
@@ -128,30 +144,47 @@ def _tie(row):
     return hashlib.sha256(data.encode()).hexdigest()
 
 
-def typical_week(movements, days):
+def _identity(row):
+    # Use a public service number or a screened call plus minute across dates. For anonymous
+    # movements retain the available identity fields.
+    if row["callsign"] or row.get("flight_number"):
+        return (row["minute"], row["callsign"] or row["flight_number"])
+    return (row["minute"], None, row["airline"], row["type"], row["runway"], row.get("other_iata"))
+
+
+def typical_week(movements, days, coverage=None):
     """Sample real rows without replacement, balancing slot and weekday mixes."""
-    dates, rows = _inputs(movements, days)
+    dates, rows, coverage = _inputs(movements, days, coverage)
     by_day, by_slot = defaultdict(list), defaultdict(list)
     for w, row in rows:
         by_day[w].append(row)
         by_slot[_slot(w, row["minute"], row["direction"])].append(row)
-    day_counts = {w: sum(day == w for day in dates.values()) for w in range(7)}
     result = []
     for w in range(7):
-        if not day_counts[w]:
+        if not by_day[w]:
             continue
         day_mix = {k: Counter(_mix_value(r, k) for r in by_day[w]) for k in MIX_FIELDS}
         selected = {k: Counter() for k in MIX_FIELDS}
         selected_count = 0
+        chosen = []
         for hour in range(24):
+            observed = [d for d in dates if dates[d] == w and hour in coverage[d]]
+            if not observed:
+                continue
             for direction in ("arrival", "departure"):
                 candidates = [(row, _tie(row)) for row in by_slot[f"{w}/{hour:02d}/{direction}"]]
                 # Count distinct dates, including observed zero days.
                 per_date = Counter(r["date"] for r, _ in candidates)
-                target = _rounded(median(per_date[d] for d in dates if dates[d] == w))
+                target = _rounded(median(per_date[d] for d in observed))
+                multiplicities = Counter((r["date"], _identity(r)) for r, _ in candidates)
+                limits = {}
+                for (_, identity), count in multiplicities.items():
+                    limits[identity] = max(limits.get(identity, 0), count)
+                used = Counter()
                 slot_mix = {k: Counter(_mix_value(r, k) for r, _ in candidates) for k in MIX_FIELDS}
                 size = len(candidates)
                 local = {k: Counter() for k in MIX_FIELDS}
+                chosen_minutes = Counter()
                 for n in range(target):
 
                     def score(candidate):
@@ -163,31 +196,38 @@ def typical_week(movements, days):
                             local_goal = (n + 1) * slot_mix[field][v] / size
                             day_goal = (selected_count + 1) * day_mix[field][v] / len(by_day[w])
                             value += (local_goal - local[field][v]) + (day_goal - selected[field][v])
-                        return (-value, tie)
+                        minute = row["minute"]
+                        # Prefer a distinct minute if the mix score is tied.
+                        return (
+                            -value,
+                            chosen_minutes[minute],
+                            chosen_minutes[minute - 1] + chosen_minutes[minute + 1],
+                            tie,
+                        )
 
-                    candidate = min(candidates, key=score)
+                    candidate = min(
+                        (c for c in candidates if used[_identity(c[0])] < limits[_identity(c[0])]), key=score
+                    )
                     candidates.remove(candidate)
                     row, _ = candidate
+                    chosen.append(row)
+                    used[_identity(row)] += 1
+                    chosen_minutes[row["minute"]] += 1
                     for field in MIX_FIELDS:
                         local[field][_mix_value(row, field)] += 1
                         selected[field][_mix_value(row, field)] += 1
                     selected_count += 1
-                    result.append(
-                        {
-                            "weekday": w,
-                            **{
-                                k: row[k]
-                                for k in (
-                                    *FIELDS,
-                                    "flight_number",
-                                    "other_airport",
-                                    "airline_name",
-                                    "other_iata",
-                                )
-                                if k in row
-                            },
-                        }
-                    )
+        for row in chosen:
+            result.append(
+                {
+                    "weekday": w,
+                    **{
+                        k: row[k]
+                        for k in (*FIELDS, "flight_number", "other_airport", "airline_name", "other_iata")
+                        if k in row
+                    },
+                }
+            )
     return sorted(result, key=lambda r: (r["weekday"], r["minute"], r["direction"], _tie(r)))
 
 
@@ -199,8 +239,26 @@ def _distance(actual, expected):
     return 0.5 * sum(abs(actual[k] / observed - expected[k] / total) for k in actual.keys() | expected.keys())
 
 
-def check_week(flights, reference, *, absolute=1, relative=0.2, mix=0.2):
-    """Compare counts and weekday mix using total variation distance."""
+def _minimum_distance(expected, size):
+    """Best attainable total variation for an integer number of flights."""
+    total = sum(expected.values())
+    if not total or not size:
+        return 0.0 if total == size else 1.0
+    quotas = {k: v * size / total for k, v in expected.items()}
+    apportioned = Counter({k: math.floor(v) for k, v in quotas.items()})
+    remainder = size - sum(apportioned.values())
+    order = sorted(quotas, key=lambda k: (-(quotas[k] - apportioned[k]), k is not None, k or ""))
+    for k in order[:remainder]:
+        apportioned[k] += 1
+    return _distance(apportioned, expected)
+
+
+def check_week(flights, reference, *, absolute=1, relative=0.2, mix=0.2, exact=False):
+    """Compare counts and weekday mix using total variation distance.
+
+    Exact mode requires target counts and the closest attainable integer
+    weekday mix. Equal-distance integer allocations are accepted.
+    """
     if (
         not all(map(math.isfinite, (absolute, relative, mix)))
         or absolute < 0
@@ -208,6 +266,8 @@ def check_week(flights, reference, *, absolute=1, relative=0.2, mix=0.2):
         or not 0 <= mix <= 1
     ):
         raise ValueError("Invalid tolerance")
+    if not reference.get("slots") or not any(s["count"] for s in reference["slots"].values()):
+        return ["Empty reference profile"]
     errors = []
     slots, hours = Counter(), Counter()
     weekdays = defaultdict(lambda: {k: Counter() for k in MIX_FIELDS})
@@ -231,13 +291,17 @@ def check_week(flights, reference, *, absolute=1, relative=0.2, mix=0.2):
         for key in sorted(set(expected) | set(actual)):
             target = expected.get(key, {}).get("count", 0)
             delta = abs(actual[key] - target)
-            if delta > absolute and delta > relative * target:
+            if delta and (exact or (delta > absolute and delta > relative * target)):
                 errors.append(f"{label} {key}: {actual[key]} vs {target}")
     for w, day in reference["weekdays"].items():
         if not day["days"]:
             continue
         for field in ("airline", "type"):
-            distance = _distance(weekdays[int(w)][field], Counter(dict(day[field])))
-            if distance > mix + 1e-12:
-                errors.append(f"weekday {w} {field} distance {distance:.3f} > {mix}")
+            actual = weekdays[int(w)][field]
+            expected = Counter(dict(day[field]))
+            distance = _distance(actual, expected)
+            target_size = sum(s["count"] for k, s in reference["slots"].items() if k.startswith(f"{w}/"))
+            limit = _minimum_distance(expected, target_size) if exact else mix
+            if distance > limit + 1e-12:
+                errors.append(f"weekday {w} {field} distance {distance:.3f} > {limit:.3f}")
     return errors

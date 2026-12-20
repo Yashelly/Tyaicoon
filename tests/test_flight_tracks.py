@@ -174,6 +174,21 @@ class FlightTracksTest(unittest.TestCase):
         self.assertEqual(detect_movements(AIRPORT, track), [])
         self.assertEqual(detect_movements(AIRPORT, arrival((0, 0), 90, cross=300)), [])
 
+    def test_rotorcraft_metadata_excludes_entire_track(self):
+        for field, value in (("type", "EC45"), ("category", "a7"), ("description", "Eurocopter helicopter")):
+            track = arrival((0, 0), 90)
+            track[-1][field] = value
+            with self.subTest(field=field):
+                self.assertEqual(detect_movements(AIRPORT, track), [])
+
+    def test_duplicate_and_shuffled_timestamps(self):
+        track = arrival((0, 0), 90)
+        expected = detect_movements(AIRPORT, track)
+        duplicate = dict(track[-1], ground=False, altitude_m=None)
+        noisy = [track[2], duplicate, track[0], track[3], track[1], track[2]]
+        self.assertEqual(detect_movements(AIRPORT, noisy), expected)
+        self.assertEqual(detect_movements(AIRPORT, list(reversed(noisy))), expected)
+
     def test_parallel_nearest_and_heading_inference(self):
         airport = dict(
             elevation_m=100,

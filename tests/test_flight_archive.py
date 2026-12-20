@@ -51,6 +51,15 @@ class ArchiveTests(unittest.TestCase):
         metadata.assert_called_once_with(self.repo, self.tag)
         return plan
 
+    def test_optional_token_only_on_direct_metadata_request(self):
+        with patch.dict("os.environ", {"GITHUB_TOKEN": "fictional"}), patch("urllib.request.urlopen") as send:
+            archive._request(archive.API + "globe_history/releases/tags/fixture")
+            request = send.call_args.args[0]
+            self.assertEqual(request.get_header("Authorization"), "Bearer fictional")
+            self.assertNotIn("Authorization", request.headers)
+            archive._request(archive.WEB + "globe_history/releases/download/fixture")
+            self.assertFalse(send.call_args.args[0].has_header("Authorization"))
+
     def test_resume_reuses_metadata_and_forbids_other_checkouts(self):
         plan = self.plan([b"abc"], split=False)
         with patch.object(archive, "_request", side_effect=AssertionError):

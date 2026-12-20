@@ -121,6 +121,14 @@ class FlightTests(unittest.TestCase):
         data = json.loads(expected[0])
         self.assertEqual(data["totals"]["movements"], 5)
         self.assertEqual(data["hourly"][0]["arrivals"][10], 5)
+        self.assertIsNone(data["hourly"][0]["arrivals"][9])
+        self.assertEqual(data["hourly"][0]["departures"][10], 0)
+        self.assertIn(9, data["missing_local_hours"][str(self.day)])
+        self.assertEqual(list(json.loads(expected[1])["hours"]), ["0/10"])
+        self.run_cli(["check-flights", str(self.week), "--exact"])
+        self.week.write_text(json.dumps({**data, "flights": data["flights"][:-1]}))
+        self.assertIn("profile mismatch", self.run_cli(["check-flights", str(self.week), "--exact"], True))
+        self.week.write_bytes(expected[0])
         self.assertIsNone(data["hourly"][1]["arrivals"])
         self.assertEqual(data["runway_shares_monthly"], {"2025-01": {"09": 1}})
         self.assertTrue(data["paths"])
@@ -134,6 +142,17 @@ class FlightTests(unittest.TestCase):
             row["minute"] += 60
         self.week.write_text(json.dumps(data))
         self.assertIn("profile mismatch", self.run_cli(["check-flights", str(self.week)], True))
+
+    def test_track_outage_omits_empty_dates_and_hours(self):
+        day2 = self.day + timedelta(days=1)
+        self.archive(self.day, [trace(self.day)])
+        self.archive(day2, [dict(trace(day2), trace=[])])
+        self.run_cli(self.base + ["--to", str(day2)])
+        week = json.loads(self.week.read_bytes())
+        self.assertEqual(week["missing_local_hours"][str(day2)], list(range(24)))
+        self.assertEqual(list(week["history"]["daily"]), [str(self.day)])
+        self.assertEqual(week["coverage"], "partial")
+        self.run_cli(["check-flights", str(self.week), "--exact"])
 
     def test_missing_coverage_does_not_pass(self):
         self.assertIn("manifest", self.run_cli(self.base, True))
@@ -292,7 +311,8 @@ class FlightTests(unittest.TestCase):
         self.assertIsNone(named["airline"])
         self.assertIsNone(named["destination"])
         self.assertEqual(named["other_iata"], "ZYX")
-        self.assertEqual(named["status"]["airline_name"], "Observed")
+        self.assertNotIn("airline_name", named.get("status", {}))
+        self.assertEqual(data["fields"]["airline_name"]["status"], "Observed")
         reference = json.loads(self.ref.read_bytes())
         self.assertEqual(dict(reference["weekdays"]["0"]["airline"]), {"name:Example Air": 1, "ZZZ": 1})
         self.run_cli(["check-flights", str(self.week)])

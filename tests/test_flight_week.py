@@ -120,7 +120,70 @@ class FlightWeekTests(unittest.TestCase):
         self.assertEqual(typical_week([], days), [])
         ref = reference_profile([], days)
         self.assertEqual(ref["weekdays"]["1"]["days"], 0)
-        self.assertEqual(check_week([], ref), [])
+        self.assertEqual(check_week([], ref), ["Empty reference profile"])
+
+    def test_no_duplicate_flight_from_different_dates(self):
+        days = self.days[:22:7]
+        rows = []
+        for day in days:
+            for minute in (490, 495, 510, 520, 535):
+                row = movement(day, minute)
+                row["callsign"] = f"F{minute}"
+                rows.append(row)
+        week = typical_week(rows, days)
+        self.assertEqual([r["minute"] for r in week], [490, 495, 510, 520, 535])
+        self.assertEqual(check_week(week, reference_profile(rows, days), exact=True), [])
+
+    def test_simultaneous_distinct_and_real_repeated_identities(self):
+        days = self.days[:15:7]
+        rows = []
+        for day in days:
+            for callsign in ("A", "A", "B"):
+                row = movement(day, 510)
+                row["callsign"] = callsign
+                rows.append(row)
+        week = typical_week(rows, days)
+        self.assertEqual(sorted(r["callsign"] for r in week), ["A", "A", "B"])
+
+    def test_hour_target_is_sum_of_directional_targets(self):
+        days = self.days[:15:7]
+        rows = [movement(days[0], direction="arrival"), movement(days[1], direction="departure")]
+        ref = reference_profile(rows, days)
+        self.assertEqual(ref["hours"]["0/10"]["median"], 1)
+        self.assertEqual(ref["hours"]["0/10"]["count"], 0)
+        rows = [movement(days[0], direction="arrival"), movement(days[1], direction="departure")]
+        ref = reference_profile(rows, days[:2])
+        self.assertEqual(ref["hours"]["0/10"]["median"], 1)
+        self.assertEqual(ref["hours"]["0/10"]["count"], 2)
+        self.assertEqual(check_week(typical_week(rows, days[:2]), ref, exact=True), [])
+
+    def test_exact_detects_one_of_five_count_and_carrier(self):
+        days = self.days[:15:7]
+        rows = [movement(day, minute=600 + n, airline="AAA") for day in days for n in range(5)]
+        ref = reference_profile(rows, days)
+        week = typical_week(rows, days)
+        self.assertEqual(check_week(week, ref, exact=True), [])
+        self.assertTrue(check_week(week[:-1], ref, exact=True))
+        bad = copy.deepcopy(week)
+        bad[0]["airline"] = "BBB"
+        self.assertTrue(any("airline distance" in e for e in check_week(bad, ref, exact=True)))
+
+    def test_coverage_counts_only_observed_dates_and_hours(self):
+        days = self.days[:15:7]
+        coverage = {days[0]: {10}, days[1]: {10, 11}, days[2]: {11}}
+        rows = [movement(days[0], 600), movement(days[2], 660)]
+        ref = reference_profile(rows, days, coverage=coverage)
+        self.assertEqual(ref["slots"]["0/10/arrival"]["days"], 2)
+        self.assertEqual(ref["slots"]["0/10/arrival"]["median"], 0.5)
+        self.assertEqual(ref["slots"]["0/11/arrival"]["days"], 2)
+        self.assertNotIn("0/12", ref["hours"])
+        week = typical_week(rows, days, coverage=coverage)
+        self.assertEqual(len(week), 2)
+        self.assertEqual(check_week(week, ref, exact=True), [])
+        with self.assertRaises(ValueError):
+            typical_week([movement(days[0], 660)], days, coverage=coverage)
+        with self.assertRaises(ValueError):
+            reference_profile([], days, coverage={days[0]: {24}})
 
 
 if __name__ == "__main__":

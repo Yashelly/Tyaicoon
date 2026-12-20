@@ -151,13 +151,13 @@ def _fields(mode):
     )
 
 
-def compile_week(rows, days, metadata, sources, paths):
+def compile_week(rows, days, metadata, sources, paths, coverage=None):
     """Build the reference first. No sampled row is used in the reference."""
     for key in ("airline_name", "other_iata"):
         if any(row.get(key) is not None for row in rows):
             metadata["fields"][key] = dict(status="Observed", source="dated local table")
-    reference = reference_profile(rows, days)
-    flights = typical_week(rows, days)
+    reference = reference_profile(rows, days, coverage=coverage)
+    flights = typical_week(rows, days, coverage=coverage)
     for flight in flights:
         other = flight.pop("other_airport", None)
         flight.setdefault("flight_number", None)
@@ -167,11 +167,14 @@ def compile_week(rows, days, metadata, sources, paths):
         flight["traffic_class"] = (
             "operator" if flight["airline"] else "general aviation" if metadata["mode"] == "tracks" else None
         )
-        flight["status"] = {
-            key: ("missing" if value is None else spec["status"])
+        # Omit values covered by the shared field map. Null always means missing.
+        missing = {
+            key: "missing"
             for key, value in flight.items()
-            if (spec := metadata["fields"].get(key))
+            if value is None and key in metadata["fields"] and metadata["fields"][key]["status"] != "missing"
         }
+        if missing:
+            flight["status"] = missing
     hours = metadata["local_hours"]
     reference["hours"] = {k: v for k, v in reference["hours"].items() if int(k.split("/")[1]) in hours}
     reference["slots"] = {k: v for k, v in reference["slots"].items() if int(k.split("/")[1]) in hours}
@@ -191,7 +194,9 @@ def compile_week(rows, days, metadata, sources, paths):
     )
     for day in result["hourly"]:
         if day["days"]:
-            for h in set(range(24)).difference(hours):
+            for h in range(24):
+                if f"{day['weekday']}/{h:02d}" in reference["hours"]:
+                    continue
                 day["arrivals"][h] = day["departures"][h] = None
     return result, dict(**metadata, sources=sources, **reference)
 
@@ -282,7 +287,12 @@ def _check(args):
     if not all(math.isfinite(v) for v in (args.relative, args.mix)):
         raise ValueError("Expected finite tolerances.")
     errors = check_week(
-        week["flights"], reference, absolute=args.absolute, relative=args.relative, mix=args.mix
+        week["flights"],
+        reference,
+        absolute=args.absolute,
+        relative=args.relative,
+        mix=args.mix,
+        exact=args.exact,
     )
     if errors:
         raise ValueError("Flight profile mismatch\n" + "\n".join(errors))
@@ -310,6 +320,7 @@ def command(args):
         raise ValueError(f"Expected one airport with ICAO {code} in {inventory}")
     airport = airports[0]
     paths = []
+    coverage = None
     hours = list(range(24))
     if args.table:
         rows, covered, mode, sources, hours = _read_table(args.table, code, local_days, zone)
@@ -342,8 +353,14 @@ def command(args):
         paths = path_profiles(events)
         rows = _clean(events, zone)
         mode = "tracks"
-        seen = {d for s in sources for d in s["local_days_with_ground_reports"]}
-        covered = sorted(seen | {r["date"] for r in rows}) if rows else []
+        coverage = {day: set() for day in local_days}
+        for source in sources:
+            for day, reported in source["local_hours_with_reports"].items():
+                if day in coverage:
+                    coverage[day].update(reported)
+        for row in rows:
+            coverage[row["date"]].add(row["minute"] // 60)
+        covered = sorted(day for day, present in coverage.items() if present) if rows else []
     metadata = {
         "version": VERSION,
         "airport": code,
@@ -363,8 +380,20 @@ def command(args):
         else "sampled",
     }
     if mode == "tracks":
+        metadata["missing_local_hours"] = {
+            day: sorted(set(range(24)) - present) for day, present in coverage.items() if len(present) < 24
+        }
+        if metadata["missing_local_hours"]:
+            metadata["coverage"] = "partial"
         metadata.update(license=LICENCE, attribution=CREDIT, source=ARCHIVE)
-    result, profile = compile_week(rows, covered or local_days, metadata, sources, paths)
+    result, profile = compile_week(
+        rows,
+        covered or local_days,
+        metadata,
+        sources,
+        paths,
+        {day: coverage[day] for day in covered} if coverage and covered else None,
+    )
     if not covered:
         result["history"]["daily"] = {}
         for record in result["hourly"]:
@@ -400,10 +429,12 @@ def add_commands(commands):
     build.add_argument(
         "--to", type=date.fromisoformat, dest="end", required=True, help="Last local day, inclusive."
     )
-    build.add_argument("--season")
+    build.add_argument("--season", help="Label the sample period, for example winter 2026.")
     build.add_argument("--time-zone", help="IANA time zone, overrides city clock.")
     build.add_argument("--out", type=Path)
-    build.add_argument("--cache", type=Path)
+    build.add_argument(
+        "--cache", type=Path, help="External directory for release manifests and trace archives."
+    )
     step = build.add_mutually_exclusive_group()
     step.add_argument(
         "--plan", action="store_true", help="Fetch release metadata and print daily sizes only."
@@ -417,6 +448,9 @@ def add_commands(commands):
     check.add_argument("--reference", type=Path)
     check.add_argument(
         "--require-week", action="store_true", help="Require all requested dates and all 168 slots."
+    )
+    check.add_argument(
+        "--exact", action="store_true", help="Require exact hourly, direction and mix agreement."
     )
     check.add_argument("--absolute", type=int, default=1)
     check.add_argument("--relative", type=float, default=0.2)

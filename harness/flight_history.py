@@ -7,6 +7,7 @@ import json
 import math
 import re
 import tarfile
+import zlib
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 
@@ -34,22 +35,31 @@ def read_points(data, centre, start, stop):
     """Keep local observations only. A point's 'type' is a receiver source, not a model."""
     lon, lat = centre
     width = min(180, 0.35 / max(0.001, math.cos(math.radians(lat))))
-    base = data["timestamp"]
-    if not _number(base) or not isinstance(data["trace"], list):
+    if not isinstance(data, dict):
+        raise ValueError("Invalid trace header")
+    base = data.get("timestamp")
+    if not _number(base) or not isinstance(data.get("trace"), list):
         raise ValueError("Invalid trace header")
     excluded = {_identity(data.get(k)) for k in ("icao", "r")}
-    model, category, call = _code(data.get("t")), data.get("category"), _code(data.get("flight"))
-    private = bool((data.get("dbFlags") or 0) & 15)
+    model, category, call = _code(data.get("t")), _code(data.get("category")), _code(data.get("flight"))
+    description = _code(data.get("desc"))
+    flags = data.get("dbFlags")
+    if flags is not None and (type(flags) is not int or flags < 0):
+        raise ValueError("Invalid trace database flags")
+    private = bool((flags or 0) & 15)
     for row in data["trace"]:
         if not isinstance(row, list) or len(row) < 9 or not _number(row[0]):
             continue
+        if row[6] is not None and (type(row[6]) is not int or row[6] < 0):
+            raise ValueError("Invalid trace position flags")
         t = base + row[0]
         if t >= stop:
             break
         detail = row[8] if isinstance(row[8], dict) else {}
         if "flight" in detail or (row[6] or 0) & 2:
             call = _code(detail.get("flight"))
-        category = detail.get("category") or category
+        category = _code(detail.get("category")) or category
+        description = _code(detail.get("desc")) or description
         model = _code(detail.get("t")) or model
         if detail:
             excluded.update(_identity(detail[k]) for k in ("r", "hex") if k in detail)
@@ -80,6 +90,7 @@ def read_points(data, centre, start, stop):
             altitude_m=feet * 0.3048 if _number(feet) else None,
             callsign=call if valid else None,
             category=category,
+            description=description,
             type=model if TYPE.fullmatch(model) and model not in excluded else None,
         )
 
@@ -94,23 +105,27 @@ def _traces(stream, centre, start, stop, stats):
                 and member.name.endswith((".json", ".json.gz"))
             ):
                 continue
-            if member.size > MAX_JSON:
-                raise ValueError("Oversized trace member")
-            compressed = archive.extractfile(member).read()
-            if compressed.startswith(b"\x1f\x8b"):
-                with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as source:
-                    raw = source.read(MAX_JSON + 1)
-            else:
-                raw = compressed
-            if len(raw) > MAX_JSON:
-                raise ValueError("Oversized trace JSON")
             stats["traces"] += 1
-            data = json.loads(raw)
-            points = list(read_points(data, centre, start, stop))
+            try:
+                if member.size > MAX_JSON:
+                    raise ValueError("Oversized trace member")
+                compressed = archive.extractfile(member).read()
+                if compressed.startswith(b"\x1f\x8b"):
+                    with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as source:
+                        raw = source.read(MAX_JSON + 1)
+                else:
+                    raw = compressed
+                if len(raw) > MAX_JSON:
+                    raise ValueError("Oversized trace JSON")
+                data = json.loads(raw)
+                points = list(read_points(data, centre, start, stop))
+            except (ValueError, TypeError, OSError, EOFError, OverflowError, zlib.error):
+                stats["bad_traces"] = stats.get("bad_traces", 0) + 1
+                continue
             if points:
                 stats["nearby_traces"] += 1
                 # Only this in-memory join key stitches a flight across UTC midnight.
-                yield data.get("icao") or member.name, points
+                yield _code(data.get("icao")) or member.name, points
 
 
 def observations(airport, days, cache, start, stop, zone=UTC):
@@ -120,22 +135,33 @@ def observations(airport, days, cache, start, stop, zone=UTC):
     source_days, events, previous = [], [], {}
     for day in days:
         meta = flight_archive.manifest(day, cache)
-        stats = dict(date=day.isoformat(), url=meta["url"], bytes=meta["bytes"], traces=0, nearby_traces=0)
+        stats = dict(
+            date=day.isoformat(),
+            url=meta["url"],
+            bytes=meta["bytes"],
+            traces=0,
+            nearby_traces=0,
+            bad_traces=0,
+        )
         source_days.append(stats)
         midnight = datetime.combine(day, datetime.min.time(), UTC)
         boundary = (midnight + timedelta(days=1)).timestamp()
         tracks = defaultdict(list, previous)
         low_days = set()
+        hours = defaultdict(set)
         try:
             with flight_archive.open_day(day, cache) as stream:
                 for key, points in _traces(stream, airport["reference_point"]["value"], start, stop, stats):
                     tracks[key].extend(points)
                     for point in points:
+                        local = datetime.fromtimestamp(point["timestamp"], zone)
+                        hours[local.date().isoformat()].add(local.hour)
                         if point["ground"]:
-                            low_days.add(datetime.fromtimestamp(point["timestamp"], zone).date().isoformat())
+                            low_days.add(local.date().isoformat())
         except (tarfile.TarError, EOFError, gzip.BadGzipFile, json.JSONDecodeError) as error:
             raise ValueError(f"Corrupt flight archive for {day}") from error
         stats["local_days_with_ground_reports"] = sorted(low_days)
+        stats["local_hours_with_reports"] = {date: sorted(hours[date]) for date in sorted(hours)}
         if not stats["traces"]:
             raise ValueError(f"No readsb traces in archive for {day}")
         previous = {}
