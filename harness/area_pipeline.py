@@ -215,16 +215,25 @@ def architecture(context, slots, args):
     if reference := context.config.get("fabric_reference_file"):
         from . import fabric_reference
 
-        check = fabric_reference.Check(fabric_reference.load_file(context.reference(reference)))
+        # One district: the file lists the whole city, so `min` and entries of other districts are not checked here,
+        # unless the area is the whole city (`fabric_reference_scope: "city"`).
+        scope = context.config.get("fabric_reference_scope", "district")
+        if scope not in ("district", "city"):
+            raise ValueError(f"fabric_reference_scope must be \"district\" or \"city\", not {scope!r}")
+        partial = scope == "district"
+        check = fabric_reference.Check(fabric_reference.load_file(context.reference(reference)), partial=partial)
         targets = {model["target"] for model in models}
         for feature in scene["buildings"]["features"]:
             check.see(feature["id"], feature["properties"], feature["id"] in targets)
         mismatches, unmatched = check.result()
         if mismatches:
             raise ValueError(f"{reference}: the built fabric differs from the reference places\n"
-                             + fabric_reference.render(mismatches, unmatched, skipped=check.not_rule_decided()))
+                             + fabric_reference.render(mismatches, unmatched, skipped=check.not_rule_decided(),
+                                                       not_checked=check.min_not_checked(), partial=partial))
         scene["metrics"]["buildings"]["fabric_reference"] = dict(
-            mismatches=0, unmatched=unmatched, not_rule_decided=check.not_rule_decided()
+            mismatches=0, unmatched=unmatched, not_rule_decided=check.not_rule_decided(),
+            **({"partial": True} if partial else {}),
+            **({"min_not_checked": dict(check.min_not_checked())} if check.min_not_checked() else {}),
         )
     slots.absorb(scene)
 
