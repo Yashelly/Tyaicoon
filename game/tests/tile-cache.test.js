@@ -248,3 +248,17 @@ test('a tile that arrived has all its tries again on the next visit', async () =
     manager.dispose();
   }
 });
+
+test('a tile counts from where its content reaches, not only from its square', async () => {
+  const tiles = [0, 1].map(column => ({column, row: 0, file: column + '.json', bytes: 10}));
+  // A street of the second tile (x 500..1000) runs back to about x 220, into the view of a camera over the first.
+  tiles[1].content_bounds = [.002, -.0045, .009, 0];
+  for (const [content_bounds, expected] of [[undefined, 1], [tiles[1].content_bounds, 2]]) {
+    const {manager, move} = fixture({manifest: {version: 3, kind: 'city-tiles', origin: [0,0], bbox: [-.01,-.01,.01,.01],
+      tile_size_m: 500, tiles: [tiles[0], {...tiles[1], content_bounds}]}});
+    await move(250, 0);
+    assert.equal(manager.stats().built, expected);
+    assert.deepEqual(manager.records.get('1,0').square, [500, 0, 1000, 500]);
+    manager.dispose();
+  }
+});
