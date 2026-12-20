@@ -92,7 +92,7 @@ function startPageScript(postcard, clock) {
         });
         if (clock) profiles.unshift(clock);
         const {build} = await import('esbuild');
-        const extra = postcard ? `import {paintPostcard} from './src/postcard-page.js'; paintPostcard(${JSON.stringify(postcard).replaceAll('<','\\u003c')},page,${JSON.stringify(profiles)});` : '';
+        const extra = postcard ? `import {paintPostcard} from './src/postcard-page.js'; paintPostcard(${JSON.stringify(postcard).replaceAll('<','\\u003c')},page,${JSON.stringify(profiles)},${process.env.VITE_CITY_TRAVEL==='1'});` : '';
         const result = await build({bundle: true, write: false, minify: true, format: 'iife', target: 'es2020',
           stdin: {contents: `import {applyStartPage} from './src/start-page.js'; const page=applyStartPage(document, window, ${JSON.stringify(profiles)}); ${extra}`,
             resolveDir: root, loader: 'js'}});
@@ -165,7 +165,10 @@ export default defineConfig(({command,mode}) => {
     // with import() (geometry-optimize.js) is bundled into it. `worker.format: 'es'` would keep it a lazy chunk.
     worker: {rollupOptions: {output: {inlineDynamicImports: true}}},
     define: build ? {__TILE_GENERATOR__: JSON.stringify(generatorHash()), __BUILD__: JSON.stringify(build)} : {},
-    plugins: [demoSite(),startPageScript(opening, initialClock), ...(build ? [{
+    plugins: [demoSite(),startPageScript(opening, initialClock),
+      process.env.VITE_CITY_TRAVEL==='1' && {name:'city-travel',
+        transformIndexHtml:()=>[{tag:'meta',attrs:{name:'tyaicoon-city',content:'1'},injectTo:'head'}]},
+       ...(build ? [{
       name: 'version-file',
       generateBundle() { this.emitFile({type: 'asset', fileName: 'version.json', source: JSON.stringify(build) + '\n'}); },
     }] : [])],

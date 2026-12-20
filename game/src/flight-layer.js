@@ -183,7 +183,10 @@ export function createFlightLayer({scene,block,airfields,network=null,date,profi
     card=openCard(hit.m);
     return true;
   }
-  return {frame,pick,get service(){return service;},
+  return {frame,pick,setInJourney(active) {
+      fleet.group.visible=!active;
+      if(active && card) { card.remove(); card=null; }
+    },get service(){return service;},
     stats:()=>({visible:count,drawCalls:count?2:0,triangles:bodies.stats().triangles,
       paintBytes:bodies.stats().paintBytes,issues:service.plan.issues,dropped:service.plan.dropped,
       movements:service.plan.movements.length,day:service.plan.date,board,
