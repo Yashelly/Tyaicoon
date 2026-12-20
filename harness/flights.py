@@ -174,7 +174,7 @@ def compile_week(rows, days, metadata, sources, paths, coverage=None):
             if value is None and key in metadata["fields"] and metadata["fields"][key]["status"] != "missing"
         }
         if missing:
-            flight["status"] = missing
+            flight.setdefault("status", {}).update(missing)
     hours = metadata["local_hours"]
     reference["hours"] = {k: v for k, v in reference["hours"].items() if int(k.split("/")[1]) in hours}
     reference["slots"] = {k: v for k, v in reference["slots"].items() if int(k.split("/")[1]) in hours}
@@ -450,8 +450,15 @@ def add_commands(commands):
         "--require-week", action="store_true", help="Require all requested dates and all 168 slots."
     )
     check.add_argument(
-        "--exact", action="store_true", help="Require exact hourly, direction and mix agreement."
+        "--exact",
+        action="store_true",
+        help="Require exact hourly counts by direction. Mix comparisons allow integer sampling error.",
     )
     check.add_argument("--absolute", type=int, default=1)
     check.add_argument("--relative", type=float, default=0.2)
-    check.add_argument("--mix", type=float, default=0.2)
+    check.add_argument(
+        "--mix",
+        type=float,
+        default=0.2,
+        help="Maximum weekday mix distance. Zero also checks sparse samples.",
+    )

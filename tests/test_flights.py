@@ -249,6 +249,29 @@ class FlightTests(unittest.TestCase):
         self.week.write_text(json.dumps(week))
         self.assertIn("type distance", self.run_cli(["check-flights", str(self.week)], True))
 
+    def test_recurring_board_service_exports_derived_time_and_missing_fields(self):
+        path = self.root / "table.json"
+        days = [str(self.day + timedelta(weeks=i)) for i in range(4)]
+        table = dict(
+            version=1,
+            airport="ZZZZ",
+            timeZone="UTC",
+            mode="scheduled",
+            days=days,
+            source=dict(date=days[0], url="https://example.org/board", license="CC0", attribution="Example"),
+            flights=[
+                dict(date=day, minute=490 + i, direction="arrival", flight_number="ZZ92")
+                for i, day in enumerate(days)
+            ],
+        )
+        path.write_text(json.dumps(table))
+        self.run_cli(self.base[:-1] + [days[-1], "--table", str(path)])
+        (flight,) = json.loads(self.week.read_bytes())["flights"]
+        self.assertEqual((flight["minute"], flight["flight_number"]), (492, "ZZ92"))
+        self.assertEqual(flight["status"]["minute"], "Derived")
+        self.assertEqual(flight["status"]["origin"], "missing")
+        self.run_cli(["check-flights", str(self.week), "--exact"])
+
     def test_timetable_is_separate_and_uses_only_declared_facts(self):
         path = self.root / "table.json"
         table = dict(

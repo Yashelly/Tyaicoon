@@ -134,6 +134,118 @@ class FlightWeekTests(unittest.TestCase):
         self.assertEqual([r["minute"] for r in week], [490, 495, 510, 520, 535])
         self.assertEqual(check_week(week, reference_profile(rows, days), exact=True), [])
 
+    def test_recurring_flights_keep_their_median_minute_after_jitter(self):
+        days = [(date(2026, 1, 5) + timedelta(days=7 * n)).isoformat() for n in range(8)]
+        for field in ("callsign", "flight_number"):
+            for jitter in (1, 2, 4):
+                rng = random.Random(42)
+                rows = []
+                for day in days:
+                    for number, base in enumerate((490, 495, 510, 520, 535)):
+                        row = movement(day, base + rng.randint(-jitter, jitter))
+                        row[field] = f"ZZZ{number}"
+                        rows.append(row)
+                expected = []
+                for number in range(5):
+                    minutes = sorted(r["minute"] for r in rows if r[field] == f"ZZZ{number}")
+                    expected.append((f"ZZZ{number}", (minutes[3] + minutes[4] + 1) // 2))
+                week = typical_week(rows, days)
+                self.assertEqual(sorted((r[field], r["minute"]) for r in week), expected)
+                self.assertEqual(week, typical_week(rows[::-1], days[::-1]))
+                self.assertEqual(check_week(week, reference_profile(rows, days), exact=True), [])
+
+    def test_even_hour_split_does_not_round_one_service_up_twice(self):
+        days = self.days[::7]
+        for minutes, expected in [([537, 538, 540, 541], 539), ([538, 539, 540, 541], 540)]:
+            rows = [dict(movement(day, minute), callsign="ZZZ42") for day, minute in zip(days, minutes)]
+            week = typical_week(rows, days)
+            self.assertEqual([r["minute"] for r in week], [expected])
+            ref = reference_profile(rows, days)
+            for h in ("08", "09"):
+                self.assertEqual(ref["slots"][f"0/{h}/arrival"]["median"], 0.5)
+            self.assertEqual(check_week(week, ref, exact=True), [])
+            self.assertTrue(check_week(week * 2, ref, exact=True))
+
+    def test_distinct_same_day_occurrences_get_separate_times(self):
+        days = self.days[::7]
+        rows = [
+            dict(movement(day, minute + shift), callsign="ZZZ42")
+            for day, shift in zip(days, (-1, 0, 0, 1))
+            for minute in (481, 528)
+        ]
+        self.assertEqual([r["minute"] for r in typical_week(rows, days)], [481, 528])
+
+    def test_exact_counts_allow_small_mix_error_but_reject_unseen_runways(self):
+        days = self.days[::7]
+        rows = [
+            movement(d, minute=480 + n, airline="AAA" if n < 15 else "BBB") for d in days for n in range(30)
+        ]
+        ref = reference_profile(rows, days)
+        sample = typical_week(rows, days)
+        sample[0]["airline"] = "BBB"
+        self.assertEqual(check_week(sample, ref, exact=True), [])
+        sample[0]["runway"] = "27"
+        self.assertTrue(any("runway" in e for e in check_week(sample, ref, exact=True)))
+        self.assertTrue(any("runway" in e for e in check_week(sample, ref)))
+
+    def test_sparse_history_with_no_positive_slot_cannot_certify_an_empty_week(self):
+        days = self.days[::7]
+        rows = [movement(day, minute=60 * i) for i, day in enumerate(days)]
+        ref = reference_profile(rows, days)
+        self.assertEqual(typical_week(rows, days), [])
+        self.assertEqual(check_week([], ref), ["Empty reference profile"])
+
+    def test_sampler_passes_exact_counts_at_different_traffic_volumes(self):
+        days = [(date(2026, 1, 5) + timedelta(weeks=n)).isoformat() for n in range(8)]
+        for volume in (5, 30, 1000):
+            rng = random.Random(20261220)
+            rows = [
+                dict(
+                    movement(
+                        day,
+                        490 if i == 0 else rng.randrange(1440),
+                        ("arrival", "departure")[i % 2],
+                        f"C{rng.randrange(11):02d}",
+                        f"T{rng.randrange(7):02d}",
+                        rng.choice(("09", "27")),
+                    ),
+                    callsign=f"F{rng.randrange(100000):05d}",
+                )
+                for day in days
+                for i in range(volume)
+            ]
+            with self.subTest(volume=volume):
+                ref = reference_profile(rows, days)
+                week = typical_week(rows, days)
+                self.assertEqual(check_week(week, ref), [])
+                self.assertEqual(check_week(week, ref, exact=True), [])
+                self.assertTrue(check_week(week[:-1], ref, exact=True))
+
+    def test_runway_swaps_across_hours_and_large_share_changes_fail(self):
+        days = self.days[::7]
+        rows = [movement(d, minute, runway=end) for d in days for minute, end in [(540, "09"), (600, "27")]]
+        ref = reference_profile(rows, days)
+        week = typical_week(rows, days)
+        week[0]["runway"], week[1]["runway"] = week[1]["runway"], week[0]["runway"]
+        self.assertTrue(check_week(week, ref))
+        rows = [movement(d, 540 + i, runway="09" if i % 2 else "27") for d in days for i in range(30)]
+        ref = reference_profile(rows, days)
+        week = typical_week(rows, days)
+        for flight in week:
+            flight["runway"] = "27"
+        self.assertTrue(any("runway distance" in e for e in check_week(week, ref, exact=True)))
+
+    def test_sparse_day_skips_unrepresentative_proportions_only(self):
+        days = self.days[::7]
+        rows = [movement(day, airline=airline) for day, airline in zip(days, ("AAA", "BBB", "CCC", "DDD"))]
+        week = typical_week(rows, days)
+        ref = reference_profile(rows, days)
+        self.assertEqual(check_week(week, ref), [])
+        self.assertTrue(check_week(week, ref, mix=0))
+        self.assertTrue(check_week([], ref, exact=True))
+        week[0]["airline"] = "XYZ"
+        self.assertTrue(check_week(week, ref))
+
     def test_simultaneous_distinct_and_real_repeated_identities(self):
         days = self.days[:15:7]
         rows = []

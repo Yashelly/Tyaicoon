@@ -23,7 +23,7 @@ HELICOPTER_TYPES = frozenset(
     "R22 R44 R66 H120 H125 H130 H135 H145 H160 H175 H225 EC20 EC25 EC30 EC35 EC45 "
     "EC55 EC75 EC85 AS32 AS50 AS55 AS65 B06 B407 B412 B429 B505 B212 B206 S76 S92 "
     "A109 A119 A139 A169 A189 AW09 AW10 AW39 AW69 AW89 MD52 MD60 MD90 MI8 MI2 MI1 "
-    "KA26 KA32".split()
+    "KA26 KA32 BK17 B105 S61 NH90 MI26 H2T".split()
 )
 
 
@@ -36,7 +36,8 @@ def _helicopter(p):
     return (
         _text(p.get("category")) == "A7"
         or _text(p.get("type")) in HELICOPTER_TYPES
-        or any(word in description for word in ("HELICOPTER", "ROTORCRAFT", "GYROPLANE"))
+        or description == "H2T"
+        or any(word in description for word in ("HELICOPTER", "ROTORCRAFT", "GYROPLANE", "EUROCOPTER"))
     )
 
 

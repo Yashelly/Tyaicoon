@@ -175,11 +175,22 @@ class FlightTracksTest(unittest.TestCase):
         self.assertEqual(detect_movements(AIRPORT, arrival((0, 0), 90, cross=300)), [])
 
     def test_rotorcraft_metadata_excludes_entire_track(self):
-        for field, value in (("type", "EC45"), ("category", "a7"), ("description", "Eurocopter helicopter")):
+        cases = [("type", t) for t in ("EC45", "BK17", "B105", "S61", "NH90", "MI26", "H2T")]
+        cases += [
+            ("category", "a7"),
+            ("description", "Eurocopter EC-145"),
+            ("description", "Rotorcraft"),
+            ("description", "H2T"),
+        ]
+        for field, value in cases:
             track = arrival((0, 0), 90)
             track[-1][field] = value
-            with self.subTest(field=field):
+            with self.subTest(field=field, value=value):
                 self.assertEqual(detect_movements(AIRPORT, track), [])
+        track = arrival((0, 0), 90)
+        for p in track:
+            p["description"] = "Airbus A320"
+        self.assertEqual(len(detect_movements(AIRPORT, track)), 1)
 
     def test_duplicate_and_shuffled_timestamps(self):
         track = arrival((0, 0), 90)
