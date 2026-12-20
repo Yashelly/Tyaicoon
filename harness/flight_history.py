@@ -40,13 +40,23 @@ def read_points(data, centre, start, stop):
     base = data.get("timestamp")
     if not _number(base) or not isinstance(data.get("trace"), list):
         raise ValueError("Invalid trace header")
-    excluded = {_identity(data.get(k)) for k in ("icao", "r")}
+    excluded = {_identity(data.get(k)) for k in ("icao", "hex", "r")}
     model, category, call = _code(data.get("t")), _code(data.get("category")), _code(data.get("flight"))
     description = _code(data.get("desc"))
     flags = data.get("dbFlags")
     if flags is not None and (type(flags) is not int or flags < 0):
         raise ValueError("Invalid trace database flags")
     private = bool((flags or 0) & 15)
+    # A later point can identify or block the whole trace. Screen it before
+    # yielding even the first observation, including points outside the window.
+    for row in data["trace"]:
+        if isinstance(row, list) and len(row) >= 9 and isinstance(row[8], dict):
+            detail = row[8]
+            excluded.update(_identity(detail[k]) for k in ("r", "hex", "icao") if k in detail)
+            flags = detail.get("dbFlags")
+            if flags is not None and (type(flags) is not int or flags < 0):
+                raise ValueError("Invalid trace database flags")
+            private |= bool((flags or 0) & 15)
     for row in data["trace"]:
         if not isinstance(row, list) or len(row) < 9 or not _number(row[0]):
             continue
@@ -61,8 +71,6 @@ def read_points(data, centre, start, stop):
         category = _code(detail.get("category")) or category
         description = _code(detail.get("desc")) or description
         model = _code(detail.get("t")) or model
-        if detail:
-            excluded.update(_identity(detail[k]) for k in ("r", "hex") if k in detail)
         if (
             t < start
             or not _number(row[1])

@@ -109,7 +109,7 @@ def _boundary_times(rows):
     for key, group in services.items():
         minutes = [r["minute"] for r in group]
         first, last = min(minutes), max(minutes)
-        if first // 60 == last // 60 or last - first > 20:
+        if first // 60 == last // 60 or last - first > 24:
             continue
         if len({r["date"] for r in group}) == len(group):
             times[key] = (_rounded(median(minutes)), last // 60)

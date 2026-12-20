@@ -177,6 +177,23 @@ class FlightWeekTests(unittest.TestCase):
         self.assertEqual([r["minute"] for r in week], [539, 540])
         self.assertEqual(check_week(week, reference_profile(rows, days), exact=True), [])
 
+    def test_jitter_of_twelve_minutes_and_hour_boundaries(self):
+        days = [(date(2026, 1, 5) + timedelta(weeks=n)).isoformat() for n in range(8)]
+        for seed in range(40):
+            rng = random.Random(seed)
+            rows = [
+                dict(movement(day, minute + rng.randint(-12, 12)), callsign=f"ZZZ{i}")
+                for day in days
+                for i, minute in enumerate((490, 495, 510, 520, 535))
+            ]
+            week = typical_week(rows, days)
+            # Medians can sum to four if different calls rarely fall outside 08:00.
+            self.assertEqual(len({r["callsign"] for r in week}), len(week))
+            self.assertEqual(len(week), 4 if seed in (21, 32, 35) else 5)
+            self.assertEqual(check_week(week, reference_profile(rows, days), exact=True), [])
+        rows = [dict(movement(day, minute), callsign="ZZZ12") for day, minute in zip(days, [478, 483] * 4)]
+        self.assertEqual([r["minute"] for r in typical_week(rows, days)], [481])
+
     def test_distinct_same_day_occurrences_get_separate_times(self):
         days = self.days[::7]
         rows = [

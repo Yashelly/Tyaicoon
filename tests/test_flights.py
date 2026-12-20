@@ -171,6 +171,15 @@ class FlightTests(unittest.TestCase):
         self.run_cli(self.base + ["--time-zone", "Europe/Paris"])
         self.assertEqual(json.loads(self.week.read_bytes())["flights"][0]["minute"], 60)
 
+    def test_repeated_blocked_calls_and_late_registration_do_not_leak(self):
+        for flag in (1, 2, 4, 8):
+            data = trace(self.day, call="ZZZ42")
+            data["trace"][-1][8] = {"dbFlags": flag}
+            self.assertTrue(all(p["callsign"] is None for p in read_points(data, [10, 45], 0, 2e9)))
+        data = trace(self.day, call="ZZZ42")
+        data["trace"][-1][8] = {"r": "ZZ-Z42"}
+        self.assertTrue(all(p["callsign"] is None for p in read_points(data, [10, 45], 0, 2e9)))
+
     def test_privacy_and_readsb_fields(self):
         for call in ("ABTEST", "ABC123", "N12345", "ZZZ42"):
             data = trace(self.day, call=call)

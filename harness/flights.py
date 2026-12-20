@@ -297,6 +297,14 @@ def _check(args):
     if errors:
         raise ValueError("Flight profile mismatch\n" + "\n".join(errors))
     print(f"Matched {len(reference['hours'])} reference hours ({week['mode']}).")
+    # The median of hourly sums and the sum of directional medians can differ.
+    # Report the former independently, even when every directional target passes.
+    counts = Counter(f"{r['weekday']}/{r['minute'] // 60:02d}" for r in week["flights"])
+    deltas = [abs(counts[k] - h["median"]) for k, h in reference["hours"].items()]
+    print(
+        f"Compared with raw hourly medians: {sum(d > 0 for d in deltas)}/{len(deltas)} differ, "
+        f"{sum(d > 1 for d in deltas)} by more than one, maximum {max(deltas, default=0):g}."
+    )
 
 
 def command(args):
