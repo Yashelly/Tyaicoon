@@ -28,6 +28,7 @@ import re
 
 import numpy as np
 import shapely
+from shapely import make_valid
 from shapely.geometry import Point, shape
 from shapely.ops import nearest_points, unary_union
 
@@ -51,10 +52,16 @@ CONTEXT_REACH_M = 150.0
 HELIPAD_CLUSTER_M = 150.0
 POSITION_MATCH_M = 2000.0
 END_MATCH_M = 400.0
+ATTACH_POINT_M = 600.0
+ATTACH_POINT_HELIPAD_M = 300.0
+NEIGHBOUR_LENGTH = 0.15
+NEIGHBOUR_HEADING_DEG = 10.0
+JOIN_GAP_M = 30.0
+JOIN_HEADING_DEG = 10.0
 OPPOSITE = {"L": "R", "R": "L", "C": "C", "": ""}
 
 _REF = re.compile(r"\s*(\d{1,2})\s*([LCR]?)\s*[/\-]\s*(\d{1,2})\s*([LCR]?)\s*", re.IGNORECASE)
-_DESIGNATOR = re.compile(r"\s*(\d{1,2})\s*([LCR]?)\s*", re.IGNORECASE)
+_DESIGNATOR = re.compile(r"\s*(\d{1,2})\s*([A-Z]?)\s*", re.IGNORECASE)
 _ICAO = re.compile(r"[A-Z0-9]{4}")
 _IATA = re.compile(r"[A-Z0-9]{3}")
 _LETTERS = re.compile(r"[A-Z]{4}")
@@ -101,6 +108,8 @@ AEROWAY_ROLES = {
     "aerodrome", "heliport", "helipad", "runway", "taxiway", "taxilane", "apron", "parking_position", "gate",
     "jet_bridge", "holding_position", "windsock", "terminal", "hangar", "navigationaid",
 }
+CLOSED_PREFIXES = ("disused:", "abandoned:")
+CLOSED_ROLES = {"aerodrome", "heliport", "runway", "helipad"}
 FUEL_TAGS = ("fuel:avgas", "fuel:jet_a1", "fuel:100ll")
 FUEL_CONTENT = {"kerosene", "jet_fuel", "aviation_fuel", "avgas"}
 
@@ -114,7 +123,8 @@ CONTEXT_PAIRS = (
 # The (key, value) pairs of `roles`, for a reader that filters in its parser before it builds any geometry.
 TAG_PAIRS = (
     *(("aeroway", value) for value in sorted(AEROWAY_ROLES | {"tower", "control_tower", "fuel", "fuel_station"})),
-    *CONTEXT_PAIRS, ("barrier", "fence"), ("landuse", "military"), ("amenity", "fuel"), ("man_made", "tower"),
+    *CONTEXT_PAIRS, *((f"{p}aeroway", v) for p in CLOSED_PREFIXES for v in ("aerodrome", "heliport")),
+    ("barrier", "fence"), ("landuse", "military"), ("amenity", "fuel"), ("man_made", "tower"),
     *(("building", value) for value in ("hangar", "terminal", "control_tower")),
     *((key, "yes") for key in FUEL_TAGS), *(("content", value) for value in sorted(FUEL_CONTENT)),
 )
@@ -142,6 +152,23 @@ def _number(value):
 
 def _round(value, digits=1):
     return None if value is None else round(value, digits)
+
+
+def _heading(value):
+    """A heading rounded to a tenth of a degree and kept below 360 (359.96 is 0.0, never 360.0)."""
+    if value is None:
+        return None
+    rounded = round(value % 360.0, 1)
+    return 0.0 if rounded >= 360.0 else rounded
+
+
+def _signed_metres(text):
+    """Metres from an OSM length tag that may be negative, such as `ele=-2` (a place below sea level)."""
+    text = _text(text).split(";")[0].strip()
+    if text[:1] in {"-", "\u2212"}:
+        value = length_m(text[1:].strip())
+        return None if value is None else -value
+    return length_m(text.lstrip("+"))
 
 
 def _position(point):
@@ -197,6 +224,8 @@ def roles(tags):
         found.add("terminal")
     if tags.get("barrier") == "fence":
         found.add("fence")
+    if any(tags.get(f"{p}aeroway") in {"aerodrome", "heliport"} for p in CLOSED_PREFIXES):
+        found.add("closed")
     if tags.get("landuse") == "military":
         found.add("military_zone")
     if (tags.get("name") or tags.get("name:en")) and any(tags.get(k) == v for k, v in CONTEXT_PAIRS):
@@ -216,6 +245,23 @@ def relevant(tags):
     return bool(roles(tags))
 
 
+def is_closed(tags, found):
+    """A disused or abandoned aerodrome, heliport, runway or helipad (a lifecycle prefix or `disused=yes`)."""
+    if "closed" in found:
+        return True
+    return bool(found & CLOSED_ROLES) and "yes" in {tags.get("disused", "").casefold(),
+                                                     tags.get("abandoned", "").casefold()}
+
+
+def aviation(feature):
+    """Whether the tags of an object say it belongs to an airport (an `aeroway` tag or aviation fuel), as opposed
+    to an ordinary petrol station, farm hangar or fence that happens to lie nearby."""
+    tags = feature["tags"]
+    return bool(tags.get("aeroway")) or tags.get("tower:type") == "aircraft_control" or (
+        tags.get("building") == "control_tower") or any(tags.get(key) == "yes" for key in FUEL_TAGS) or (
+        tags.get("content") in FUEL_CONTENT)
+
+
 # ----------------------------------------------------------------------------------------------------------------
 # Designators, surfaces and OurAirports rows
 # ----------------------------------------------------------------------------------------------------------------
@@ -233,7 +279,8 @@ def parse_ref(ref):
 
 
 def parse_designator(text):
-    """One runway end designator ("1", "09L") in the two-digit form, else None (helipads such as "H1")."""
+    """One runway end designator ("1", "09L", "15H") in the two-digit form, else None (helipads such as "H1").
+    A letter other than L, C or R is a surface or use letter of a register (15H is a runway 15) and is kept."""
     match = _DESIGNATOR.fullmatch(text or "")
     if not match or not 1 <= int(match[1]) <= 36:
         return None
@@ -242,6 +289,14 @@ def parse_designator(text):
 
 def _number_of(designator):
     return int(designator[:2])
+
+
+def _key(designator):
+    """The number and the L, C or R of a designator: a surface letter does not make another runway."""
+    if not designator:
+        return None
+    suffix = designator[2:]
+    return _number_of(designator), suffix if suffix in {"L", "C", "R"} else ""
 
 
 def _surface(text):
@@ -269,7 +324,7 @@ def _oa_end(row, prefix):
 
     lat, lon = _number(row.get(f"{prefix}_latitude_deg")), _number(row.get(f"{prefix}_longitude_deg"))
     return dict(
-        ident=parse_designator(_text(row.get(f"{prefix}_ident"))),
+        ident=parse_designator(_text(row.get(f"{prefix}_ident"))), raw_ident=_text(row.get(f"{prefix}_ident")),
         heading=_number(row.get(f"{prefix}_heading_degT")),
         position=None if lat is None or lon is None else (lon, lat),
         elevation=feet("elevation_ft"),
@@ -306,23 +361,58 @@ class _Frame:
     def __call__(self, geometry):
         return shapely.transform(geometry, lambda coords: (coords - self.origin) * self.scale)
 
+    def back(self, xy):
+        """The lon/lat point of a metric point."""
+        return tuple(float(v) for v in np.asarray(xy, dtype=float) / self.scale + self.origin)
+
+
+def _usable(raw):
+    """A shapely geometry from a feature's GeoJSON, repaired when it is invalid, or None where nothing is left."""
+    geometry = shape(raw)
+    if geometry.is_empty or not np.isfinite(geometry.bounds).all():
+        return None
+    if not geometry.is_valid:
+        fixed = make_valid(geometry)
+        if geometry.geom_type in {"Polygon", "MultiPolygon"}:
+            parts = [g for g in getattr(fixed, "geoms", [fixed]) if g.geom_type in {"Polygon", "MultiPolygon"}]
+            fixed = unary_union(parts) if parts else None
+        if fixed is None or fixed.is_empty:
+            return None
+        geometry = fixed
+    return geometry if geometry.geom_type in {"Point", "LineString", "Polygon", "MultiPolygon"} else None
+
 
 def _prepare(features, frame):
-    out = []
+    """The features with an airport role as shapely geometries in both frames, ordered by OSM id. Disused objects and
+    features whose geometry cannot be used go to the two lists, which the report carries."""
+    out, skipped, closed = [], [], []
     for raw in features:
-        tags = {str(k): str(v) for k, v in (raw.get("tags") or {}).items()}
-        found = roles(tags)
-        if not found or not raw.get("geometry"):
-            continue
         try:
-            geometry = shape(raw["geometry"])
-        except (ValueError, KeyError, TypeError):
+            osm = str(raw["osm"])
+            tags = {str(k): str(v) for k, v in (raw.get("tags") or {}).items()}
+            found = roles(tags)
+            if not found:
+                continue
+            geometry = _usable(raw["geometry"]) if raw.get("geometry") else None
+            if geometry is None:
+                skipped.append(dict(osm=osm, reason="The geometry is empty, invalid beyond repair or of an unknown type."))
+                continue
+            entry = dict(osm=osm, tags=tags, roles=found, geometry=geometry, metric=frame(geometry),
+                         point=geometry.representative_point(), frame=frame)
+        except Exception as error:   # noqa: BLE001 - an inventory of messy map data must not stop on one object
+            skipped.append(dict(osm=str(raw.get("osm") if isinstance(raw, dict) else raw),
+                                reason=f"The feature could not be read: {type(error).__name__}."))
             continue
-        if geometry.is_empty:
+        if is_closed(tags, found):
+            role = sorted(found & CLOSED_ROLES)[0] if found & CLOSED_ROLES else (
+                tags.get("disused:aeroway") or tags.get("abandoned:aeroway"))
+            closed.append(dict(osm=osm, role=role, name=tags.get("name") or tags.get("name:en"),
+                               icao=tags.get("icao") or None,
+                               reason="Disused or abandoned in OSM; it does not count as an airport."))
             continue
-        out.append(dict(osm=raw["osm"], tags=tags, roles=found, geometry=geometry, metric=frame(geometry),
-                        point=geometry.representative_point()))
-    return sorted(out, key=lambda f: f["osm"])
+        out.append(entry)
+    key = lambda item: osm_order(item["osm"])   # noqa: E731
+    return sorted(out, key=key), sorted(skipped, key=key), sorted(closed, key=key)
 
 
 def _find(parents, item):
@@ -377,18 +467,62 @@ def _new_group(objects, kind_hint=None):
 
 
 def _set_footprint(group):
-    """The ground an airport covers: its area (or a 1 km disc round its point) and its runways."""
+    """The ground of an airport. `ground` is what is certainly inside the airport: the mapped area and 100 m round
+    each runway. `footprint` adds what a bare point stands for: a disc round it, and 500 m round each runway."""
     zone = group["zone"]
-    reach = ATTACH_DEFAULT_M if zone is not None and zone.geom_type != "Point" else 500.0
-    parts = [r["metric"].buffer(reach) for r in group["runways"]]
+    polygon = zone is not None and zone.geom_type != "Point"
+    ground = [r["metric"].buffer(ATTACH_DEFAULT_M) for r in group["runways"]]
+    parts = [r["metric"].buffer(ATTACH_DEFAULT_M if polygon else 500.0) for r in group["runways"]]
     if zone is not None:
-        parts.append(zone if zone.geom_type != "Point" else zone.buffer(1000.0))
+        parts.append(zone if polygon else zone.buffer(ATTACH_POINT_M))
+        if polygon:
+            ground.append(zone)
+    group["ground"] = unary_union(ground) if ground else None
     group["footprint"] = unary_union(parts) if parts else None
 
 
 def _encloses(fence, footprint):
     coords = list(fence["metric"].coords) if fence["geometry"].geom_type == "LineString" else []
-    return len(coords) >= 4 and coords[0] == coords[-1] and shapely.Polygon(coords).contains(footprint.centroid)
+    if len(coords) < 4 or coords[0] != coords[-1]:
+        return False
+    ring = shapely.Polygon(coords)
+    return (ring if ring.is_valid else make_valid(ring)).contains(footprint.centroid)
+
+
+def _attachment(feature, group, contexts):
+    """How an object belongs to an airport: `(distance, enclosing)`, or None where it does not.
+
+    Only an object that says it is aviation (an `aeroway` tag, aviation fuel, an aircraft control tower) may belong
+    through the wider footprint. An ordinary petrol station, farm hangar or terminal belongs only where it lies in the
+    mapped ground; a fence only when it surrounds the airport or runs within 150 m of its ground; a helipad only
+    in the ground, or near a point aerodrome unless it stands in a named place such as a hospital campus."""
+    found, metric = feature["roles"], feature["metric"]
+    footprint, ground = group["footprint"], group["ground"]
+    if footprint is None:
+        return None
+    if "helipad" in found:
+        if ground is not None and ground.distance(metric) <= ATTACH_DEFAULT_M:
+            return ground.distance(metric), False
+        if group["zone"] is not None and group["zone"].geom_type == "Point" and not any(
+                _covers(c, feature) for c in contexts):
+            distance = group["zone"].distance(metric)
+            return (distance, False) if distance <= ATTACH_POINT_HELIPAD_M else None
+        return None
+    if "fence" in found and not aviation(feature):
+        if _encloses(feature, footprint):
+            return 0.0, True
+        distance = ground.distance(metric) if ground is not None else None
+        return (distance, False) if distance is not None and distance <= ATTACH_FENCE_M else None
+    if aviation(feature):
+        reach = ATTACH_NAVIGATION_AID_M if "navigationaid" in found else ATTACH_DEFAULT_M
+        distance = footprint.distance(metric)
+        return (distance, False) if distance <= reach else None
+    return (0.0, False) if ground is not None and ground.distance(metric) <= 0.0 else None
+
+
+def _covers(place, feature):
+    """Whether a named place (hospital, campus, hotel) covers an object, both in the metric frame."""
+    return place["metric"].covers(feature["metric"].representative_point())
 
 
 def _group_airports(features):
@@ -410,20 +544,16 @@ def _group_airports(features):
     for group in groups:
         _set_footprint(group)
     pads = []
+    contexts = [f for f in features if "context" in f["roles"] and _is_area(f)]
     for feature in features:
         found = feature["roles"]
         if found & {"aerodrome", "heliport", "runway"} or found <= {"military_zone", "context"}:
             continue
-        reach = ATTACH_NAVIGATION_AID_M if "navigationaid" in found else (
-            ATTACH_FENCE_M if "fence" in found else ATTACH_DEFAULT_M)
         best = None
         for index, group in enumerate(groups):
-            if group["footprint"] is None:
-                continue
-            enclosing = "fence" in found and _encloses(feature, group["footprint"])
-            distance = 0.0 if enclosing else group["footprint"].distance(feature["metric"])
-            if distance <= reach and (best is None or (distance, index) < best[:2]):
-                best = (distance, index, enclosing)
+            attached = _attachment(feature, group, contexts)
+            if attached and (best is None or (attached[0], index) < best[:2]):
+                best = (attached[0], index, attached[1])
         if best:
             group = groups[best[1]]
             group["enclosed"] = group["enclosed"] or best[2]
@@ -467,19 +597,89 @@ def _centre_line(feature):
         coords = [tuple(c) for c in geometry.coords]
         return (coords, "observed") if len(coords) >= 2 and coords[0] != coords[-1] else None
     if geometry.geom_type == "Polygon":
-        # An area runway: the middles of the two short sides of its minimum rectangle.
-        corners = list(geometry.minimum_rotated_rectangle.exterior.coords)[:4]
+        # An area runway: the middles of the two short sides of its minimum rectangle, found in metres.
+        corners = list(feature["metric"].minimum_rotated_rectangle.exterior.coords)[:4]
         if len(corners) < 4:
             return None
         sides = sorted((math.dist(corners[i], corners[(i + 1) % 4]), i) for i in range(4))[:2]
-        ends = [((corners[i][0] + corners[(i + 1) % 4][0]) / 2, (corners[i][1] + corners[(i + 1) % 4][1]) / 2)
-                for _, i in sides]
+        ends = [feature["frame"].back(((corners[i][0] + corners[(i + 1) % 4][0]) / 2,
+                                       (corners[i][1] + corners[(i + 1) % 4][1]) / 2)) for _, i in sides]
         return ends, "derived"
     return None
 
 
 def _estimated_width(length):
     return 45.0 if length >= 2500 else 30.0 if length >= 1800 else 23.0 if length >= 1200 else 18.0
+
+
+def _normal_ref(tags):
+    return re.sub(r"\s+", "", tags.get("ref", "")).upper()
+
+
+def _line_heading(line):
+    return _bearing(line[0], line[-1]) % 180.0
+
+
+def _end_to_end(a, b):
+    """Whether two paths meet within 30 m at one end each, run the same way within 10 degrees and lie on either side
+    of the joint."""
+    heading = abs(_line_heading(a) - _line_heading(b))
+    if min(heading, 180.0 - heading) > JOIN_HEADING_DEG:
+        return False
+    for index_a in (0, -1):
+        for index_b in (0, -1):
+            p, q = a[index_a], b[index_b]
+            if _metres(p, q) > JOIN_GAP_M:
+                continue
+            far_a, far_b = a[-1 if index_a == 0 else 0], b[-1 if index_b == 0 else 0]
+            ax = (far_a[0] - p[0]) * metres_per_degree_lon(p[1])
+            ay = (far_a[1] - p[1]) * METRES_PER_DEGREE_LAT
+            bx = (far_b[0] - q[0]) * metres_per_degree_lon(q[1])
+            by = (far_b[1] - q[1]) * METRES_PER_DEGREE_LAT
+            if ax * bx + ay * by < 0:
+                return True
+    return False
+
+
+def _along(point, origin, axis):
+    """Metres from `origin` along a bearing."""
+    return _metres(point, origin) * math.cos(math.radians(_bearing(origin, point) - axis)) if point != origin else 0.0
+
+
+def _join_runways(features):
+    """Runways mapped as several ways laid end to end become one. Ways join when they have the same `ref` (or none)
+    and meet end to end (see `_end_to_end`). The joined runway has the lowest OSM id and the tags of all the pieces."""
+    lines = []
+    for feature in features:
+        line = _centre_line(feature) if feature["geometry"].geom_type == "LineString" else None
+        lines.append(line[0] if line else None)
+
+    def linked(i, j):
+        return lines[i] is not None and lines[j] is not None and (
+            _normal_ref(features[i]["tags"]) == _normal_ref(features[j]["tags"])) and _end_to_end(lines[i], lines[j])
+
+    out = []
+    for part in _components(list(range(len(features))), linked):
+        pieces = sorted((features[i] for i in part), key=lambda f: osm_order(f["osm"]))
+        if len(pieces) == 1:
+            out.append(pieces[0])
+            continue
+        paths = [lines[i] for i in part]
+        ends = [c for path in paths for c in (path[0], path[-1])]
+        _, start, finish = max(((_metres(p, q), p, q) for p in ends for q in ends), key=lambda t: t[0])
+        axis = _bearing(start, finish)
+        chain = []
+        for path in sorted(paths, key=lambda path: _along(path[0], start, axis) + _along(path[-1], start, axis)):
+            path = path if _along(path[0], start, axis) <= _along(path[-1], start, axis) else path[::-1]
+            chain.extend(path[1:] if chain and _metres(chain[-1], path[0]) <= JOIN_GAP_M else path)
+        tags = {}
+        for piece in reversed(pieces):
+            tags.update({k: v for k, v in piece["tags"].items() if v})
+        geometry = shapely.LineString(chain)
+        names = ", ".join(piece["osm"] for piece in pieces)
+        out.append(dict(pieces[0], tags=tags, geometry=geometry, metric=pieces[0]["frame"](geometry),
+                        joined=f"Mapped as {len(pieces)} ways laid end to end ({names}); joined into one runway."))
+    return out
 
 
 def _mapped_runway(feature):
@@ -494,6 +694,8 @@ def _mapped_runway(feature):
         return None
     heading = _bearing(start, end)
     tags, notes = feature["tags"], []
+    if feature.get("joined"):
+        notes.append(feature["joined"])
     ref = parse_ref(tags.get("ref", ""))
     designators = [None, None]
     if ref:
@@ -508,27 +710,116 @@ def _mapped_runway(feature):
     elif tags.get("ref"):
         notes.append(f"The ref {tags['ref']!r} is not two designators; they are estimated from the heading.")
     return dict(
-        osm=feature["osm"], tags=tags, notes=notes, designators=designators, oa=None, swap=False,
+        osm=feature["osm"], tags=tags, notes=notes, designators=designators, oa=None, swap=False, how=None,
         designator_source=f"osm:{feature['osm']} ref" if ref else None, position_status=position_status,
         ends=[dict(position=start, heading=heading), dict(position=end, heading=(heading + 180.0) % 360.0)],
         length=sum(_metres(a, b) for a, b in zip(coords, coords[1:])),
     )
 
 
-def _match_oa_runway(runway, candidates):
-    """The OurAirports runway of the same pavement and whether its low end is the way's second end."""
+def _circular_number(a, b):
+    return min((a - b) % 36, (b - a) % 36)
+
+
+def _oa_ends(oa, swap):
+    return oa["ends"][::-1] if swap else oa["ends"]
+
+
+def _oa_cost(runway, oa, swap):
+    """Metres between the mapped ends and the OurAirports ends, summed, or None where OurAirports has no positions."""
+    ends = _oa_ends(oa, swap)
+    if not all(e["position"] for e in ends):
+        return None
+    return sum(_metres(ends[i]["position"], runway["ends"][i]["position"]) for i in (0, 1))
+
+
+def _provisional(runway):
+    """The two designators of a mapped runway as far as it can be compared: those of its `ref`, else the heading in
+    tens of degrees (the estimate, with no L, C or R). The second value says whether they are mapped."""
+    if all(runway["designators"]):
+        return list(runway["designators"]), True
+    number = math.floor(runway["ends"][0]["heading"] / 10.0 + 0.5) % 36 or 36
+    return [f"{number:02d}", f"{(number + 17) % 36 + 1:02d}"], False
+
+
+def _neighbour(runway, oa, swap):
+    """A score (lower is nearer) when an OurAirports runway can be the same pavement as the mapped one although a
+    designator differs by one (13/31 published, 14/32 mapped or estimated from the heading), else None. Both numbers
+    must be within one and every value OurAirports has must agree: the length within 15%, each heading within 10
+    degrees, the centres within 400 m. Equal numbers with another L, C or R are another runway."""
+    ends = _oa_ends(oa, swap)
+    mapped = [_key(d) for d in _provisional(runway)[0]]
+    found = [_key(e["ident"]) for e in ends]
+    if not all(mapped) or not all(found):
+        return None
+    if all(m[0] == f[0] for m, f in zip(mapped, found)) and mapped != found:
+        return None
+    steps = [_circular_number(m[0], f[0]) for m, f in zip(mapped, found)]
+    if max(steps) > 1:
+        return None
+    score = float(sum(steps))
+    if all(e["position"] for e in ends):
+        centre = [(ends[0]["position"][k] + ends[1]["position"][k]) / 2 for k in (0, 1)]
+        mapped_centre = [(runway["ends"][0]["position"][k] + runway["ends"][1]["position"][k]) / 2 for k in (0, 1)]
+        distance = _metres(centre, mapped_centre)
+        if distance > END_MATCH_M:
+            return None
+        score += distance / 1000.0
+    if oa["length"] and abs(runway["length"] - oa["length"]) > NEIGHBOUR_LENGTH * oa["length"]:
+        return None
+    for index in (0, 1):
+        heading = ends[index]["heading"]
+        if heading is not None and _circular(heading, runway["ends"][index]["heading"]) > NEIGHBOUR_HEADING_DEG:
+            return None
+    return score
+
+
+def _pair_runways(runways, candidates):
+    """Pair mapped runways with OurAirports runways, each used once, in three passes: by designator, by the summed
+    distance of the ends, and by designators one apart where a single pair is left on both sides."""
+
+    def settle(options, how):
+        for _, i, j, swap in sorted(options):
+            if not runways[i]["oa"] and not candidates[j]["_used"]:
+                runways[i]["oa"], runways[i]["swap"], runways[i]["how"] = candidates[j], swap, how
+                candidates[j]["_used"] = True
+
     for oa in candidates:
-        idents = [oa["ends"][0]["ident"], oa["ends"][1]["ident"]]
-        if all(runway["designators"]) and set(idents) == set(runway["designators"]):
-            return oa, idents[0] != runway["designators"][0]
-    for oa in candidates:
-        points = [e["position"] for e in oa["ends"]]
-        if all(points):
+        oa["_used"] = False
+    # 1. The same designators (a surface letter is ignored), the nearer ends first.
+    options = []
+    for i, runway in enumerate(runways):
+        keys = [_key(d) for d in runway["designators"]]
+        for j, oa in enumerate(candidates):
             for swap in (False, True):
-                pair = points[::-1] if swap else points
-                if all(_metres(pair[i], runway["ends"][i]["position"]) <= END_MATCH_M for i in (0, 1)):
-                    return oa, swap
-    return None, False
+                if all(keys) and keys == [_key(e["ident"]) for e in _oa_ends(oa, swap)]:
+                    cost = _oa_cost(runway, oa, swap)
+                    options.append((0.0 if cost is None else cost, i, j, swap))
+    settle(options, "designator")
+    # 2. Both ends within 400 m, the smallest sum first.
+    options = []
+    for i, runway in enumerate(runways):
+        for j, oa in enumerate(candidates):
+            for swap in (False, True):
+                cost = _oa_cost(runway, oa, swap)
+                if cost is not None and all(
+                        _metres(e["position"], runway["ends"][k]["position"]) <= END_MATCH_M
+                        for k, e in enumerate(_oa_ends(oa, swap))):
+                    options.append((cost, i, j, swap))
+    settle(options, "position")
+    # 3. Designators one apart, when the pair is mutual and unique among what is left.
+    options = {}
+    for i, runway in enumerate(runways):
+        for j, oa in enumerate(candidates):
+            if runway["oa"] or oa["_used"]:
+                continue
+            scores = [(score, swap) for swap in (False, True) if (score := _neighbour(runway, oa, swap)) is not None]
+            if scores:
+                options[(i, j)] = min(scores)
+    for (i, j), (_, swap) in sorted(options.items()):
+        if sum(1 for a, _ in options if a == i) == 1 and sum(1 for _, b in options if b == j) == 1:
+            runways[i]["oa"], runways[i]["swap"], runways[i]["how"] = candidates[j], swap, "neighbour"
+            candidates[j]["_used"] = True
 
 
 def _lateral(point, origin, heading):
@@ -540,11 +831,12 @@ def _lateral(point, origin, heading):
 
 
 def _estimate_designators(runways):
-    """Designators for mapped runways that have none: the heading in tens of degrees (estimated), and L, C, R
-    for two or three parallel runways, by their position across the heading."""
+    """Designators for mapped runways that have none: the heading in tens of degrees, rounded half up (estimated), and
+    L, C, R for two or three parallel runways, by their position across the heading. Runways closer together than one
+    runway width get no letter: they are one pavement drawn twice, not two runways."""
     pairs = {}
     for runway in runways:
-        number = round(runway["ends"][0]["heading"] / 10.0) % 36 or 36
+        number = math.floor(runway["ends"][0]["heading"] / 10.0 + 0.5) % 36 or 36
         runway["numbers"] = (number, (number + 17) % 36 + 1)
         pairs.setdefault(tuple(sorted(runway["numbers"])), []).append(runway)
     for members in pairs.values():
@@ -556,6 +848,12 @@ def _estimate_designators(runways):
             continue
         origin, heading = members[0]["ends"][0]["position"], members[0]["ends"][0]["heading"]
         ordered = sorted(members, key=lambda r: -_lateral(r["ends"][0]["position"], origin, heading))
+        offsets = [_lateral(r["ends"][0]["position"], origin, heading) for r in ordered]
+        width = max(length_m(r["tags"].get("width")) or _estimated_width(r["length"]) for r in ordered)
+        if any(a - b < width for a, b in zip(offsets, offsets[1:])):
+            for runway in members:
+                runway["notes"].append("Runways closer together than one runway width: no L, C or R is estimated.")
+            continue
         for runway, suffix in zip(ordered, suffixes):
             along = _circular(runway["ends"][0]["heading"], heading) < 90
             runway["suffixes"] = (suffix, OPPOSITE[suffix]) if along else (OPPOSITE[suffix], suffix)
@@ -564,29 +862,52 @@ def _estimate_designators(runways):
 def _assemble_runways(group, elevation, oa_rows, report):
     """Runway records of the group: mapped ways merged with the OurAirports rows of the same airport."""
     candidates = [_oa_runway(r) for r in oa_rows if _text(r.get("closed")) != "1"]
-    used, runways = [], []
-    for feature in sorted(group["runways"], key=lambda f: f["osm"]):
+    runways = []
+    for feature in _join_runways(sorted(group["runways"], key=lambda f: osm_order(f["osm"]))):
         runway = _mapped_runway(feature)
-        if runway is None:
-            continue
-        runway["oa"], runway["swap"] = _match_oa_runway(runway, [c for c in candidates if c not in used])
-        if runway["oa"]:
-            used.append(runway["oa"])
-            if not any(runway["designators"]):
-                ends = runway["oa"]["ends"]
-                found = [ends[int(runway["swap"])]["ident"], ends[int(not runway["swap"])]["ident"]]
-                if all(found):
-                    runway["designators"] = found
-                    runway["designator_source"] = f"ourairports:runways:{runway['oa']['id']}"
+        if runway is not None:
+            runways.append(runway)
+    runways.sort(key=lambda r: osm_order(r["osm"]))
+    _pair_runways(runways, candidates)
+    for runway in runways:
+        oa = runway["oa"]
+        if oa is None:
+            pass
+        elif runway["how"] == "neighbour":
+            published = [e["ident"] for e in _oa_ends(oa, runway["swap"])]
+            mapped, from_ref = _provisional(runway)
+            if mapped != published:
+                report.append(dict(
+                    field="designator", runway="/".join(mapped), osm=runway["osm"], osm_value="/".join(mapped),
+                    ourairports="/".join(published), kept="ourairports",
+                    note="The designators differ by one. The published OurAirports designator is used, because a "
+                         "published designator beats one " + (
+                             "mapped by hand." if from_ref else "estimated from the true heading.")))
+            runway["designators"] = published
+            runway["designator_source"] = f"ourairports:runways:{oa['id']} (published designator)"
+        elif all(runway["designators"]) and all(e["ident"] for e in _oa_ends(oa, runway["swap"])) and [
+                _key(d) for d in runway["designators"]] != [_key(e["ident"]) for e in _oa_ends(oa, runway["swap"])]:
+            # The same pavement by position, but another number: the map's ref is kept and the difference reported.
+            report.append(dict(
+                field="designator", runway="/".join(runway["designators"]), osm=runway["osm"],
+                osm_value="/".join(runway["designators"]),
+                ourairports="/".join(e["ident"] for e in _oa_ends(oa, runway["swap"])), kept="osm",
+                note="The OSM ref and the OurAirports designators differ for the runway found at the same position."))
+        elif not any(runway["designators"]):
+            found = [e["ident"] for e in _oa_ends(oa, runway["swap"])]
+            if all(found):
+                runway["designators"] = found
+                runway["designator_source"] = (
+                    f"ourairports:runways:{oa['id']} (published designator, not estimated from the true heading)")
         runway["estimate"] = not all(runway["designators"])
-        runways.append(runway)
     _estimate_designators([r for r in runways if r["estimate"]])
     for oa in candidates:
-        if oa in used:
+        if oa["_used"]:
             continue
-        idents = [oa["ends"][0]["ident"], oa["ends"][1]["ident"]]
+        idents = [oa["ends"][0]["ident"] or oa["ends"][0]["raw_ident"] or None,
+                  oa["ends"][1]["ident"] or oa["ends"][1]["raw_ident"] or None]
         runways.append(dict(
-            osm=None, tags={}, notes=[], oa=oa, swap=False, designators=idents, estimate=False,
+            osm=None, tags={}, notes=[], oa=oa, swap=False, designators=idents, estimate=False, how=None,
             designator_source=f"ourairports:runways:{oa['id']}", length=None,
             ends=[dict(position=e["position"], heading=e["heading"]) for e in oa["ends"]]))
         if group["runways"]:
@@ -595,7 +916,7 @@ def _assemble_runways(group, elevation, oa_rows, report):
                 ourairports=f"runways:{oa['id']}", kept="ourairports",
                 note="OurAirports lists a runway that is not mapped in OSM."))
     records = [_runway_record(r, elevation, report) for r in runways]
-    return sorted(records, key=lambda r: (r["designators"], r["osm"] or ""))
+    return sorted(records, key=lambda r: (r["designators"], osm_order(r["osm"]) if r["osm"] else ("", 0)))
 
 
 def _runway_record(runway, airport_elevation, report):
@@ -620,18 +941,18 @@ def _runway_record(runway, airport_elevation, report):
         # Heading: from the mapped geometry, else the OurAirports column or end positions, else the designator.
         other = oa_ends[1 - index].get("position")
         if osm:
-            heading = _value(_round(end["heading"]), "derived", f"{source} geometry")
+            heading = _value(_heading(end["heading"]), "derived", f"{source} geometry")
             mapped = oa_end.get("heading")
             if mapped is not None and _circular(end["heading"], mapped) > HEADING_TOLERANCE_DEG:
                 found.append(dict(
-                    field="heading", end=designation["value"], osm=_round(end["heading"]),
-                    ourairports=_round(mapped), difference=_round(_circular(end["heading"], mapped)), kept="osm"))
+                    field="heading", end=designation["value"], osm=_heading(end["heading"]),
+                    ourairports=_heading(mapped), difference=_round(_circular(end["heading"], mapped)), kept="osm"))
         elif oa_end.get("heading") is not None:
-            heading = _value(_round(oa_end["heading"]), "observed", oa_source)
+            heading = _value(_heading(oa_end["heading"]), "observed", oa_source)
         elif oa_end.get("position") and other:
-            heading = _value(_round(_bearing(oa_end["position"], other)), "derived", f"{oa_source} end positions")
-        elif designation["value"]:
-            heading = _value(_round(_number_of(designation["value"]) * 10.0), "estimated",
+            heading = _value(_heading(_bearing(oa_end["position"], other)), "derived", f"{oa_source} end positions")
+        elif designation["value"] and designation["value"][:2].isdigit():
+            heading = _value(_heading(_number_of(designation["value"]) * 10.0), "estimated",
                              "rule: designator times ten, magnetic taken as true")
         else:
             heading = _missing()
@@ -646,8 +967,10 @@ def _runway_record(runway, airport_elevation, report):
         else:
             displaced = _value(0.0, "estimated", "rule: no displaced threshold recorded")
         if position and heading["value"] is not None:
-            threshold = _value(_position(_move(position, heading["value"], displaced["value"])), "derived",
-                               "runway end moved along the heading by the displacement")
+            threshold = _value(_position(_move(position, heading["value"], displaced["value"])),
+                               "derived" if displaced["status"] == "observed" else "estimated",
+                               "runway end moved along the heading by the displacement" if displaced["status"] == "observed"
+                               else "rule: no displaced threshold is recorded, so the threshold is the runway end")
         else:
             threshold = _missing()
         if oa_end.get("elevation") is not None:
@@ -658,7 +981,11 @@ def _runway_record(runway, airport_elevation, report):
             elevation = _missing()
         ends.append(dict(designator=designation, true_heading_deg=heading, runway_end=end_position,
                          threshold=threshold, displaced_threshold_m=displaced, elevation_m=elevation))
-    ends.sort(key=lambda e: (e["true_heading_deg"]["value"] is None, e["true_heading_deg"]["value"] or 0.0))
+    # The lower runway number comes first (01 before 19, 18 before 36), whatever way the path was drawn.
+    ends.sort(key=lambda e: (
+        not (e["designator"]["value"] or "")[:2].isdigit(), int((e["designator"]["value"] or "0")[:2]) if (
+            e["designator"]["value"] or "")[:2].isdigit() else 0,
+        e["true_heading_deg"]["value"] is None, e["true_heading_deg"]["value"] or 0.0))
     if osm:
         length = _value(_round(runway["length"]), "derived", f"{source} geometry")
         if oa and oa["length"] and abs(runway["length"] - oa["length"]) > LENGTH_TOLERANCE * oa["length"]:
@@ -677,11 +1004,14 @@ def _runway_record(runway, airport_elevation, report):
         width = _value(_estimated_width(length["value"]), "estimated", "rule: width from the runway length")
     else:
         width = _missing()
-    mapped_surface = _surface(tags.get("surface")) or _text(tags.get("surface")).casefold()
+    raw_surface = _text(tags.get("surface")).casefold()
+    mapped_surface = _surface(raw_surface) or raw_surface
     if mapped_surface:
-        surface = _value(mapped_surface, "observed", f"{source} surface")
+        # The family (asphalt) is a reading of the tag (paved, fine_gravel): derived unless the tag says it itself.
+        surface = (_value(mapped_surface, "observed", f"{source} surface") if mapped_surface == raw_surface else
+                   _value(mapped_surface, "derived", f"{source} surface={raw_surface}, read as {mapped_surface}"))
         if oa and oa["surface"] and _surface(tags.get("surface")) and _surface(tags.get("surface")) != oa["surface"]:
-            found.append(dict(field="surface", osm=mapped_surface, ourairports=oa["surface"], kept="osm"))
+            found.append(dict(field="surface", osm=raw_surface, ourairports=oa["raw_surface"], kept="osm"))
     elif oa and (oa["surface"] or oa["raw_surface"]):
         surface = _value(oa["surface"] or oa["raw_surface"], "observed", oa_source)
     elif length["value"]:
@@ -773,7 +1103,7 @@ def _coverage(group, kind, runways):
 
     def tagged(value):
         """Taken from the map: a value observed in OSM, not one OurAirports filled in."""
-        return value["status"] == "observed" and (value["source"] or "").startswith("osm:")
+        return value["status"] in {"observed", "derived"} and (value["source"] or "").startswith("osm:")
 
     add("runways", len(mapped), dict(
         with_ref=sum(1 for r in mapped if all(tagged(e["designator"]) for e in r["ends"])),
@@ -822,10 +1152,10 @@ def _reference_point(group, oa_row, oa_source):
     nodes = [o for o in group["objects"] if o["geometry"].geom_type == "Point"]
     areas = [o for o in group["objects"] if _is_area(o)]
     if nodes:
-        node = min(nodes, key=lambda o: o["osm"])
+        node = min(nodes, key=lambda o: osm_order(o["osm"]))
         return _value(_position((node["geometry"].x, node["geometry"].y)), "observed", f"osm:{node['osm']}")
     if areas:
-        area = min(areas, key=lambda o: o["osm"])
+        area = min(areas, key=lambda o: osm_order(o["osm"]))
         polygon = area["geometry"]
         centre = polygon.centroid if polygon.contains(polygon.centroid) else polygon.representative_point()
         return _value(_position((centre.x, centre.y)), "derived", f"osm:{area['osm']} area centre")
@@ -897,7 +1227,7 @@ def _record(group, oa_row, oa_runway_rows, military_zones, report, context=()):
             report.append(dict(field="reference_point", osm=reference["value"], ourairports=_position((lon, lat)),
                                difference=_round(_metres(reference["value"], (lon, lat))), kept="osm"))
     mapped_ele, ele_object = _tag(group, "ele")
-    mapped_ele = length_m(mapped_ele)
+    mapped_ele = _signed_metres(mapped_ele)
     oa_ele = _number(oa_row.get("elevation_ft")) if oa_row else None
     if mapped_ele is not None:
         elevation = _value(_round(mapped_ele), "observed", f"osm:{ele_object} ele")
@@ -921,13 +1251,18 @@ def _record(group, oa_row, oa_runway_rows, military_zones, report, context=()):
     longest = max((r["length_m"]["value"] or 0 for r in runways), default=0)
     kind = _kind(group, oa_row, longest, iata["value"] is not None, military_zones)
     helipads = [dict(osm=p["osm"], position=_position((p["point"].x, p["point"].y)), ref=p["tags"].get("ref"))
-                for p in sorted(group["members"].get("helipad", []), key=lambda p: p["osm"])]
+                for p in sorted(group["members"].get("helipad", []), key=lambda p: osm_order(p["osm"]))]
     geometry = "osm" if _has_geometry(group) else "ourairports_only"
     if geometry == "ourairports_only":
         notes.append("No geometry in OSM. The airport is a gateway known only from OurAirports.")
+    elif group.get("outside_area"):
+        geometry = "osm_outside_area"
+        notes.append("The airport is mapped in OSM but lies beyond the near distance of the area. It is a gateway "
+                     "known from OurAirports within its radius, and keeps its OSM name, objects and runways.")
     record = dict(
         id=identifier, icao=icao, iata=iata, name=name, kind=kind, reference_point=reference,
-        elevation_m=elevation, geometry=geometry, osm=sorted(o["osm"] for o in group["objects"]),
+        elevation_m=elevation, geometry=geometry,
+        osm=sorted((o["osm"] for o in group["objects"]), key=osm_order),
         ourairports=dict(ident=oa_ident, id=_text(oa_row.get("id")), match=group["oa_match"]) if oa_row else None,
         runways=runways, helipads=helipads, notes=notes,
     )
@@ -942,91 +1277,170 @@ def _record(group, oa_row, oa_runway_rows, military_zones, report, context=()):
 # ----------------------------------------------------------------------------------------------------------------
 
 
-def _match_oa(group, rows, taken):
-    """The OurAirports row of an OSM airport: by ICAO code, by IATA code, else the nearest within 2 km."""
-    codes = {_first(o["tags"], "icao").upper() for o in group["objects"] if _first(o["tags"], "icao")}
-    iatas = {_first(o["tags"], "iata").upper() for o in group["objects"] if _first(o["tags"], "iata")}
-    free = [r for r in rows if _text(r.get("ident")) not in taken]
-    for row in free:
-        if codes & _oa_codes(row):
-            return row, "icao"
-    for row in free:
-        if _text(row.get("iata_code")).upper() in iatas:
-            return row, "iata"
-    anchor = _anchor(group)
-    if anchor is None:
-        return None, None
-    heliport = group["kind_hint"] == "heliport" or bool(
-        group["objects"] and all("heliport" in o["roles"] for o in group["objects"]))
-    here = (anchor["point"].x, anchor["point"].y)
-    best = None
-    for row in free:
-        if (_text(row.get("type")) == "heliport") != heliport:
+def _icao_like(codes):
+    return {c for c in codes if _ICAO.fullmatch(c)}
+
+
+def _has_position(row):
+    return _number(row.get("latitude_deg")) is not None and _number(row.get("longitude_deg")) is not None
+
+
+def _index_rows(rows):
+    """What the pairing needs from each OurAirports row, read once: its codes, its position and its kind."""
+    out = []
+    for row in rows:
+        lon, lat = _number(row.get("longitude_deg")), _number(row.get("latitude_deg"))
+        codes = _oa_codes(row)
+        out.append(dict(
+            row=row, position=None if lon is None or lat is None else (lon, lat), codes=codes, like=_icao_like(codes),
+            ident=_text(row.get("ident")).upper(), others={_text(row.get(c)).upper() for c in ("gps_code", "icao_code")},
+            iata=_text(row.get("iata_code")).upper(), heliport=_text(row.get("type")) == "heliport"))
+    return out
+
+
+def _pair_oa(groups, table):
+    """Pair the OSM airports with OurAirports rows, each row once, whatever the order of the groups:
+
+    1. by code: first the exact `ident`, then `gps_code` or `icao_code`, across all groups; then by IATA code;
+    2. by position within 2 km, nearest pair first, for what is left. Never when both sides carry ICAO-like codes that
+       differ (two airports), and a heliport only pairs with a heliport."""
+    ordered = sorted(groups, key=lambda g: osm_order(_anchor(g)["osm"]))
+    taken = set()
+    codes = {id(g): _icao_like({_first(o["tags"], "icao").upper() for o in g["objects"]} - {""}) for g in ordered}
+    iatas = {id(g): {_first(o["tags"], "iata").upper() for o in g["objects"]} - {""} for g in ordered}
+
+    def assign(group, index, how):
+        group["oa"], group["oa_match"] = table[index]["row"], how
+        taken.add(index)
+
+    for field in ("ident", "others"):
+        for group in ordered:
+            if group["oa"] or not codes[id(group)]:
+                continue
+            for index, entry in enumerate(table):
+                found = {entry[field]} if field == "ident" else entry[field]
+                if index not in taken and codes[id(group)] & found:
+                    assign(group, index, "icao")
+                    break
+
+    def conflict(group, entry):
+        return bool(codes[id(group)] and entry["like"] and not codes[id(group)] & entry["like"])
+
+    for group in ordered:
+        if group["oa"] or not iatas[id(group)]:
             continue
-        distance = _metres(here, (_number(row["longitude_deg"]), _number(row["latitude_deg"])))
-        if distance <= POSITION_MATCH_M and (best is None or (distance, _text(row["ident"])) < best[0]):
-            best = ((distance, _text(row["ident"])), row)
-    return (best[1], "position") if best else (None, None)
+        for index, entry in enumerate(table):
+            if index not in taken and entry["iata"] in iatas[id(group)] and not conflict(group, entry):
+                assign(group, index, "iata")
+                break
+    options = []
+    for number, group in enumerate(ordered):
+        if group["oa"]:
+            continue
+        anchor = _anchor(group)
+        heliport = group["kind_hint"] == "heliport" or bool(
+            group["objects"] and all("heliport" in o["roles"] for o in group["objects"]))
+        here = (anchor["point"].x, anchor["point"].y)
+        dlat = POSITION_MATCH_M / METRES_PER_DEGREE_LAT
+        dlon = POSITION_MATCH_M / metres_per_degree_lon(here[1])
+        for index, entry in enumerate(table):
+            if index in taken or entry["position"] is None or entry["heliport"] != heliport:
+                continue
+            if abs(entry["position"][0] - here[0]) > dlon or abs(entry["position"][1] - here[1]) > dlat:
+                continue
+            distance = _metres(here, entry["position"])
+            if distance <= POSITION_MATCH_M and not conflict(group, entry):
+                options.append((distance, entry["ident"], number, index))
+    for _, _, number, index in sorted(options):
+        if not ordered[number]["oa"] and index not in taken:
+            assign(ordered[number], index, "position")
 
 
-def _origin(area, features, rows):
-    if area is not None:
+def _origin(area, features):
+    if area is not None and not area.is_empty:
         return area.centroid.x, area.centroid.y
     for feature in features:
-        if feature.get("geometry"):
-            point = shape(feature["geometry"]).representative_point()
+        try:
+            geometry = _usable(feature["geometry"])
+        except Exception:   # noqa: BLE001 - see _prepare
+            continue
+        if geometry is not None:
+            point = geometry.representative_point()
             return point.x, point.y
     return None
+
+
+def _area(area):
+    if isinstance(area, (list, tuple)):
+        area = shapely.box(*area)
+    elif isinstance(area, dict):
+        area = shape(area)
+    if area is not None and not area.is_valid:
+        area = make_valid(area)
+    return area
 
 
 def find_airports(features, ourairports=None, *, area=None, near_km=10.0, ourairports_radius_km=30.0,
                   ourairports_types=OURAIRPORTS_TYPES):
     """The airports of an area and what is known about each (see the module docstring).
 
-    features: OSM features `{"osm", "tags", "geometry"}` (lon/lat GeoJSON); objects of no airport role are ignored.
+    features: OSM features `{"osm", "tags", "geometry"}` (lon/lat GeoJSON); objects of no airport role are ignored. A
+        feature whose geometry is empty or cannot be repaired is skipped and listed in `report.skipped`.
     ourairports: `{"airports": [rows], "runways": [rows]}` of the OurAirports CSV files, or None.
-    area: a shapely geometry or GeoJSON geometry (lon/lat) or a [west, south, east, north] box. OSM airports within `near_km` of it
-        count, and OurAirports airports within `ourairports_radius_km` that OSM lacks become gateways without
-        geometry. Without an area every OSM airport counts and no gateway is added.
+    area: a shapely geometry or GeoJSON geometry (lon/lat) or a [west, south, east, north] box. OSM airports within
+        `near_km` of it count. An airport beyond that, if OurAirports has it within `ourairports_radius_km`, and an
+        OurAirports airport that OSM lacks become gateways (`osm_outside_area`, `ourairports_only`). Without an area
+        every OSM airport counts and no gateway is added.
     """
-    if isinstance(area, (list, tuple)):
-        area = shapely.box(*area)
-    elif isinstance(area, dict):
-        area = shape(area)
+    area = _area(area)
     rows = sorted(
         (r for r in (ourairports or {}).get("airports", [])
-         if _text(r.get("type")) in ourairports_types and _text(r.get("ident"))
-         and _number(r.get("latitude_deg")) is not None and _number(r.get("longitude_deg")) is not None),
+         if _text(r.get("type")) in ourairports_types and _text(r.get("ident"))),
         key=lambda r: (_text(r["ident"]), _text(r.get("id"))))
     runway_rows = {}
     for row in (ourairports or {}).get("runways", []):
         runway_rows.setdefault(_text(row.get("airport_ident")), []).append(row)
     for found in runway_rows.values():
         found.sort(key=lambda r: (_text(r.get("id")), _text(r.get("le_ident"))))
-    origin = _origin(area, features, rows)
+    origin = _origin(area, features)
     if origin is None:
-        return _result([], [], [], 0, near_km, ourairports_radius_km, ourairports_types)
+        return _result([], [], [], 0, near_km, ourairports_radius_km, ourairports_types, [], [])
     frame = _Frame(*origin)
-    prepared = _prepare(features, frame)
+    prepared, skipped, closed = _prepare(features, frame)
     context = [f for f in prepared if "context" in f["roles"]]
     military = [f["metric"] for f in prepared if "military_zone" in f["roles"] and _is_area(f)]
-    metric_area = frame(area) if area is not None else None
+    metric_area = frame(area) if area is not None and not area.is_empty else None
+    found = _group_airports(prepared)
+    table = _index_rows(rows)
+    _pair_oa(found, table)
     groups, outside = [], 0
-    for group in _group_airports(prepared):
-        if metric_area is not None and group["footprint"].distance(metric_area) > near_km * 1000.0:
-            outside += 1
-        else:
+    for group in found:
+        if metric_area is None or group["footprint"].distance(metric_area) <= near_km * 1000.0:
             groups.append(group)
-    taken = set()
-    for group in sorted(groups, key=lambda g: osm_order(_anchor(g)["osm"])):
-        row, method = _match_oa(group, rows, taken)
-        if row:
-            taken.add(_text(row["ident"]))
-            group["oa"], group["oa_match"] = row, method
+            continue
+        row = group["oa"]
+        if row is not None and _has_position(row) and frame(
+                Point(_number(row["longitude_deg"]), _number(row["latitude_deg"]))).distance(
+                metric_area) <= ourairports_radius_km * 1000.0:
+            group["outside_area"] = True
+            groups.append(group)
+        else:
+            outside += 1
     if metric_area is not None:
-        for row in rows:
-            point = Point(_number(row["longitude_deg"]), _number(row["latitude_deg"]))
-            if _text(row["ident"]) not in taken and frame(point).distance(metric_area) <= ourairports_radius_km * 1000.0:
+        used = {id(g["oa"]) for g in found if g["oa"] is not None}
+        west, south, east, north = area.bounds
+        reach = ourairports_radius_km * 1000.0
+        dlat = reach / METRES_PER_DEGREE_LAT
+        dlon = reach / metres_per_degree_lon(min(max(abs(south), abs(north)), 89.0))
+        for entry in table:
+            row = entry["row"]
+            if id(row) in used or entry["position"] is None:
+                continue
+            lon, lat = entry["position"]
+            if not (west - dlon <= lon <= east + dlon and south - dlat <= lat <= north + dlat):
+                continue
+            point = Point(lon, lat)
+            if frame(point).distance(metric_area) <= reach:
                 group = _new_group([], "heliport" if _text(row.get("type")) == "heliport" else None)
                 group["oa"], group["oa_match"] = row, "ident"
                 groups.append(group)
@@ -1034,22 +1448,24 @@ def find_airports(features, ourairports=None, *, area=None, near_km=10.0, ourair
     for group in groups:
         oa = group["oa"]
         local = []
-        record, coverage = _record(group, oa, runway_rows.get(_text(oa["ident"]), []) if oa else [], military, local, context)
+        record, coverage = _record(group, oa, runway_rows.get(_text(oa["ident"]), []) if oa else [], military, local,
+                                   context)
         for item in local:
             item["airport"] = record["id"]
         records.append(record)
         entries.append(dict(id=record["id"], geometry=record["geometry"], missing=coverage["missing"],
                             coverage=coverage["items"], disagreements=sorted(local, key=_disagreement_order)))
     return _result(records, entries, [d for e in entries for d in e["disagreements"]], outside, near_km,
-                   ourairports_radius_km, ourairports_types)
+                   ourairports_radius_km, ourairports_types, skipped, closed)
 
 
 def _disagreement_order(item):
     return (item["field"], item.get("runway") or "", str(item.get("end") or ""))
 
 
-def _result(records, entries, disagreements, outside, near_km, radius_km, types):
-    order = sorted(range(len(records)), key=lambda i: (records[i]["id"] or "", records[i]["osm"], i))
+def _result(records, entries, disagreements, outside, near_km, radius_km, types, skipped, closed):
+    order = sorted(range(len(records)), key=lambda i: (
+        records[i]["id"] or "", [osm_order(o) for o in records[i]["osm"]], i))
     records, entries = [records[i] for i in order], [entries[i] for i in order]
     seen = {}
     for record, entry in zip(records, entries):
@@ -1065,12 +1481,13 @@ def _result(records, entries, disagreements, outside, near_km, radius_km, types)
     report = dict(
         summary=dict(
             airports=len(records), mapped=sum(1 for r in records if r["geometry"] == "osm"),
-            gateways=sum(1 for r in records if r["geometry"] == "ourairports_only"),
-            by_kind=dict(sorted(by_kind.items())), outside_area=outside, disagreements=len(disagreements)),
+            gateways=sum(1 for r in records if r["geometry"] != "osm"),
+            by_kind=dict(sorted(by_kind.items())), outside_area=outside, disagreements=len(disagreements),
+            skipped_features=len(skipped), closed=len(closed)),
         parameters=dict(
             near_km=near_km, ourairports_radius_km=radius_km, ourairports_types=list(types),
             heading_tolerance_deg=HEADING_TOLERANCE_DEG, length_tolerance=LENGTH_TOLERANCE,
             elevation_tolerance_m=ELEVATION_TOLERANCE_M),
-        airports=entries,
+        airports=entries, skipped=skipped, closed=closed,
     )
     return dict(version=VERSION, airports=records, report=report)

@@ -9,19 +9,27 @@ Nothing here uses the network.
 
 import csv
 import json
+import tempfile
 from pathlib import Path
 
 from shapely import Polygon, from_wkb, make_valid
 from shapely.geometry import LineString, Point, box, mapping, shape
 from shapely.ops import unary_union
 
-from .airports import TAG_PAIRS, find_airports, relevant
+from .airports import TAG_PAIRS, find_airports, osm_order, relevant
+from .geo import METRES_PER_DEGREE_LAT, metres_per_degree_lon
 
 OURAIRPORTS = dict(name="OurAirports", url="https://ourairports.com/data/", license="Public domain")
 POLYGON_AEROWAYS = {"aerodrome", "heliport", "apron", "terminal", "hangar", "helipad", "fuel"}
 
 
 def _feature(kind, osm_id, tags, geometry, bounds):
+    """A feature, or None for an empty one or one outside the bounds. An invalid shape is repaired first; the
+    function that finds the airports repairs or skips the rest, so a broken object never stops a read."""
+    if geometry.is_empty:
+        return None
+    if not geometry.is_valid:
+        geometry = make_valid(geometry)
     if geometry.geom_type == "MultiPolygon" and len(geometry.geoms) == 1:
         geometry = geometry.geoms[0]
     if geometry.is_empty or (bounds and not box(*bounds).intersects(geometry)):
@@ -70,33 +78,43 @@ def features_from_xml(path, bounds=None):
             continue
         try:
             geometry = _area_from_relation(relation, ways, nodes)
-        except (KeyError, ValueError):
+        except Exception:   # noqa: BLE001 - a relation with a missing member or broken rings is skipped
             continue
         # An assembled area carries the tags of its relation without `type`, as osmium returns it.
         out.append(_feature("relation", key, {k: v for k, v in tags.items() if k != "type"}, geometry, bounds))
-    return sorted((f for f in out if f), key=lambda f: f["osm"])
+    return sorted((f for f in out if f), key=lambda f: osm_order(f["osm"]))
 
 
-def _near(location, bounds, margin=0.05):
-    """Whether a node location is within the read bounds plus a margin of about 5 km. A way whose first node is
-    farther is skipped before its nodes are copied: a fence or a taxiway is far shorter than the margin."""
-    if location is None or not location.valid():
+def _meets(coords, bounds):
+    """Whether the bounding box of a path meets the read bounds."""
+    if not coords:
         return False
     west, south, east, north = bounds
-    return west - margin <= location.lon <= east + margin and south - margin <= location.lat <= north + margin
+    lons, lats = [c[0] for c in coords], [c[1] for c in coords]
+    return min(lons) <= east and max(lons) >= west and min(lats) <= north and max(lats) >= south
 
 
 def features_from_pbf(path, bounds=None):
-    """Features of an OSM PBF extract, read with osmium."""
+    """Features of an OSM PBF extract, read with osmium. The node location index lives in a temporary file (about
+    16 bytes per node of the extract, removed afterwards), not in memory: a 225 MB country extract peaked at 1.1 GB
+    of memory with the in-memory index and at 0.66 GB with the file, in the same time."""
+    import osmium
+
+    with tempfile.TemporaryDirectory(prefix="airports-index-") as folder:
+        processor = (
+            osmium.FileProcessor(str(path))
+            .with_locations(f"sparse_file_array,{Path(folder) / 'nodes.idx'}")
+            .with_areas(osmium.filter.TagFilter(*TAG_PAIRS))
+            .with_filter(osmium.filter.TagFilter(*TAG_PAIRS))
+        )
+        out = _pbf_objects(processor, bounds)
+    return sorted((f for f in out if f), key=lambda f: osm_order(f["osm"]))
+
+
+def _pbf_objects(processor, bounds):
     import osmium
 
     factory = osmium.geom.WKBFactory()
-    processor = (
-        osmium.FileProcessor(str(path))
-        .with_locations("flex_mem")
-        .with_areas(osmium.filter.TagFilter(*TAG_PAIRS))
-        .with_filter(osmium.filter.TagFilter(*TAG_PAIRS))
-    )
     out = []
     for obj in processor:
         tags = dict(obj.tags)
@@ -105,16 +123,20 @@ def features_from_pbf(path, bounds=None):
         if obj.is_node():
             out.append(_feature("node", obj.id, tags, Point(obj.location.lon, obj.location.lat), bounds))
         elif obj.is_way():
-            if bounds and not _near(obj.nodes[0].location if len(obj.nodes) else None, bounds):
-                continue
             coords = [(n.lon, n.lat) for n in obj.nodes if n.location.valid()]
+            # Kept when its bounding box meets the bounds: a runway or an area may cross the box with no node in it.
+            if bounds and not _meets(coords, bounds):
+                continue
             geometry = way_geometry(tags, coords)
             if geometry is not None:
                 out.append(_feature("way", obj.id, tags, geometry, bounds))
         elif obj.is_area() and not obj.from_way():
-            geometry = from_wkb(factory.create_multipolygon(obj))
+            try:
+                geometry = from_wkb(factory.create_multipolygon(obj))
+            except Exception:   # noqa: BLE001 - an area osmium cannot assemble is skipped
+                continue
             out.append(_feature("relation", obj.orig_id(), tags, geometry, bounds))
-    return sorted((f for f in out if f), key=lambda f: f["osm"])
+    return out
 
 
 def read_features(path, bounds=None):
@@ -125,13 +147,15 @@ def read_features(path, bounds=None):
 def read_ourairports(directory):
     """`{"airports": [...], "runways": [...]}` from the OurAirports CSV files in a folder."""
     directory = Path(directory)
-    tables = {}
+    tables = dict(warnings=[])
     for name in ("airports", "runways"):
         path = directory / f"{name}.csv"
         if not path.is_file():
             if name == "airports":
                 raise ValueError(f"{path} not found. Download airports.csv and runways.csv from OurAirports.")
             tables[name] = []
+            tables["warnings"].append(f"{path} not found. No OurAirports runway is read, so no runway is filled in "
+                                      "from it and no runway of a gateway is known.")
             continue
         with path.open(encoding="utf-8-sig", newline="") as stream:
             tables[name] = list(csv.DictReader(stream))
@@ -158,15 +182,26 @@ def discover(path, boundary, profile=None, base=None, ourairports=None, ourairpo
         options["ourairports_types"] = tuple(profile["ourairports_types"])
     folder = ourairports or (Path(base or ".") / profile["ourairports_dir"] if profile.get("ourairports_dir") else None)
     near_km = options.get("near_km", 10.0)
-    # An airport is "near" through its footprint, which can reach a few kilometres beyond a point. Read a margin.
-    margin = (near_km + 5.0) / 111.0
     west, south, east, north = boundary.bounds
-    features = read_features(path, (west - margin, south - margin, east + margin, north + margin))
+    features = read_features(path, read_bounds((west, south, east, north), near_km))
     tables = read_ourairports(folder) if folder else None
     result = find_airports(features, tables, area=boundary, **options)
     result["inputs"] = dict(
         ourairports=ourairports_source(folder, ourairports_date or profile.get("ourairports_date")) if folder else None)
+    if tables and tables["warnings"]:
+        result["inputs"]["ourairports"]["warnings"] = tables["warnings"]
     return result
+
+
+def read_bounds(bounds, near_km):
+    """The box to read: the bounds plus `near_km` and 5 km more, in metres on each axis (an airport is near through
+    its footprint, which reaches a few kilometres beyond a point). Degrees of longitude shrink with latitude."""
+    west, south, east, north = bounds
+    metres = (near_km + 5.0) * 1000.0
+    lat = min(max(abs(south), abs(north)), 89.0)
+    lon_margin = metres / metres_per_degree_lon(lat)
+    lat_margin = metres / METRES_PER_DEGREE_LAT
+    return west - lon_margin, south - lat_margin, east + lon_margin, north + lat_margin
 
 
 def build_inventory(args):
@@ -202,5 +237,7 @@ def build_inventory(args):
     summary = result["report"]["summary"]
     print(f"{summary['airports']} airports ({summary['mapped']} mapped, {summary['gateways']} gateways), "
           f"{summary['disagreements']} disagreements in {output}")
+    for warning in (result["inputs"]["ourairports"] or {}).get("warnings", []):
+        print(f"Warning: {warning}")
     if summary["airports"] == 0:
         print("No airport in or near the area. An empty list is written.")

@@ -10,10 +10,18 @@ import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from shapely.geometry import box
 from test_cli import CityCommands
 
-from harness.airports import find_airports, parse_designator, parse_ref
-from harness.airports_inventory import discover, features_from_xml, read_features, read_ourairports
+from harness.airports import _estimate_designators, find_airports, parse_designator, parse_ref
+from harness.airports_inventory import (
+    discover,
+    features_from_pbf,
+    features_from_xml,
+    read_bounds,
+    read_features,
+    read_ourairports,
+)
 from harness.geo import METRES_PER_DEGREE_LAT, metres_per_degree_lon
 
 AREA = [0.0, 0.0, 0.3, 0.3]
@@ -221,6 +229,8 @@ class AirportsTest(unittest.TestCase):
                            (threshold[1] - end[1]) * METRES_PER_DEGREE_LAT)
         self.assertAlmostEqual(moved, 91.4, delta=0.5)
         self.assertEqual(low["threshold"]["value"], low["runway_end"]["value"])
+        # A threshold that rests on a displacement nobody recorded is an estimate, not a derived value.
+        self.assertEqual((low["threshold"]["status"], high["threshold"]["status"]), ("estimated", "derived"))
 
     def test_parallel_runways_and_way_direction(self):
         runways = self.airports["XXBR"]["runways"]
@@ -490,8 +500,6 @@ class AirportsTest(unittest.TestCase):
                     ",".join(fields) + "\n" + "\n".join(",".join(r.get(f, "") for f in fields) for r in rows) + "\n")
             tables = read_ourairports(folder)
             self.assertEqual(len(tables["airports"]), 5)
-            from shapely.geometry import box
-
             result = discover(self.path, box(*AREA), ourairports=Path(folder), ourairports_date="2026-12-20")
             self.assertEqual(result["inputs"]["ourairports"]["date"], "2026-12-20")
             self.assertEqual(sorted(result["inputs"]["ourairports"]["files"]), ["airports.csv", "runways.csv"])
@@ -499,6 +507,343 @@ class AirportsTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 read_ourairports(Path(folder) / "missing")
         self.assertEqual(read_features(self.path), self.features)
+
+
+def feature(osm, geometry, **tags):
+    return dict(osm=osm, tags={k.replace("__", ":"): str(v) for k, v in tags.items()}, geometry=geometry)
+
+
+def point(position):
+    return dict(type="Point", coordinates=list(position))
+
+
+def path(*positions):
+    return dict(type="LineString", coordinates=[list(p) for p in positions])
+
+
+def polygon(*positions):
+    ring = [list(p) for p in positions]
+    return dict(type="Polygon", coordinates=[ring + [ring[0]] if ring[0] != ring[-1] else ring])
+
+
+def square(centre, size_m):
+    half = size_m / 2
+    west, east = offset(*centre, half, 270), offset(*centre, half, 90)
+    return polygon(offset(*west, half, 180), offset(*east, half, 180), offset(*east, half, 0), offset(*west, half, 0))
+
+
+def oa_airport(ident, position, **extra):
+    row = dict(id=f"{ident}-id", ident=ident, type="small_airport", name=f"OA {ident}", latitude_deg=f"{position[1]:.6f}",
+               longitude_deg=f"{position[0]:.6f}", elevation_ft="", iata_code="", icao_code="", gps_code="")
+    return dict(row, **extra)
+
+
+def oa_runway(identifier, airport, low, high, start=None, finish=None, **extra):
+    row = {key: "" for key in ("id", "airport_ident", "length_ft", "width_ft", "surface", "lighted", "closed")}
+    row.update({f"{e}_{k}": "" for e in ("le", "he") for k in (
+        "ident", "latitude_deg", "longitude_deg", "elevation_ft", "heading_degT", "displaced_threshold_ft")})
+    row.update(id=identifier, airport_ident=airport, closed="0", le_ident=low, he_ident=high)
+    if start:
+        row.update(le_longitude_deg=f"{start[0]:.6f}", le_latitude_deg=f"{start[1]:.6f}")
+    if finish:
+        row.update(he_longitude_deg=f"{finish[0]:.6f}", he_latitude_deg=f"{finish[1]:.6f}")
+    return dict(row, **extra)
+
+
+def write_pbf(m, destination):
+    import osmium
+    from osmium.osm import mutable
+
+    writer = osmium.SimpleWriter(str(destination))
+    tags = lambda e: {t.get("k"): t.get("v") for t in e.findall("tag")}  # noqa: E731
+    for e in sorted(m.root.findall("node"), key=lambda e: int(e.get("id"))):
+        writer.add_node(mutable.Node(id=int(e.get("id")), tags=tags(e), location=(float(e.get("lon")), float(e.get("lat")))))
+    for e in sorted(m.root.findall("way"), key=lambda e: int(e.get("id"))):
+        writer.add_way(mutable.Way(id=int(e.get("id")), tags=tags(e), nodes=[int(n.get("ref")) for n in e.findall("nd")]))
+    writer.close()
+
+
+class ReviewFixes(unittest.TestCase):
+    """Defects an independent review found, each with a fictional case that fails without the fix."""
+
+    HERE = (0.1, 0.1)
+
+    def airports(self, features, rows=None, **options):
+        return by_id(find_airports(features, rows, **options))
+
+    def test_codes_pair_before_positions_and_never_across_conflicting_codes(self):
+        row = oa_airport("XXAA", self.HERE)
+        nameless = feature("node/1", point(offset(*self.HERE, 500, 0)), aeroway="aerodrome")
+        coded = feature("node/5", point(offset(*self.HERE, 1200, 90)), aeroway="aerodrome", icao="XXAA", name="Coded")
+        found = self.airports([nameless, coded], dict(airports=[row]))
+        self.assertEqual(found["XXAA"]["ourairports"]["match"], "icao")     # the code claims the row first
+        self.assertIsNone(found["local-node-1"]["ourairports"])
+        # Another code on the map: the nearby OurAirports row is another airport, never this one.
+        other = feature("node/3", point(offset(*self.HERE, 1200, 90)), aeroway="aerodrome", icao="XXBB", name="Real B")
+        found = self.airports([other], dict(airports=[row]))
+        self.assertIsNone(found["XXBB"]["ourairports"])
+        self.assertEqual(found["XXBB"]["name"]["value"], "Real B")
+        # The exact ident wins over a row whose gps_code happens to equal the code.
+        rows = dict(airports=[oa_airport("AAAA", (5.0, 5.0), gps_code="XXAA"), oa_airport("XXAA", (5.0, 5.0))])
+        found = self.airports([feature("node/2", point(self.HERE), aeroway="aerodrome", icao="XXAA")], rows)
+        self.assertEqual(found["XXAA"]["ourairports"]["ident"], "XXAA")
+
+    def test_parallel_runways_sort_by_number_and_match_by_distance(self):
+        south = self.HERE
+        north = offset(*south, 300, 0)
+        ways = [feature("way/3", path(south, offset(*south, 1500, 90)), aeroway="runway"),
+                feature("way/20", path(north, offset(*north, 1500, 90)), aeroway="runway"),
+                feature("node/1", point(south), aeroway="aerodrome", icao="XXPA")]
+        rows = dict(airports=[oa_airport("XXPA", south)], runways=[
+            oa_runway("11", "XXPA", "09R", "27L", south, offset(*south, 1500, 90)),
+            oa_runway("12", "XXPA", "09L", "27R", north, offset(*north, 1500, 90))])
+        runways = {r["osm"]: r for r in self.airports(ways, rows)["XXPA"]["runways"]}
+        self.assertEqual(runways["way/20"]["ourairports"], "12")
+        self.assertEqual(runways["way/20"]["designators"], "09L/27R")
+        self.assertEqual(runways["way/3"]["designators"], "09R/27L")
+
+    def test_ends_come_in_number_order_and_estimates_round_half_up(self):
+        def ends(heading, **tags):
+            start = offset(*self.HERE, 0, 0)
+            features = [feature("way/2", path(start, offset(*start, 1500, heading)), aeroway="runway", **tags),
+                        feature("node/1", point(start), aeroway="aerodrome", icao="XXRN")]
+            runway = self.airports(features)["XXRN"]["runways"][0]
+            return runway["designators"], [e["designator"]["value"] for e in runway["ends"]], runway
+
+        self.assertEqual(ends(358, ref="01/19")[:2], ("01/19", ["01", "19"]))   # 358 degrees: the 01 end first
+        self.assertEqual(ends(178, ref="01/19")[:2], ("01/19", ["01", "19"]))
+        self.assertEqual(ends(358)[:2], ("18/36", ["18", "36"]))
+        # Exactly half way: rounded up, where Python's round() goes to the even number (8.5 to 8, 0.5 to 0).
+        def runway(heading):
+            return dict(ends=[dict(position=self.HERE, heading=heading)], notes=[], tags={}, length=2000.0)
+
+        cases = [runway(h) for h in (85.0, 95.0, 5.0, 355.0, 359.99)]
+        _estimate_designators(cases)
+        self.assertEqual([c["numbers"][0] for c in cases], [9, 10, 1, 36, 36])
+        for heading in (359.96, 0.02, 179.97):
+            name, numbers, runway = ends(heading)
+            self.assertNotIn("00", numbers)
+            for end in runway["ends"]:
+                self.assertLess(end["true_heading_deg"]["value"], 360.0)
+
+    def test_runway_designators_one_apart_use_the_published_one(self):
+        start = self.HERE
+        finish = offset(*start, 2000, 138)
+        ways = [feature("way/2", path(start, finish), aeroway="runway", ref="13/31"),
+                feature("node/1", point(start), aeroway="aerodrome", icao="XXNB")]
+        ends = (start, finish)
+        # The published row has no end positions: the lengths and headings agree, and the numbers are one apart.
+        rows = dict(airports=[oa_airport("XXNB", start)], runways=[oa_runway(
+            "20", "XXNB", "14", "32", length_ft="6562", le_heading_degT="138", he_heading_degT="318")])
+        result = find_airports(ways, rows)
+        airport = by_id(result)["XXNB"]
+        self.assertEqual(len(airport["runways"]), 1)
+        runway = airport["runways"][0]
+        self.assertEqual(runway["designators"], "14/32")
+        self.assertEqual(runway["osm"], "way/2")
+        self.assertEqual(runway["geometry"], "osm")                          # the mapped geometry stays
+        self.assertEqual(runway["ends"][0]["designator"]["status"], "observed")
+        self.assertIn("published designator", runway["ends"][0]["designator"]["source"])
+        reported = [d for d in result["report"]["airports"][0]["disagreements"] if d["field"] == "designator"]
+        self.assertEqual([(d["osm_value"], d["ourairports"]) for d in reported], [("13/31", "14/32")])
+        # The same by position with another number: the map's ref stays, and the difference is reported.
+        rows["runways"] = [oa_runway("20", "XXNB", "14", "32", ends[0], ends[1], length_ft="6562")]
+        located = find_airports(ways, rows)
+        self.assertEqual(located["airports"][0]["runways"][0]["designators"], "13/31")
+        self.assertEqual([d["kept"] for d in located["report"]["airports"][0]["disagreements"]
+                          if d["field"] == "designator"], ["osm"])
+        rows["runways"] = [oa_runway("20", "XXNB", "14", "32", length_ft="6562", le_heading_degT="138",
+                                     he_heading_degT="318")]
+        # Only the L, C or R differs: another runway, not the same one with a stale number.
+        ways[0] = feature("way/2", path(start, finish), aeroway="runway", ref="13L/31R")
+        rows["runways"] = [oa_runway("20", "XXNB", "13R", "31L", length_ft="6562", le_heading_degT="138")]
+        again = by_id(find_airports(ways, rows))["XXNB"]
+        self.assertEqual(sorted(r["designators"] for r in again["runways"]), ["13L/31R", "13R/31L"])
+        # Two numbers apart is never the same runway.
+        rows["runways"] = [oa_runway("20", "XXNB", "15", "33", length_ft="6562", le_heading_degT="138")]
+        ways[0] = feature("way/2", path(start, finish), aeroway="runway", ref="13/31")
+        self.assertEqual(len(by_id(find_airports(ways, rows))["XXNB"]["runways"]), 2)
+
+    def test_a_runway_mapped_in_pieces_is_one_runway(self):
+        points = [offset(*self.HERE, 1000 * i, 90) for i in range(4)]
+        pieces = [feature(f"way/{i + 1}", path(points[i], points[i + 1]), aeroway="runway") for i in range(3)]
+        aerodrome = feature("node/9", point(points[0]), aeroway="aerodrome", icao="XXSP")
+        airport = self.airports(pieces + [aerodrome])["XXSP"]
+        self.assertEqual(len(airport["runways"]), 1)
+        runway = airport["runways"][0]
+        self.assertEqual(runway["designators"], "09/27")                     # no L or R for one pavement
+        self.assertAlmostEqual(runway["length_m"]["value"], 3000, delta=5)
+        self.assertEqual(runway["osm"], "way/1")
+        self.assertTrue(any("end to end" in n for n in runway["notes"]))
+        # Pieces that carry the same ref join too, and the order they are listed in does not matter.
+        tagged = [feature(f.get("osm"), f["geometry"], aeroway="runway", ref="09/27") for f in pieces[:2]]
+        again = self.airports(list(reversed(tagged)) + [aerodrome])["XXSP"]["runways"]
+        self.assertEqual([(r["designators"], r["osm"]) for r in again], [("09/27", "way/1")])
+        self.assertEqual(again[0]["ends"][0]["designator"]["status"], "observed")
+        # Different refs, or a gap, stay two runways.
+        other = [pieces[0], feature("way/2", pieces[1]["geometry"], aeroway="runway", ref="09/27")]
+        self.assertEqual(len(self.airports(other + [aerodrome])["XXSP"]["runways"]), 2)
+
+    def test_no_parallel_letters_closer_than_a_runway_width(self):
+        start = self.HERE
+        twice = [feature("way/1", path(start, offset(*start, 1500, 90)), aeroway="runway"),
+                 feature("way/2", path(offset(*start, 20, 0), offset(*offset(*start, 20, 0), 1500, 90)),
+                         aeroway="runway"),
+                 feature("node/9", point(start), aeroway="aerodrome", icao="XXTW")]
+        runways = self.airports(twice)["XXTW"]["runways"]
+        self.assertEqual([r["designators"] for r in runways], ["09/27", "09/27"])
+        self.assertTrue(all("one runway width" in " ".join(r["notes"]) for r in runways))
+        apart = [twice[0], feature("way/2", path(offset(*start, 300, 0), offset(*offset(*start, 300, 0), 1500, 90)),
+                                   aeroway="runway"), twice[2]]
+        self.assertEqual(sorted(r["designators"] for r in self.airports(apart)["XXTW"]["runways"]),
+                         ["09L/27R", "09R/27L"])
+
+    def test_area_runway_length_is_measured_in_metres(self):
+        centre = (20.0, 70.0)
+        a, b = offset(*centre, 1500, 45), offset(*centre, 1500, 225)
+        corners = [offset(*a, 22.5, 135), offset(*a, 22.5, 315), offset(*b, 22.5, 315), offset(*b, 22.5, 135)]
+        features = [feature("way/1", polygon(*corners), aeroway="runway", ref="05/23"),
+                    feature("node/2", point(centre), aeroway="aerodrome", icao="XXAR")]
+        runway = self.airports(features)["XXAR"]["runways"][0]
+        self.assertAlmostEqual(runway["length_m"]["value"], 3000, delta=15)
+        self.assertEqual(runway["ends"][0]["runway_end"]["status"], "derived")
+
+    def test_read_margin_is_metric_and_ways_crossing_the_box_are_kept(self):
+        north, east = read_bounds((20.0, 55.0, 20.05, 55.05), 10.0)[3], read_bounds((20.0, 55.0, 20.05, 55.05), 10.0)[2]
+        self.assertAlmostEqual((north - 55.05) * METRES_PER_DEGREE_LAT, 15000, delta=1)
+        self.assertAlmostEqual((east - 20.05) * metres_per_degree_lon(55.05), 15000, delta=1)
+        m = Map()
+        m.node(20.05 + 9500 / metres_per_degree_lon(55.025), 55.025, aeroway="aerodrome", icao="XXEA", name="East")
+        result = discover(m.path(), box(20.0, 55.0, 20.05, 55.05), dict(near_km=10))
+        self.assertEqual([a["id"] for a in result["airports"]], ["XXEA"])
+        # A runway whose first node is far from the box but which crosses it.
+        crossing = Map()
+        crossing.way([(0.0, 0.1), (0.2, 0.1)], aeroway="runway", ref="09/27")
+        with tempfile.TemporaryDirectory() as folder:
+            pbf = Path(folder) / "crossing.pbf"
+            write_pbf(crossing, pbf)
+            kept = features_from_pbf(pbf, (0.099, 0.0, 0.101, 0.2))
+            self.assertEqual([f["osm"] for f in kept], ["way/3"])
+
+    def test_a_point_aerodrome_does_not_collect_what_is_nearby(self):
+        node = self.HERE
+        features = [
+            feature("node/1", point(node), aeroway="aerodrome", icao="XXPT", name="Point Field"),
+            feature("way/2", path(node, offset(*node, 800, 90)), aeroway="runway"),
+            feature("node/3", point(offset(*node, 400, 0)), amenity="fuel"),                      # a petrol station
+            feature("way/4", square(offset(*node, 300, 180), 20), building="hangar"),             # a farm hangar
+            feature("way/5", square(offset(*node, 40, 180), 20), aeroway="hangar"),               # an airport hangar
+            feature("way/6", path(offset(*node, 500, 270), offset(*node, 700, 270)), barrier="fence"),
+            feature("node/7", point(offset(*node, 20, 0)), amenity="fuel", fuel__jet_a1="yes"),   # aviation fuel
+            feature("node/8", point(offset(*node, 700, 0)), aeroway="helipad"),                   # a hospital helipad
+            feature("way/9", square(offset(*node, 700, 0), 200), amenity="hospital", name="Pine Hospital"),
+        ]
+        found = self.airports(features)
+        coverage = {r["id"]: r for r in find_airports(features)["report"]["airports"]}["XXPT"]["coverage"]
+        self.assertEqual(coverage["fuel"]["count"], 1)
+        self.assertEqual(coverage["hangars"]["count"], 1)
+        self.assertEqual(coverage["perimeter_fence"]["count"], 0)
+        self.assertNotIn("helipads", coverage)
+        pad = found["local-node-8"]
+        self.assertEqual(pad["kind"]["value"], "heliport")
+        self.assertEqual(pad["name"]["value"], "Pine Hospital")
+        # Inside a mapped aerodrome area, an ordinary petrol station and hangar do count.
+        ground = [feature("way/1", square(node, 1000), aeroway="aerodrome", icao="XXGR"),
+                  feature("node/2", point(offset(*node, 100, 0)), amenity="fuel"),
+                  feature("way/3", square(offset(*node, 200, 90), 20), building="hangar")]
+        coverage = find_airports(ground)["report"]["airports"][0]["coverage"]
+        self.assertEqual((coverage["fuel"]["count"], coverage["hangars"]["count"]), (1, 1))
+
+    def test_an_osm_airport_beyond_the_near_distance_is_a_gateway_that_keeps_its_identity(self):
+        far = offset(*self.HERE, 20000, 90)
+        features = [feature("node/1", point(far), aeroway="aerodrome", icao="XXOS", name="Outside Field"),
+                    feature("way/2", path(far, offset(*far, 1200, 0)), aeroway="runway", ref="36/18")]
+        rows = dict(airports=[oa_airport("XXOS", far)])
+        result = find_airports(features, rows, area=[0.09, 0.09, 0.11, 0.11], near_km=10, ourairports_radius_km=30)
+        self.assertEqual([(a["id"], a["geometry"], a["name"]["value"]) for a in result["airports"]],
+                         [("XXOS", "osm_outside_area", "Outside Field")])
+        self.assertEqual(result["airports"][0]["runways"][0]["designators"], "18/36")
+        self.assertEqual(result["report"]["summary"]["gateways"], 1)
+        self.assertEqual(result["report"]["summary"]["outside_area"], 0)
+        beyond = find_airports(features, rows, area=[0.09, 0.09, 0.11, 0.11], near_km=10, ourairports_radius_km=15)
+        self.assertEqual((beyond["airports"], beyond["report"]["summary"]["outside_area"]), ([], 1))
+
+    def test_negative_elevation_and_surface_reading(self):
+        features = [feature("node/1", point(self.HERE), aeroway="aerodrome", icao="XXLO", ele="-3"),
+                    feature("way/2", path(self.HERE, offset(*self.HERE, 900, 90)), aeroway="runway", surface="paved"),
+                    feature("way/3", path(offset(*self.HERE, 500, 0), offset(*offset(*self.HERE, 500, 0), 900, 90)),
+                            aeroway="runway", surface="grass")]
+        airport = self.airports(features)["XXLO"]
+        self.assertEqual(airport["elevation_m"]["value"], -3.0)
+        by_osm = {r["osm"]: r["surface"] for r in airport["runways"]}
+        self.assertEqual(by_osm["way/2"]["value"], "asphalt")
+        self.assertEqual(by_osm["way/2"]["status"], "derived")                 # paved is read as asphalt
+        self.assertIn("surface=paved", by_osm["way/2"]["source"])
+        self.assertEqual(by_osm["way/3"]["status"], "observed")
+        coverage = find_airports(features)["report"]["airports"][0]["coverage"]["runways"]["detail"]
+        self.assertEqual(coverage["with_surface"], 2)
+
+    def test_bad_geometry_never_raises(self):
+        good = [feature("node/10", point(self.HERE), aeroway="aerodrome", icao="XXOK")]
+        bad = [
+            feature("way/1", dict(type="Foo"), aeroway="aerodrome"),
+            feature("way/2", dict(type="Polygon", coordinates=[]), aeroway="aerodrome"),
+            feature("way/3", dict(type="Polygon", coordinates=[[[0, 0], [1, 1]]]), aeroway="aerodrome"),
+            feature("way/4", polygon((0.0, 0.0), (0.02, 0.02), (0.02, 0.0), (0.0, 0.02)), aeroway="aerodrome",
+                    icao="XXBT"),                                                                  # a bow tie
+            feature("way/5", point((float("nan"), 0.1)), aeroway="aerodrome"),
+            dict(osm="way/6", tags=dict(aeroway="aerodrome"), geometry=None),
+        ]
+        for order in (bad + good, good + bad):
+            result = find_airports(order, None)
+            self.assertIn("XXOK", by_id(result))
+            self.assertEqual([s["osm"] for s in result["report"]["skipped"]], ["way/1", "way/2", "way/3", "way/5", "way/6"])
+            self.assertEqual(result["report"]["summary"]["skipped_features"], 5)
+        self.assertIn("XXBT", by_id(find_airports(bad + good, None)))            # the bow tie is repaired
+        self.assertEqual(find_airports(bad[:3], None, area=AREA)["airports"], [])
+        m = Map()                                                               # a relation whose ways are missing
+        relation = ET.SubElement(m.root, "relation", id="900")
+        ET.SubElement(relation, "member", type="way", ref="12345", role="outer")
+        for k, v in (("type", "multipolygon"), ("aeroway", "aerodrome")):
+            ET.SubElement(relation, "tag", k=k, v=v)
+        self.assertEqual(features_from_xml(m.path()), [])
+
+    def test_ourairports_idents_with_a_suffix_and_rows_without_coordinates(self):
+        start = self.HERE
+        finish = offset(*start, 1500, 150)
+        features = [feature("node/1", point(start), aeroway="aerodrome", icao="XXSF"),
+                    feature("way/2", path(start, finish), aeroway="runway", ref="15/33")]
+        rows = dict(airports=[oa_airport("XXSF", start)], runways=[oa_runway("30", "XXSF", "15H", "33H", start, finish)])
+        airport = self.airports(features, rows)["XXSF"]
+        self.assertEqual([(r["designators"], r["ourairports"]) for r in airport["runways"]], [("15/33", "30")])
+        # With no map runway, the register's idents are kept as they are written.
+        only = self.airports([feature("node/1", point(start), aeroway="aerodrome", icao="XXSF")], rows)["XXSF"]
+        self.assertEqual(only["runways"][0]["designators"], "15H/33H")
+        # A row without coordinates still pairs by code.
+        blank = oa_airport("XXSF", start, latitude_deg="", longitude_deg="", elevation_ft="100")
+        found = self.airports(features[:1], dict(airports=[blank]), area=AREA)
+        self.assertEqual(found["XXSF"]["ourairports"]["match"], "icao")
+        self.assertEqual(found["XXSF"]["elevation_m"]["value"], 30.5)
+        self.assertEqual(len(found), 1)
+
+    def test_closed_aerodromes_are_listed_not_found(self):
+        features = [feature("node/1", point(self.HERE), aeroway="aerodrome", icao="XXDU", disused="yes"),
+                    feature("node/2", point(offset(*self.HERE, 5000, 0)), disused__aeroway="aerodrome", name="Old Strip"),
+                    feature("node/3", point(offset(*self.HERE, 9000, 0)), aeroway="aerodrome", icao="XXOP")]
+        result = find_airports(features, None)
+        self.assertEqual(list(by_id(result)), ["XXOP"])
+        self.assertEqual([c["osm"] for c in result["report"]["closed"]], ["node/1", "node/2"])
+        self.assertEqual(result["report"]["summary"]["closed"], 2)
+
+    def test_missing_runways_table_is_a_warning(self):
+        with tempfile.TemporaryDirectory() as folder:
+            write_tables(Path(folder))
+            (Path(folder) / "runways.csv").unlink()
+            tables = read_ourairports(folder)
+            self.assertEqual(tables["runways"], [])
+            self.assertIn("runways.csv", tables["warnings"][0])
+            result = discover(fictional_map().path(), box(*AREA), ourairports=Path(folder))
+            self.assertIn("runways.csv", result["inputs"]["ourairports"]["warnings"][0])
 
 
 def write_tables(folder):
