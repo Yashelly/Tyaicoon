@@ -1793,7 +1793,8 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
   const advertising = createOutdoorAdvertising({project: frame.project, render: () => render()});
   const signs = createBusinessSigns({project: frame.project, mode: signsMode(globalThis.location?.search, globalThis.__deviceProfile)});
   // Airfield lights (airfield-lights.js): one point layer for every loaded leaf, lit by the clock's night.
-  const airfield = createAirfieldLights({scene, manifest, project: frame.project, render: () => render(), profile: globalThis.__deviceProfile});
+  const airfield = createAirfieldLights({scene, manifest, project: frame.project, render: () => render(), profile: globalThis.__deviceProfile,
+    elevation: (x, z) => model.elevation(x, z)});
   // Pre-upload and pre-compile before a tile is shown (setRenderer gives the renderer; until then tiles show
   // as soon as they are built).
   let gpu = null;

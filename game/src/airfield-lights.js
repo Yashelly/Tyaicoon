@@ -248,8 +248,13 @@ void main() {
 }`;
 
 // The layer of a streamed scene: add and remove tile records as they arrive and leave (tiles.js onChange), setNight
-// from the clock, one Points object in `scene`. Leaf tiles only: a parent keeps no lights.
-export function createAirfieldLights({scene, manifest, project, render = () => {}, profile = null, search}) {
+// from the clock, one Points object in `scene`. The lights of the leaf tiles come and go with them (a parent keeps
+// none); the far set of each airfield (`manifest.airfield_lights.far`: PAPI, thresholds, approach lights, every edge
+// light, every 2nd centre line and 3rd taxiway edge light) is in the manifest and always there, and the leaf tiles
+// carry only the rows not in it. `elevation(x, z)` is the model's ground height, for the far set, whose tiles may
+// be parents (or not loaded) when it is drawn.
+const FAR = 'far';
+export function createAirfieldLights({scene, manifest, project, render = () => {}, profile = null, search, elevation = null}) {
   const legend = manifest?.airfield_lights;
   const cap = lightBudget(search, profile);
   const tiles = new Map();
@@ -287,6 +292,7 @@ export function createAirfieldLights({scene, manifest, project, render = () => {
     uniforms.viewportHeight.value = target ? target.height : renderer.getDrawingBufferSize(size).y;
   };
   scene.add(points);
+  const far = legend.far?.length ? legend.far : null;
   let night = 0, pending = false, drawn = 0, total = 0;     // `drawn` is what the last rebuild wrote
   // Tiles arrive in bursts: one rebuild after them, before the next frame (three.js uploads the attributes when it
   // collects the frame's objects, before onBeforeRender, so a rebuild there would show a frame late, or never in a
@@ -297,7 +303,12 @@ export function createAirfieldLights({scene, manifest, project, render = () => {
     pending = true;
     queueMicrotask(() => { pending = false; rebuild(); render(); });
   }
+  function placeFar() {
+    if (!far) return;
+    tiles.set(FAR, lightArrays(far, legend.columns, project, (x, z) => (elevation ? elevation(x, z) ?? 0 : 0)));
+  }
   function rebuild() {
+    placeFar();
     const ordered = [...tiles.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, tile]) => tile);
     drawn = mergeLights(ordered, cap, buffers);
     geometry.setDrawRange(0, drawn);
@@ -308,11 +319,12 @@ export function createAirfieldLights({scene, manifest, project, render = () => {
       attribute.addUpdateRange(0, width * drawn);
     }
   }
-  const refresh = () => { points.visible = night > NIGHT_ON[0] / 2 && tiles.size > 0; };
+  const refresh = () => { points.visible = night > NIGHT_ON[0] / 2 && (tiles.size > 0 || Boolean(far)); };
+  if (far) schedule();                                      // the far set is there from the start
   const rowsOf = record => record.render?.airfield_lights ?? record.render?.manifest?.airfield_lights?.rows;
   return {
     add(record) {
-      if (record.entry?.parent || tiles.has(record.key)) return;
+      if (record.entry?.parent || record.key === FAR || tiles.has(record.key)) return;
       const rows = rowsOf(record);
       if (!rows?.length) return;
       const {elevation} = record.result ?? {};
@@ -335,7 +347,8 @@ export function createAirfieldLights({scene, manifest, project, render = () => {
       uniforms.night.value = value;
       refresh();
     },
-    stats: () => ({enabled: true, loaded: total, tiles: tiles.size, drawn, cap, drawCalls: points.visible ? 1 : 0, night}),
+    stats: () => ({enabled: true, loaded: total + (far?.length ?? 0), tiles: tiles.size - (tiles.has(FAR) ? 1 : 0), far: far?.length ?? 0,
+      drawn, cap, drawCalls: points.visible ? 1 : 0, night}),
     dispose() {
       scene.remove(points);
       geometry.dispose();

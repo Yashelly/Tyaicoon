@@ -1096,6 +1096,18 @@ def export(
         light_meta = light_meta or {k: v for k, v in layer.items() if k != "rows"}
         for row in layer["rows"]:
             light_rows.setdefault(row[0], row)
+    far_rows, far_report = [], []
+    if light_rows:
+        # Windows that overlap light the same fixture twice, under ids that may differ: one row per fixture. Each airfield
+        # keeps a thinned far set in the manifest, always loaded; the tiles carry the other rows (airfield_lights.py).
+        from .airfield_lights import dedupe_rows, far_set
+
+        deduped = dedupe_rows(light_rows.values())
+        far_rows, tile_rows, far_report = far_set(deduped)
+        light_rows = {row[0]: row for row in deduped}
+        tile_light_rows = {row[0]: row for row in tile_rows}
+    else:
+        tile_light_rows = {}
     for feature in margin_streets or []:
         if feature["id"] in seen["geography"]:
             continue
@@ -1325,8 +1337,8 @@ def export(
                 tiles[cell]["sources"][source.lattice.index] += 0
 
     # Airfield lights: a row belongs to the square it stands in, if the area has that square.
-    for identifier in sorted(light_rows):
-        row = light_rows[identifier]
+    for identifier in sorted(tile_light_rows):
+        row = tile_light_rows[identifier]
         cell = frame.cell(row[1], row[2])
         if cell in tiles:
             tiles[cell]["lights"].append(row)
@@ -1628,8 +1640,10 @@ def export(
     if hydro:
         manifest["hydrography"] = hydro
     if light_meta:
-        manifest["airfield_lights"] = dict(light_meta, count=len(light_rows),
-                                           unplaced=len(unplaced["airfield_lights"]))
+        far_bytes = len(encode(far_rows)) - 1 if far_rows else 0
+        manifest["airfield_lights"] = dict(light_meta, count=len(light_rows), far=far_rows, farBytes=far_bytes,
+                                           farGzipBytes=len(gzip.compress(encode(far_rows), 9, mtime=0)) if far_rows else 0,
+                                           farAirfields=far_report, unplaced=len(unplaced["airfield_lights"]))
     if city_fountains is not None:
         manifest["fountains"] = city_fountains
         manifest["fountain_views"] = city_fountain_views or []
@@ -1959,6 +1973,9 @@ def reassemble_rows(directory):
         for layer in ROW_LAYERS:
             for row in render.get(layer) or []:
                 rows.setdefault(layer, {})[row[0]] = row
+    for layer in ROW_LAYERS:                      # the far set of an airfield is in the manifest, not in a tile
+        for row in (manifest.get(layer) or {}).get("far") or []:
+            rows.setdefault(layer, {})[row[0]] = row
     if "unplaced" in manifest:
         unplaced = json.loads((Path(directory) / manifest["unplaced"]["file"]).read_text())
         for layer in ROW_LAYERS:
@@ -2229,8 +2246,16 @@ def summary(manifest, out=None):
     if lights := manifest.get("airfield_lights"):
         owners = sum(1 for t in tiles if t["counts"].get("airfield_lights"))
         lost = lights.get("unplaced")
-        lines.append(f"airfield lights: {lights['count']} rows in {owners} tiles"
+        lines.append(f"airfield lights: {lights['count']} rows, {len(lights.get('far', ()))} in the far set "
+                     f"({lights.get('farBytes', 0)} bytes, {lights.get('farGzipBytes', 0)} gzip, in scene.json) and "
+                     f"{lights['count'] - len(lights.get('far', ()))} in {owners} tiles"
                      + (f", {lost} outside every tile (not drawn by the game)" if lost else ""))
+        from .airfield_lights import FAR_MAX_ROWS
+
+        for n, field in enumerate(lights.get("farAirfields", ()), 1):
+            if field["step"] > 1 or field["over"]:
+                lines.append(f"airfield {n} far set: {field['rows']} of {field['of']} rows, thinned to step {field['step']}"
+                             + (" and still over the cap" if field["over"] else "") + f" (cap {FAR_MAX_ROWS})")
     return "\n".join(lines)
 
 

@@ -105,6 +105,10 @@ def verify_manifest(directory, data, original=None, *, check_facts=True, validat
         props = checked_file(directory, tile["props"])
         if original is not None:
             merge_tile(render, props, sections, architecture, rows)
+    if original is not None:
+        for name in ROW_LAYERS:                   # the far set of an airfield is in the manifest, not in a tile
+            for row in (data.get(name) or {}).get("far") or []:
+                rows.setdefault(name, {})[row[0]] = row
     if data.get("unplaced"):
         unplaced = checked_file(directory, data["unplaced"]["file"])
         if original is not None:

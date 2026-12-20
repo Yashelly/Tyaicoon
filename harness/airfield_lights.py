@@ -780,6 +780,115 @@ def encode(lights, wgs84):
     return rows
 
 
+# ------------------------------------------------------------------------------------------------ far set
+# The lights an airfield keeps when the game shows its leaf tiles as parents: PAPI, threshold and runway end rows and
+# approach lights whole, every runway edge light, every 2nd centre line light, every 3rd taxiway edge light; the
+# touchdown zone and the taxiway centre line stay with the leaf tiles. At most FAR_MAX_ROWS rows per airfield: above that
+# the strides of the thinned kinds grow (FAR_STRIDES times the step, approach lights half as fast) and the report says so.
+FAR_MAX_ROWS = 600
+FAR_STRIDES = {"rwe": 1, "rwc": 2, "txe": 3}
+FAR_WHOLE = ("rwt", "als", "papi")
+FAR_CLUSTER_M = 2500.0               # rows within this chain of one another are one airfield
+FAR_MAX_STEP = 64
+DEDUPE_M = 1.0                       # lights of one kind this close are one fixture (windows that overlap)
+_COLUMN = {name: i for i, name in enumerate(COLUMNS)}
+
+
+def _frame(rows):
+    """Local metres of rows [id, lon, lat, ...]: a function (lon, lat) -> (x, y) at the mean latitude."""
+    lat0 = sum(r[2] for r in rows) / len(rows) if rows else 0.0
+    kx = 111320.0 * math.cos(math.radians(lat0))
+    return lambda lon, lat: (lon * kx, lat * 110574.0)
+
+
+def dedupe_rows(rows):
+    """The light rows of windows that overlap, one row per fixture: rows of one kind within DEDUPE_M of each other are
+    one light, the one with the better position status (Observed first) and the lowest id stays. Sorted by id."""
+    rows = list(rows)
+    if not rows:
+        return []
+    xy = _frame(rows)
+    grid, kept = {}, []
+    for row in sorted(rows, key=lambda r: (r[_COLUMN["status"]], str(r[0]))):
+        x, y = xy(row[1], row[2])
+        cx, cy, kind = math.floor(x / DEDUPE_M), math.floor(y / DEDUPE_M), row[_COLUMN["kind"]]
+        if any(math.hypot(x - ox, y - oy) <= DEDUPE_M for i in (-1, 0, 1) for j in (-1, 0, 1)
+               for ox, oy in grid.get((kind, cx + i, cy + j), ())):
+            continue
+        grid.setdefault((kind, cx, cy), []).append((x, y))
+        kept.append(row)
+    return sorted(kept, key=lambda r: str(r[0]))
+
+
+def _clusters(rows, xy):
+    """Group rows into airfields: rows chained within FAR_CLUSTER_M of each other (a grid of that cell size)."""
+    parent = {}
+
+    def find(a):
+        while parent.setdefault(a, a) != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    cells = {}
+    for i, row in enumerate(rows):
+        x, y = xy(row[1], row[2])
+        cells.setdefault((math.floor(x / FAR_CLUSTER_M), math.floor(y / FAR_CLUSTER_M)), []).append(i)
+    for (cx, cy), members in cells.items():
+        find((cx, cy))
+        for i in (-1, 0, 1):
+            for j in (-1, 0, 1):
+                if (cx + i, cy + j) in cells:
+                    parent[find((cx, cy))] = find((cx + i, cy + j))
+    groups = {}
+    for (cx, cy), members in cells.items():
+        groups.setdefault(find((cx, cy)), []).extend(members)
+    return [sorted(members) for _, members in sorted(groups.items(), key=lambda kv: min(kv[1]))]
+
+
+def _pick(rows, members, xy, step):
+    """Indexes into `rows` kept in the far set at thinning step `step` (1 is the standard set)."""
+    keep, lines = set(), {}
+    for i in members:
+        row = rows[i]
+        kind = KINDS[row[_COLUMN["kind"]]]
+        if kind in FAR_WHOLE and not (kind == "als" and step > 2):
+            keep.add(i)
+        elif kind in FAR_STRIDES or kind == "als":
+            x, y = xy(row[1], row[2])
+            b = math.radians(row[_COLUMN["bearing"]])
+            along, lateral = x * math.sin(b) + y * math.cos(b), -x * math.cos(b) + y * math.sin(b)
+            lines.setdefault((kind, round(row[_COLUMN["bearing"]] / 5.0) % 72, math.floor(lateral / 20.0)), []).append(
+                (along, str(row[0]), i))
+    for (kind, _, _), line in lines.items():
+        stride = max(1, step - 1) if kind == "als" else FAR_STRIDES[kind] * step
+        line.sort()
+        keep.update(i for n, (_, _, i) in enumerate(line) if n % stride == 0 or n == len(line) - 1)
+    return keep
+
+
+def far_set(rows, cap=FAR_MAX_ROWS):
+    """Split light rows into the far set (always loaded) and the rest (carried by the leaf tiles): (far, rest, report).
+    One far set per airfield (rows chained within FAR_CLUSTER_M), at most `cap` rows each: above it the thinned kinds
+    are thinned further, step by step, and `report` lists the airfields: {rows, step, over} (`over` when PAPI,
+    threshold and approach lights alone exceed the cap)."""
+    rows = sorted(rows, key=lambda r: str(r[0]))
+    if not rows:
+        return [], [], []
+    xy = _frame(rows)
+    keep, report = set(), []
+    for members in _clusters(rows, xy):
+        step = 1
+        picked = _pick(rows, members, xy, step)
+        while len(picked) > cap and step < FAR_MAX_STEP:
+            step += 1
+            picked = _pick(rows, members, xy, step)
+        keep |= picked
+        report.append(dict(rows=len(picked), step=step, of=len(members), over=len(picked) > cap))
+    far = [row for i, row in enumerate(rows) if i in keep]
+    return far, [row for i, row in enumerate(rows) if i not in keep], report
+
+
 def lights_enabled(config):
     """Whether the `airfield.lights` key leaves the lights on: absent or true, 1; false and 0 turn them off."""
     value = config.get("lights", True)

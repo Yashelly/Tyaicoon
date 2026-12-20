@@ -219,7 +219,7 @@ test('the layer is one Points object that follows the clock and the tiles', asyn
   assert.equal(points.visible, true);
   points.onBeforeRender({getRenderTarget: () => null, getDrawingBufferSize: v => v.set(1920, 1080)});
   assert.equal(points.material.uniforms.viewportHeight.value, 1080);
-  assert.deepEqual(layer.stats(), {enabled: true, loaded: 3, tiles: 2, drawn: 3, cap: 4000, drawCalls: 1, night: 1});
+  assert.deepEqual(layer.stats(), {enabled: true, loaded: 3, tiles: 2, far: 0, drawn: 3, cap: 4000, drawCalls: 1, night: 1});
   assert.equal(points.geometry.drawRange.count, 3);
   assert.deepEqual([...points.geometry.getAttribute('aSpec').array.subarray(0, 6)], [0, 0, 0, 0, PAPI_KIND, 3]);
   layer.remove(record('1,0', []));
@@ -253,6 +253,32 @@ test('a light stands on the terrain the game draws, whatever the tile origin', a
   await tick();
   const y = layer.object.geometry.getAttribute('position').array[1];
   assert.ok(Math.abs(y - (0.5 + 0.45)) < 1e-4, `y ${y}`);        // 10 % of 5 m, plus the height of an edge light
+});
+
+test('the far set is drawn from the start, stands on the model ground, and leaf rows add to it without repeating it', async () => {
+  const far = [row('papi-n1-x0', 10, 0, 'papi', 0, NONE, WHITE, 3.5), row('rwe-n1', 0, 20, 'rwe', 0, WHITE, WHITE)];
+  const scene = new THREE.Scene();
+  let renders = 0;
+  const layer = createAirfieldLights({scene, manifest: {airfield_lights: {columns: COLUMNS, far}}, project, search: '',
+    render: () => { renders++; }, elevation: (x, z) => 0.1 * x});
+  layer.setNight(1);
+  assert.equal(layer.object.visible, true);                       // no leaf tile has loaded
+  await tick();
+  assert.equal(renders, 1);
+  assert.deepEqual(layer.stats(), {enabled: true, loaded: 2, tiles: 0, far: 2, drawn: 2, cap: 12000, drawCalls: 1, night: 1});
+  const position = layer.object.geometry.getAttribute('position').array;
+  assert.ok(Math.abs(position[1] - (1.0 + 1.0)) < 1e-4, `y ${position[1]}`);   // 10 % of 10 m plus the unit's height
+  layer.add(record('1,0', [row('tdz-1', 5, 5, 'tdz', 0, NONE, WHITE)]));         // the leaf rows are the rest of the set
+  layer.add({...record('far', [row('x', 0, 0, 'rwe', 0, 1, 1)])});                // a tile can not be called 'far'
+  await tick();
+  assert.equal(layer.stats().drawn, 3);
+  assert.equal(layer.stats().drawCalls, 1);
+  layer.remove(record('1,0', []));                                                // a leaf leaves, the far set stays
+  await tick();
+  assert.equal(layer.stats().drawn, 2);
+  assert.equal(layer.object.geometry.drawRange.count, 2);
+  layer.setNight(0);
+  assert.equal(layer.object.visible, false);                                      // off by day, far set included
 });
 
 test('a scene without lights, a budget of 0 and a v1 scene', async () => {
