@@ -4,6 +4,11 @@
 // and kept: a pattern list of a few hundred entries, not the thousands of trips.
 
 export const metresBetween = (lon0, lat0, lon1, lat1) => Math.hypot((lon1 - lon0) * 111320 * Math.cos((lat0 + lat1) / 2 * Math.PI / 180), (lat1 - lat0) * 110574);
+// A departure as the stop board writes it: the scheduled time, or with a live delay the predicted time and then the
+// scheduled one ("14:08 (sched. 14:05)"); "(live)" when the prediction is the scheduled time; "14:05 cancelled" for a
+// trip the operator cancelled or that skips this stop.
+export const departureTime = d => d.cancelled ? `${d.time} cancelled` : d.expected == null ? d.time :
+  d.expected === d.time ? `${d.time} (live)` : `${d.expected} (sched. ${d.time})`;
 export const clockText = seconds => { const s = Math.floor(((seconds % 86400) + 86400) % 86400 / 60); return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
 const byRoute = (a, b) => String(a).localeCompare(String(b), 'en', {numeric: true});
 
@@ -34,7 +39,11 @@ export function createTransitLookup(data) {
     return named.length ? named : close;
   }
   // {routes: [{route, mode, shapes: [shape keys], destinations}], next: [{route, time, destination, seconds}]} at `seconds` of the day.
-  function atStop(name, lon, lat, seconds, limit = 4, platformId = null) {
+  // delayOf(tripId) -> {delay, reported, predicted, cancelled, skipped} | null (transit-live.js): a departure with a live
+  // delay also carries `expected`
+  // (its predicted time, as text) and `expectedSeconds`, `delay` and `reported`; it counts while its predicted time is to
+  // come, so a late bus whose scheduled time has passed is still on the board. Departures are in predicted order.
+  function atStop(name, lon, lat, seconds, limit = 4, platformId = null, delayOf = null) {
     build();
     // The card's route counts refer to one platform. Keep departures and route highlights on that same platform.
     const ids = platformId != null && Object.hasOwn(data.stops, platformId) ? [String(platformId)] : idsAt(name, lon, lat);
@@ -49,15 +58,24 @@ export function createTransitLookup(data) {
           entry.destinations.add(trip[3]);
           if (index < pattern.stops.length - 1) {
             const at = trip[5][index * 2 + 1];
-            if (at >= seconds) departures.push({
+            // Only a trip within the hour can still be late enough to matter; most are not asked about at all.
+            const live = delayOf && at >= seconds - 3600 && at <= seconds + 7200 ? delayOf(trip[0]) : null;
+            // Cancelled by the operator, or not calling at this stop (a skipped stop): kept on the board at its scheduled
+            // time and marked, so the passenger sees the bus is not coming.
+            const cancelled = Boolean(live?.cancelled || live?.skipped?.includes(String(id)));
+            const delay = !cancelled && Number.isFinite(live?.delay) ? live.delay : null;
+            const expected = at + (delay ?? 0);
+            if (cancelled ? at >= seconds : expected >= seconds) departures.push({
               route: trip[1], mode: trip[2], seconds: at, destination: trip[3],
               platform: id, index, shape: pattern.shape, tripId: trip[0],
+              ...(delay != null ? {expectedSeconds: expected, delay, reported: live.reported, predicted: Boolean(live.predicted)} : {}),
+              ...(cancelled ? {cancelled: true} : {}),
             });
           }
         }
       }
     }
-    departures.sort((a, b) => a.seconds - b.seconds);
+    departures.sort((a, b) => (a.expectedSeconds ?? a.seconds) - (b.expectedSeconds ?? b.seconds));
     const seen = new Set();
     const next = [];
     for (const d of departures) {
@@ -65,7 +83,7 @@ export function createTransitLookup(data) {
       const key = [d.mode, d.route, d.seconds, d.destination].join('/');
       if (seen.has(key)) continue;
       seen.add(key);
-      next.push({...d, time: clockText(d.seconds)});
+      next.push({...d, time: clockText(d.seconds), ...(d.expectedSeconds != null ? {expected: clockText(d.expectedSeconds)} : {})});
     }
     return {
       ids,
