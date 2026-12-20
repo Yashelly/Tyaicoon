@@ -191,15 +191,43 @@ def _dashes(line, dash, gap, width, start=0.0, end=None):
     return pieces
 
 
+def _parts(geometry):
+    """The LineStrings of a line result (a LineString, or the parts of a MultiLineString) of MIN_PIECE_M or more. A
+    parallel offset of a way that bends slightly can come back in parts, and every part is paint."""
+    parts = getattr(geometry, "geoms", [geometry])
+    return [g for g in parts if g.geom_type == "LineString" and g.length >= MIN_PIECE_M]
+
+
 def _offset_stripe(line, offset, width, start, end):
-    # The distance is positive for either side: a negative one with "right" would land on the left again.
-    if line.length < MIN_PIECE_M:
+    """A stripe `width` wide that follows `line` between two distances, `offset` m to its left (negative: right). Used
+    along a whole way; a short stripe on a bent way is a `_chord_stripe`. The offset of the stretch can come back in
+    parts, and each part is drawn (the distance is positive for either side: a negative one with "right" would land on
+    the left again)."""
+    piece = _piece(line, start, end)
+    if piece is None:
         return []
-    side = line.parallel_offset(abs(offset), "left" if offset > 0 else "right")
-    if side.is_empty or side.geom_type != "LineString":
+    side = piece.parallel_offset(abs(offset), "left" if offset > 0 else "right")
+    return [part.buffer(width / 2, cap_style="flat") for part in _parts(side)]
+
+
+def _chord_stripe(line, offset, width, start, end):
+    """A rectangle `width` wide on the straight chord between the points of `line` at two distances, `offset` m to the
+    left of it (negative: right). The two sides of a centre line are mirror images by construction, so a way that bends
+    slightly gets symmetric paint, and nothing depends on a parallel offset coming back in one piece."""
+    start, end = max(0.0, start), min(line.length, end)
+    if end - start < MIN_PIECE_M:
         return []
-    piece = _piece(side, start, min(end, side.length))
-    return [] if piece is None else [piece.buffer(width / 2, cap_style="flat")]
+    a, b = line.interpolate(start), line.interpolate(end)
+    return _end_stripe((a.x, a.y), _unit(b.x - a.x, b.y - a.y), offset, width, 0.0, math.hypot(b.x - a.x, b.y - a.y))
+
+
+def _end_stripe(origin, along, offset, width, v0, v1):
+    """A rectangle `width` wide from v0 to v1 m along the direction `along` from `origin`, `offset` m to the left of it
+    (negative: right)."""
+    left = (-along[1], along[0])
+    corners = [(origin[0] + along[0] * v + left[0] * u, origin[1] + along[1] * v + left[1] * u)
+               for v, u in ((v0, offset - width / 2), (v1, offset - width / 2), (v1, offset + width / 2), (v0, offset + width / 2))]
+    return [Polygon(corners)]
 
 
 def _edge_offset(runway_width, line_width):
@@ -207,24 +235,24 @@ def _edge_offset(runway_width, line_width):
     return runway_width / 2 - .55 - line_width / 2
 
 
-def _threshold(line, width_m, at_start, shift=0.0):
+def _threshold(line, width_m, at_start, shift=0.0, facing=None):
     """Threshold bars: 8 + 8 stripes of 1.8 m at 1.8 m spacing, 30 m long, 6 m in from the threshold (Annex 14), which
-    is the runway end moved `shift` m along the runway for a displaced threshold."""
+    is the runway end moved `shift` m along the runway for a displaced threshold. The bars stand on a straight chord
+    from the threshold in the direction `facing` (default: the heading over the first or last HEADING_SPAN_M, the
+    direction of the designation), so a way that bends slightly near its end gets the same bars on both sides."""
     bars = []
     length = line.length
     first, last = THRESHOLD_FIRST_M + shift, THRESHOLD_FIRST_M + THRESHOLD_LENGTH_M + shift
-    s0, s1 = (first, last) if at_start else (length - last, length - first)
-    piece = _piece(line, s0, s1)
-    if piece is None:
+    if _piece(line, *((first, last) if at_start else (length - last, length - first))) is None:
         return []
+    threshold = line.interpolate(shift if at_start else length - shift)
+    along = facing or _facing(line, at_start)
     for k in range(8):
         for sign in (1, -1):
             off = sign * (3.0 + 1.8 * 2 * k + .9)
             if off * sign > width_m / 2 - 3:
                 continue
-            side = piece.parallel_offset(abs(off), "left" if sign > 0 else "right")
-            if not side.is_empty and side.geom_type == "LineString":
-                bars.append(side.buffer(.9, cap_style="flat"))
+            bars += _end_stripe((threshold.x, threshold.y), along, off, 1.8, THRESHOLD_FIRST_M, THRESHOLD_FIRST_M + THRESHOLD_LENGTH_M)
     return bars
 
 
@@ -349,7 +377,7 @@ def _rectangles(line, pieces, half_gap, width, runway_width, count=1, between=0.
             for i in range(count):
                 start = inner + i * (width + between)
                 if start + width <= limit + 1e-9:
-                    out += _offset_stripe(line, sign * (start + width / 2), width, s0, s1)
+                    out += _chord_stripe(line, sign * (start + width / 2), width, s0, s1)
     return out
 
 
@@ -876,7 +904,7 @@ def airfield_surfaces(context, document, to_metric, holding=None):
             white += _offset_stripe(line, _edge_offset(width, white_width), white_width, 0, length)
             white += _offset_stripe(line, -_edge_offset(width, white_width), white_width, 0, length)
             if usable >= 2 * (THRESHOLD_FIRST_M + THRESHOLD_LENGTH_M):                    # the two sets of bars must not overlap
-                white += _threshold(line, width, True, shifts[0]) + _threshold(line, width, False, shifts[1])
+                white += _threshold(line, width, True, shifts[0], facing[0]) + _threshold(line, width, False, shifts[1], facing[1])
             paint("markings", "ICAO Annex 14 centre line, side stripes and threshold bars", white, key=key)
             if designation:
                 paint("designators", f"ICAO Annex 14 5.2.2 runway designation from ref={tags.get('ref')}: {names[0]}/{names[1]}, "
