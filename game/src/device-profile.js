@@ -43,6 +43,7 @@ export const PROFILES = Object.freeze({
     vehicleNearCapacity: 64,          // cars drawn as full models (nearest first)
     vehicleFarCapacity: 512,          // cars drawn as far boxes, per body family
     transitNearCapacity: 16,          // scheduled vehicles drawn as full models; farther ones as far boxes
+    liveTransitMinInterval: 0,        // live vehicle positions polled at most this often (s; 0: the scene's interval)
     leanTiles: false,                 // drop CPU copies only Survey reads (height-mode colours)
     traffic: true,                    // road traffic simulation and vehicles
     transit: true,                    // scheduled public transport
@@ -58,6 +59,7 @@ export const PROFILES = Object.freeze({
   }),
   low: Object.freeze({
     name: 'low',
+    liveTransitMinInterval: 30,
     pixelRatioMax: 1.5,
     loadRadius: Object.freeze({min: 1200, perDistance: 3, max: 4000}),
     // ?detailRadius=short (main.js): with the city massing drawn, the detailed tiles only near the camera and no HLOD
@@ -100,6 +102,7 @@ export const PROFILES = Object.freeze({
   }),
   minimal: Object.freeze({
     name: 'minimal',
+    liveTransitMinInterval: 30,
     pixelRatioMax: 1,
     loadRadius: Object.freeze({min: 800, perDistance: 2, max: 2500}),
     massingDetail: Object.freeze({loadRadius: Object.freeze({min: 600, perDistance: 1, max: 1200}), maxParentLevel: 0}),

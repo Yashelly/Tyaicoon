@@ -2588,6 +2588,11 @@ async function loadViewer(data, baseUrl) {
       // paths when the lane simulation is off.
       follow:profile.transitFollow!==false && new URLSearchParams(location.search).get('transitFollow')!=='0',
       trafficDisplayTime:()=>traffic?.displayTime(clock.seconds()),
+      // Live vehicle positions where the scene has a feed (scene.liveTransit.realtime): with ?live=1, or by default where
+      // the area sets realtime.onByDefault; ?live=0 keeps the timetable (docs/LIVE_TRANSIT.md, limits).
+      realtime:(()=>{const ask=new URLSearchParams(location.search).get('live'),feed=data.liveTransit?.realtime;
+        return feed && (ask==='1' || (ask!=='0' && feed.onByDefault===true)) ? feed : null;})(),
+      liveMinInterval:profile.liveTransitMinInterval ?? 0,
 
       roads:streaming.v1Scene ? sceneFeatures('geography') : () => sceneFeatures('geography'),camera,controls,clock}).catch(error => {
         if (!deferFleet) throw error;
@@ -2790,7 +2795,7 @@ async function loadViewer(data, baseUrl) {
   };
 
   if (perfFlags.enabled) window.__viewer.debug = {camera, controls, streaming, render, renderer, THREE, scene, cascades,
-    farTraffic: () => farTraffic?.stats() ?? null, massing:()=>massing,intro:()=>introRun?.stats()??null, traffic:{simulation:operatingTraffic,snapshot:()=>traffic?.snapshot()??[],cost:()=>({...roadCost}),recordDrawn:on=>traffic?.recordDrawn?.(on),drawn:()=>traffic?.drawn?.()??[],busFootprints:()=>scheduled?.footprints()??[],transitStats:()=>scheduled?.stats?.(),transitState:id=>scheduled?.stateOf?.(id),transitTrips:()=>scheduled?.trips?.()??[],seconds:()=>clock?.seconds(),
+    farTraffic: () => farTraffic?.stats() ?? null, massing:()=>massing,intro:()=>introRun?.stats()??null, traffic:{simulation:operatingTraffic,snapshot:()=>traffic?.snapshot()??[],cost:()=>({...roadCost}),recordDrawn:on=>traffic?.recordDrawn?.(on),drawn:()=>traffic?.drawn?.()??[],busFootprints:()=>scheduled?.footprints()??[],transitStats:()=>scheduled?.stats?.(),transitState:id=>scheduled?.stateOf?.(id),transitTrips:()=>scheduled?.trips?.()??[],transitLive:()=>{const l=scheduled?.live;return l?{active:l.active,matched:l.matched.size,error:l.error?String(l.error):null,drawn:scheduled.stats?.()}:null},seconds:()=>clock?.seconds(),
     // Draw distance from the camera per kind (check-vehicle-continuity.mjs measures pops inside it).
     drawDistance:kind=>kind==='car' ? traffic?.drawDistance?.() ?? profile.vehicleDrawMetres : Math.min(profile.vehicleDrawMetres,scene.fog?.far ?? Infinity)}};
 
