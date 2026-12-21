@@ -68,6 +68,7 @@ import './style.css';
 import {citySettings} from './city-settings.js';
 import {dressTheSeason} from './foliage.js';
 import {followSeasons} from './season.js';
+import {followSnowReports, snowSettings} from './snow-report.js';
 import {onWeatherChange} from './weather.js';
 import {installSnow} from './snow.js';
 
@@ -348,6 +349,8 @@ function creditsFor(data) {
   const mapCredits = element('map-credits');
   if (!citySettings.staticAttribution) mapCredits.replaceChildren();
   const sources = [...(data.sources ?? [])];
+  const snow = data.experience?.weather?.snow;
+  if (snow?.url) sources.push({name: 'Snow cover reports', url: snow.source ?? snow.url, license: snow.attribution ?? ''});
   const imagery = data.base?.ground_imagery?.source;
   if (imagery) {
     const url = imagery.license_evidence ?? imagery.url;
@@ -1119,6 +1122,9 @@ async function loadViewer(data, baseUrl) {
   streaming.onVisualChange(render);
   const clock = startClock(clockData,scene,renderer,cascades,hemisphere,lighting,model,render,streaming.advertising,streaming.airfield,showDate);
   if (clock) citySettings.clockReady?.({clock, sceneUrl, surveyMode});
+  // Live snow on the ground where the scene names a snow feed (experience.weather.snow, docs/WEATHER.md); survey mode
+  // and pinned views keep the calendar.
+  if (!surveyMode) followSnowReports({settings: snowSettings(data.experience), params, clock});
   let fleetPreview, scheduled, displayBodies=[];
   // Aircraft and paint are optional. A scene without a timetable requests no flight modules.
   let flights=null,flightError=null,journey=null;

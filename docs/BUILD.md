@@ -474,6 +474,8 @@ The [game](../game/README.md#seasons) starts spring on March 15, summer on June 
 }
 ```
 
+To show the snow really lying on the ground, add a [live snow feed](WEATHER.md#enable-it) under `experience.weather.snow`: the feed's address, the weather stations to try in order and how long a reading stays valid.
+
 For scheduled service, add this object to the area. Use a GTFS ZIP with the text files at its root. Set a service day included in the feed and provide its source and terms.
 
 ```json

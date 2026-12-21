@@ -125,7 +125,9 @@ The cover follows the day, stretched to the length of each season in the calenda
 
 Conifers stay as they are. Each tree keeps its own turn and colour at every visit, from its id. `?snow=0.4` pins the cover on any day.
 
-A host can import `setWeather` from [weather.js](src/weather.js) and call `setWeather({snow: 0.25})` for thin cover. The value is clamped to 0–1 and stays in effect until the next update or season change, even with the clock paused.
+A host can import `setWeather` from [weather.js](src/weather.js) and call `setWeather({snow: 0.25})` for thin cover. The value is clamped to 0–1 and stays in effect until the next update or season change, even with the clock paused. `clearWeather()` returns to the calendar, and `weatherReport()` tells whether a report is shown.
+
+A city with a [live snow feed](../docs/WEATHER.md) shows the snow observed on the ground today. A reading from a nearby weather station replaces the calendar's cover while it is valid and the clock is live. `?weather=calendar` keeps the calendar.
 
 At 0.25, snow covers roughly a quarter of level ground in soft-edged white patches. Roofs follow the sun: the side turned from it whitens first and thaws last, and steep roofs shed sooner. Raise the cover and the same patches grow. Zoom out and unresolved patches blend into the average cover. Cleared roads stay clear and ice forms evenly on water.
 
