@@ -135,16 +135,19 @@ export const modelled = (report, name) => report?.[name]?.modelled ?? report?.so
 // What is falling now. `precipitation.rate` is the average over its `period` (often the preceding hour), so it can be
 // 0 while rain has just started, and above 0 after the sky has cleared. The conditions word describes the moment of
 // its time, so it decides whenever the report has one, and its own `type`, `intensity` and `shower` say exactly what
-// falls, whatever the total. Without those, the precipitation's type refines the kind when there was a total of the
-// same family. Only without conditions does a positive rate count as falling. Returns {falling, type, intensity, shower, by} where
+// falls, whatever the total. Without those, the precipitation's type, intensity and showers are borrowed only from a
+// total of the same kind (never rain details for snow falling now, nor the reverse). Only without conditions does a positive rate count as falling. Returns {falling, type, intensity, shower, by} where
 // `by` is the field that decided, or null when the report says nothing either way.
 export function fallingNow(report) {
   const conditions = report?.conditions?.value, precipitation = report?.precipitation;
   if (conditions) {
     if (!FALLING.includes(conditions)) return {falling: false, by: 'conditions'};
-    const now = report.conditions, total = precipitation?.rate > 0 ? precipitation : null;
-    const type = now.type ?? (total?.type && sameKind(total.type, conditions) ? total.type :
-      conditions === 'thunderstorm' ? 'rain' : conditions);
+    const now = report.conditions;
+    // The interval's total speaks for now only when it fell as the same kind: a rain shower an hour ago says
+    // nothing about how hard the snow falls now, nor whether it comes in showers.
+    const total = precipitation?.rate > 0 && precipitation.type && sameKind(precipitation.type, conditions) &&
+      (!now.type || (KIND[now.type] ?? now.type) === (KIND[precipitation.type] ?? precipitation.type)) ? precipitation : null;
+    const type = now.type ?? total?.type ?? (conditions === 'thunderstorm' ? 'rain' : conditions);
     const exact = now.type || now.intensity || typeof now.shower === 'boolean';
     return {falling: true, type, ...detail(exact ? now : total ?? {}), by: 'conditions'};
   }
