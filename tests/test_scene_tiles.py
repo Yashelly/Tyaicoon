@@ -400,6 +400,25 @@ class VariantLook(unittest.TestCase):
         self.assertNotIn("roof_plan", render["properties"])
         self.assertEqual(tiles.merge_feature(render, rest), feature)
 
+    def test_roof_fixtures_render_but_their_reference_stays_in_the_inspection_record(self):
+        reference = dict(name="Test aerial survey", url="https://example.org/survey")
+        fabric = dict(family="panel", roof="flat", roof_fixtures=[[-3, 1, 2, 1, 30], [3, -1, 1, 0.4, -15]])
+        feature = dict(id="way/4", properties=dict(fabric=dict(fabric, roof_fixture_reference=reference)))
+        render, rest = tiles.split_feature("buildings", feature)
+        self.assertEqual(render["properties"]["fabric"], fabric)
+        self.assertEqual(rest["properties"]["fabric"], dict(roof_fixture_reference=reference))
+        self.assertEqual(tiles.merge_feature(render, rest), feature)
+
+    def test_inspection_only_roof_plan_still_blocks_derived_roof_details(self):
+        for colour in ({}, dict(roof_color="#5b646d")):
+            with self.subTest(colour=colour):
+                fabric = dict(family="panel", roof="flat", roof_fixtures=[[0, 0, 2, 1, 45]], **colour)
+                plan = dict(evidence="Reviewed separately")
+                feature = dict(id="way/5", properties=dict(fabric=fabric, roof_plan=plan))
+                render, rest = tiles.split_feature("buildings", feature)
+                self.assertEqual(render["properties"], dict(fabric=dict(family="panel", roof="flat")))
+                self.assertEqual(tiles.merge_feature(render, rest), feature)
+
     def test_panel_finishes_reach_the_renderer_without_changing_the_structural_fact(self):
         fabric = dict(family="panel-loggia", roof="flat", wall_finish="plaster",
                       wall_color="#e6ddcc", gable_color="#ad6247", balcony_color="#e5ddc8", entrance_color="#d2a856")

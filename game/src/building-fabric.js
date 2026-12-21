@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import {panelBlock, panelBays} from './panel-blocks.js';
 import {dormantFacadeTint} from './visible-ruins.js';
 import {derivedRoofColor, mappedColor, renderedTones, wallOf} from './fabric-materials.js';
-import {fabricRoof} from './fabric-roofs.js';
+import {fabricRoof, roofFixtures} from './fabric-roofs.js';
 import {entryIndexAt, entryTriangles} from './feature-ranges.js';
 import {weldEntries, simplifyEntries, simplifierReady} from './geometry-optimize.js';
 
@@ -214,7 +214,19 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
       vertex(p, flat ? y - cap * 0.6 : y, u / 2.4, v / 2.4, roofColor);
     }
   }
-  if ((plant || stack) && (plant ? 3.3 : 0.82) >= dropBelow) {
+  const fixtures = plant && dropBelow <= 5 && fabric.roof_fixtures && roofFixtures(fabric.roof_fixtures, rings);
+  if (fixtures) {
+    // Keep these in the roof batch for the same material and seasonal pass.
+    // Only the footprints are supplied. Fit the caps within the existing relief.
+    const body = new THREE.Color('#89908e'), lid = new THREE.Color('#e7e9e9');
+    const bottom = eave - cap * .6;
+    for (const {corners, width, depth} of fixtures) {
+      if (roofGrid || width < dropBelow) continue;
+      const top = eave + Math.min(.8, depth * .6);
+      corners.forEach((p, i) => quad(p, corners[(i + 1) % 4], bottom, bottom, top, top, body));
+      for (const i of [0, 1, 2, 0, 2, 3]) vertex(corners[i], top, 0, 0, lid);
+    }
+  } else if ((plant || stack) && (plant ? 3.3 : 0.82) >= dropBelow) {
     // The incircle stays inside a single roof triangle, including on courtyard footprints.
     const across = new THREE.Vector2(-axis.y, axis.x);
     const w = plant ? 1.65 : 0.41, d = plant ? 0.85 : 0.32;

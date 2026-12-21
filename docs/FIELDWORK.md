@@ -71,6 +71,11 @@ Follow the [water guide](WATER.md) before placing buildings and bridges. Check b
 
 ## 3. Decide what makes the place recognisable
 
+For flat roofs, can you distinguish repeated equipment from paint, glare and shadows?
+Check an aligned, dated overhead image and review both a top view and the usual camera angle.
+If the evidence supports only a layout, use [estimated footprints](SCENES.md) in
+`fabric.roof_fixtures`. Keep the source in the inspection record and leave uncertain roofs alone.
+
 ```sh
 ./city survey ../study/area.json --out ../study/survey
 ./city municipal discover survey "market" --builds ../study

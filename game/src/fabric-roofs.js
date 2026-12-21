@@ -699,3 +699,53 @@ export function fabricRoof(shape, name, height, {minGrid = 0, mergeCells = true,
   }
   return {rings, faces, faceSamples, ends, rise, axis: frame.axis, aboveEave, surfaceNormal, interior, clearance};
 }
+
+export function validRoofFixtureRows(rows) {
+  if (!Array.isArray(rows) || !rows.length || rows.length > 48) return false;
+  for (const row of rows) {
+    if (!Array.isArray(row) || row.length !== 5) return false;
+    for (const value of row) if (!Number.isFinite(value)) return false;
+    const [, , width, depth] = row;
+    if (depth < .4 || width < depth || width > 5) return false;
+  }
+  return true;
+}
+
+// A separating edge of either convex polygon rules out contact. A ring segment
+// is a two-point polygon, so the same test catches even a hole inside a unit.
+function touches(a, b) {
+  const separates = (poly, other) => poly.some((p, i) => {
+    const q = poly[(i + 1) % poly.length];
+    return other.every(r => signedArea(p, q, r) < -1e-8);
+  });
+  return !separates(a, b) && !separates(b, a);
+}
+
+// Offsets are east and north in the footprint plane. Validate the entire set
+// before any distance filtering so a change of detail cannot change its validity.
+export function roofFixtures(rows, rings) {
+  if (!validRoofFixtureRows(rows)) return null;
+  const origin = new THREE.Box2().setFromPoints(rings[0]).getCenter(new THREE.Vector2());
+  const fixtures = [];
+  for (const [east, north, width, depth, angle] of rows) {
+    const centre = new THREE.Vector2(origin.x + east, origin.y + north);
+    const radians = THREE.MathUtils.degToRad(angle);
+    const axis = new THREE.Vector2(Math.cos(radians), Math.sin(radians));
+    const across = new THREE.Vector2(-axis.y, axis.x);
+    const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([u, v]) =>
+      centre.clone().addScaledVector(axis, u * width / 2).addScaledVector(across, v * depth / 2));
+    const bounds = new THREE.Box2().setFromPoints(corners);
+    for (const [i, ring] of rings.entries()) {
+      if (insidePolygon(centre, ring) !== (i === 0)) return null;
+      for (let j = 0; j < ring.length; j++) {
+        const p = ring[j], q = ring[(j + 1) % ring.length];
+        if (Math.max(p.x, q.x) < bounds.min.x || Math.min(p.x, q.x) > bounds.max.x ||
+          Math.max(p.y, q.y) < bounds.min.y || Math.min(p.y, q.y) > bounds.max.y) continue;
+        if (touches(corners, [p, q])) return null;
+      }
+    }
+    if (fixtures.some(other => bounds.intersectsBox(other.bounds) && touches(corners, other.corners))) return null;
+    fixtures.push({corners, bounds, width, depth});
+  }
+  return fixtures;
+}

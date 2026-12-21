@@ -62,6 +62,7 @@ RENDER_ALLOWLIST = {
         # What a city variant or the city defaults chose for the look: building-fabric.js reads them in the detailed view.
         "fabric.wall_color",
         "fabric.roof_color",
+        "fabric.roof_fixtures",
         "fabric.gable_color",
         "fabric.balcony_color",
         "fabric.entrance_color",
@@ -287,11 +288,14 @@ def split_feature(section, feature):
     ):
         tree = GEOGRAPHY_NAMED_TREE
     render_props, rest_props = split(props, tree)
-    # A plan with only survey metadata disappears from the render tile. Keep a
-    # competing tint out too, so both renderers still use the same fallback.
-    if (section == "buildings" and "roof_plan" in rest_props and "roof_plan" not in render_props
-            and "roof_color" in (render_props.get("fabric") or {})):
-        rest_props.setdefault("fabric", {})["roof_color"] = render_props["fabric"].pop("roof_color")
+    # A metadata-only plan disappears from the render tile. Omit the derived
+    # details it would have suppressed, so the tile matches the full scene.
+    if section == "buildings" and "roof_plan" in rest_props and "roof_plan" not in render_props:
+        fabric = render_props.get("fabric")
+        if isinstance(fabric, dict):
+            for key in ("roof_color", "roof_fixtures"):
+                if key in fabric:
+                    rest_props.setdefault("fabric", {})[key] = fabric.pop(key)
     render = {k: feature[k] for k in FEATURE_TOP if k in feature}
     render["properties"] = render_props
     rest = {k: v for k, v in feature.items() if k not in FEATURE_TOP and k != "properties"}
