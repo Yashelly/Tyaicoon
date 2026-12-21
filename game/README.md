@@ -21,6 +21,8 @@ Open [the harbor](http://127.0.0.1:8000/?time=13:30&speed=1). The clock is local
 
 ## Flights in motion
 
+[Fly to another city](../docs/CITY-CARD.md) in opted-in builds. Click a runway or parking stand, check the destination address and select an airport. Escape cancels a departure. Skip flight goes straight to the other site. After touchdown the camera pulls back and returns control to you.
+
 [Replay a service day](../docs/FLIGHT-DAY.md) from the city clock. In Now mode a configured [passenger board](../docs/FLIGHT-DAY.md#optional-dated-passenger-board) updates movement times. Open Flight board near the airport or select an aircraft to compare plan and status. Run `npm run build:flights` here for the fictional practice field, with approach, landing, take-off, lighting and apron cameras.
 
 ## Aircraft gallery
