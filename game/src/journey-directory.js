@@ -14,9 +14,22 @@ function validSite(play) {
   return !url.hostname.split('.').some(s=>s.startsWith('xn--')) && url.href===play && url.hostname.length<=253 && !/\.(localhost|local|internal|home\.arpa)$/.test(url.hostname);
 }
 export function readCard(card) {
-  if(card?.version!==1||!cityId(card.id)||!label(card.name,80)||!validSite(card.play)||
+  if(card?.version===2) {
+    const {gateways=[],airports=[]}=card;
+    if(!Array.isArray(gateways)||gateways.length>128||!Array.isArray(airports)||!(gateways.length+airports.length))
+      throw Error('Invalid gateway list');
+    const seen=new Set();
+    for(const g of gateways) {
+      if(!['train','bus','ship'].includes(g?.mode)||!label(g.code,24)||!/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(g.code)||
+          !label(g.name,100)||!coordinate(g.lat,90)||!coordinate(g.lon,180)||seen.has(g.mode+':'+g.code))
+        throw Error('Invalid gateway');
+      seen.add(g.mode+':'+g.code);
+    }
+    card={...card,airports};
+  }
+  if(![1,2].includes(card?.version)||!cityId(card.id)||!label(card.name,80)||!validSite(card.play)||
      typeof card.engine!=='string'||!/^[a-f0-9]{7,40}$/.test(card.engine)||
-     !Array.isArray(card.airports)||!card.airports.length||card.airports.length>32) throw Error('Invalid city card');
+     !Array.isArray(card.airports)||(card.version===1&&!card.airports.length)||card.airports.length>32) throw Error('Invalid city card');
   const codes=new Set();
   for(const a of card.airports) {
     if(!icao(a?.icao)||codes.has(a.icao)||!label(a.name,100)||!coordinate(a.lat,90)||!coordinate(a.lon,180)||
@@ -26,14 +39,17 @@ export function readCard(card) {
   return card;
 }
 export function readIndex(index) {
-  if(index?.version!==1||!Array.isArray(index.cities)||index.cities.length>1000) throw Error('Unsupported directory');
+  if(![1,2].includes(index?.version)||!Array.isArray(index.cities)||index.cities.length>1000) throw Error('Unsupported directory');
   const ids=new Set(),sites=new Set();
-  for(const city of index.cities) {
-    readCard(city);
+  const flights=[];
+  for(const row of index.cities) {
+    const city=readCard(row);
+    if(index.version===1 && city.version!==1) throw Error('Unexpected card version');
     if(ids.has(city.id)||sites.has(city.play)) throw Error('Ambiguous city');
     ids.add(city.id); sites.add(city.play);
+    if(city.airports.length) flights.push(city);
   }
-  return index.cities;
+  return flights;
 }
 export function course(a,b) {
   const rad=Math.PI/180,lon=(b.lon-a.lon)*rad,x=a.lat*rad,y=b.lat*rad;

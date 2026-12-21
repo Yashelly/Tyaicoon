@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 from harness.airfield_network import pack_airfield
-from harness.city_card import MAX_INDEX_BYTES, validate_card
+from harness.city_card import MAX_INDEX_BYTES, snapshot, validate_card
 from harness.context import ROOT
 
 REVISION = "0123456789abcdef0123456789abcdef01234567"
@@ -128,3 +128,49 @@ class CityCard(unittest.TestCase):
         ):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 validate_card(bad)
+
+    def test_gateway_modes_and_versions(self):
+        gateway = {"mode": "train", "code": "COAST-1", "name": "Fictional Station", "lat": 53.1, "lon": -3.2}
+        for mode in ("train", "bus", "ship"):
+            item = {**gateway, "mode": mode}
+            for airports in (None, [], [AIRPORT]):
+                entry = card(version=2, gateways=[item])
+                if airports is None:
+                    del entry["airports"]
+                else:
+                    entry["airports"] = airports
+                validate_card(entry)
+        validate_card(card(version=2, gateways=[gateway, {**gateway, "mode": "bus"}]))
+        for changes in ({"mode": "air"}, {"code": "lt-vno"}, {"code": "A--B"}, {"code": "A" * 25},
+                        {"name": ""}, {"name": "A" * 101}, {"lat": True}, {"lon": float("nan")},
+                        {"lat": 91}, {"extra": 1}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                validate_card(card(version=2, gateways=[{**gateway, **changes}]))
+        for entry in (card(version=2, airports=[], gateways=[]), card(gateways=[gateway]),
+                      card(version=2, gateways=[gateway, gateway]),
+                      card(version=2, gateways=[{**gateway, "code": str(n)} for n in range(129)])):
+            with self.assertRaises(ValueError):
+                validate_card(entry)
+        with self.assertRaises(ValueError):
+            snapshot({"version": 1, "cities": [card(version=2, gateways=[gateway])]}, card())
+
+    def test_station_only_export_and_legacy_projection(self):
+        gateway = {"mode": "train", "code": "COAST-1", "name": "Fictional Station", "lat": 53.1, "lon": -3.2}
+        station = card(version=2, id="station", play="https://example.org/station/", gateways=[gateway])
+        del station["airports"]
+        mixed = card(version=2, id="mixed", play="https://example.org/mixed/", gateways=[gateway])
+        old = card(id="old", play="https://example.org/old/")
+        self.write(self.config, {"travel": {"id": "fictional-harbor", "name": "Fictional Harbor",
+                                           "play": TRAVEL["play"], "gateways": [gateway]}})
+        self.write(self.scene, {"version": 3})
+        self.write(self.index, {"version": 2, "cities": [station, mixed, old]})
+        self.export()
+        self.assertNotIn("airports", json.loads((self.output / "city.json").read_text()))
+        legacy = json.loads((self.output / "cities.json").read_text())
+        self.assertEqual(legacy["version"], 1)
+        self.assertEqual([x["id"] for x in legacy["cities"]], ["mixed", "old"])
+        for entry in legacy["cities"]:
+            validate_card(entry)
+            self.assertNotIn("gateways", entry)
+        modern = json.loads((self.output / "index-v2.json").read_text())
+        self.assertEqual(modern["cities"], [mixed, old, station])

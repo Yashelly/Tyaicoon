@@ -88,3 +88,24 @@ test('selection must still match a live listing for both sites',async()=>{
     [a,{...b,airports:[gate('ZZBB')]}],[{...a,airports:[gate('ZZDD')]},b]]) assert.equal(await check(cities),null);
   assert.equal(await check(index.cities,false),null);
 });
+
+test('all combinations of air, rail, coach and ferry expose only usable flight routes',()=>{
+  const cities=[];
+  for(let mask=1;mask<16;mask++) {
+    const row={...card('city-'+mask),version:2};
+    const gateways=['train','bus','ship'].filter((_,i)=>mask&(2<<i))
+      .map(mode=>({mode,code:'CENTRAL',lat:1,lon:2,name:'Terminal'}));
+    if(gateways.length) row.gateways=gateways;
+    if(mask&1) row.airports=[gate('ZZAA')];
+    else delete row.airports;
+    cities.push(row);
+  }
+  const flights=readIndex({version:2,cities});
+  assert.equal(flights.length,8);
+  for(const row of cities) {
+    const home=readCard(row);
+    assert.equal(destinations(home,flights,'ZZAA').length,row.airports?7:0);
+  }
+  assert.throws(()=>readCard({...a,version:2,airports:[],gateways:[]}));
+  assert.throws(()=>readCard({...cities[1],gateways:[...cities[1].gateways,...cities[1].gateways]}));
+});

@@ -19,6 +19,8 @@ const cities=['east','west'].map((id,i)=>({
 const registry='https://raw.githubusercontent.com/shalenchanka/Tyaicoon-cities/published/index.json';
 const errors=[],visits=[];
 let listed=true;
+let allowArrival;
+const loading=new Promise(resolve=>{allowArrival=resolve;});
 const browser=await chromium.launch({channel:process.env.CHROME_CHANNEL||'chrome',
   args:process.platform==='darwin'?['--enable-gpu','--use-angle=metal','--ignore-gpu-blocklist']:
     ['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
@@ -34,7 +36,10 @@ try {
     if(!city) {errors.push(url.origin); return route.abort();}
     if(req.isNavigationRequest()) visits.push([req.method(),url.href,req.headers().referer]);
     if(url.pathname==='/city.json') return route.fulfill({json:city});
-    if(url.pathname==='/generated/harbor-tiles/scene.json') return route.fulfill({json:scene});
+    if(url.pathname==='/generated/harbor-tiles/scene.json') {
+      if(city===cities[1]) await loading;
+      return route.fulfill({json:scene});
+    }
     const dir=url.pathname.startsWith('/generated/harbor-tiles/')?root:site;
     const path=resolve(dir,url.pathname==='/'?'index.html':url.pathname.slice(1));
     if(!path.startsWith(dir+sep)) return route.abort();
@@ -57,13 +62,19 @@ try {
   await chip.click();
   await route.click();
   await page.waitForURL(/west\.example\.org/,{waitUntil:'domcontentloaded'});
+  await page.locator('#flight-transfer').waitFor();
+  assert.equal(await page.locator('#postcard-title').count(),0);
+  assert.deepEqual(await page.locator('#flight-transfer b').allTextContents(),['ZZZZ','ZZZZ']);
+  allowArrival();
   await page.locator('.trip-welcome').waitFor();
+  assert.equal(await page.locator('#flight-transfer').count(),0);
   assert.equal(page.url(),cities[1].play);
   assert.deepEqual(visits[1],['GET',cities[1].play+'?trip=1&fromCity=east&fromAirport=ZZZZ&toAirport=ZZZZ',undefined]);
   await chip.waitFor();
   await page.reload({waitUntil:'domcontentloaded'});
   await chip.waitFor();
   assert.equal(await page.locator('.trip-welcome').count(),0);
+  assert.equal(await page.locator('#flight-transfer').count(),0);
   assert.deepEqual(errors,[]);
   console.log('Passed removal, two origins, reduced motion, no referrer and clean reload.');
 } finally { await browser.close(); }

@@ -4,6 +4,9 @@ import {journeyPath} from './journey-path.js';
 import {flightNetwork} from './flight-frame.js';
 import {createAircraftLayer} from './aircraft.js';
 import {flightLamps} from './flight-lamps.js';
+import {citySettings} from './city-settings.js';
+import {showTransfer} from './journey-cover.js';
+import {arrivalCamera,chase,terminalView} from './journey-camera.js';
 import './journey.css';
 
 const code=a=>a.iata||a.icao;
@@ -18,6 +21,7 @@ const add=(parent,tag,text,cls)=>{
 export function onField(field,x,z) {
   // Keep the hit area close to mapped runways and parking, even for an
   // aerodrome whose reference point is in a grassy infield.
+  if(field.terminal && Math.hypot(field.terminal[0]-x,field.terminal[1]-z)<110) return true;
   if(field.stands?.some(s=>Math.hypot(s.stop[0]-x,s.stop[1]-z)<95)) return true;
   return field.runways.some(r=>{
     const [[a,b],[c,d]]=r.ends.map(end=>end.threshold);
@@ -45,6 +49,8 @@ function install({scene,controls,camera,model,data,frame,book,airports,arrival,r
   for(const a of airports) {
     const field=flightNetwork(data.airfield_network,a.icao,frame,data.terrain?.datum_m);
     field.terrainHeight=(x,z)=>model.elevation(x,z);
+    const terminal=citySettings.airportArrivals?.[a.icao]?.lookAt;
+    if(Array.isArray(terminal)&&terminal.length===2&&terminal.every(Number.isFinite)) field.terminal=model.project(terminal);
     fields.set(a,field);
   }
   const [west,south,east,north]=data.bbox;
@@ -119,7 +125,9 @@ function install({scene,controls,camera,model,data,frame,book,airports,arrival,r
       fleet=createAircraftLayer({capacity:1,lamps:flightLamps});
       const plane=fleet.createAircraft('A320','TYC','near');
       scene.add(fleet.group);
-      active={path,here,other,outbound,plane,fleet,prior:controls.pose(),enabled:controls.enabled,
+      const shot=citySettings.airportArrivals?.[here.icao];
+      const view=outbound?null:terminalView(fields.get(here),path.sample(path.duration),model,shot);
+      active={path,here,other,outbound,plane,fleet,view,prior:controls.pose(),enabled:controls.enabled,
         elapsed:0,last:null};
       controls.cancelMotion();
       controls.enabled=false;
@@ -140,8 +148,9 @@ function install({scene,controls,camera,model,data,frame,book,airports,arrival,r
       active.welcome=add(present,'div','','trip-welcome');
       active.welcome.setAttribute('role','status');
       active.welcome.hidden=true;
-      add(active.welcome,'small','Welcome to');
-      add(active.welcome,'strong',book.home.name);
+      add(active.welcome,'small',shot?.greeting||'Welcome to');
+      const name=add(active.welcome,'strong',book.home.name);
+      name.style.setProperty('--characters',Math.max(7,[...book.home.name].length));
       redraw();
     } catch(error) {
       console.warn('Journey unavailable',error);
@@ -170,12 +179,12 @@ function install({scene,controls,camera,model,data,frame,book,airports,arrival,r
         link.href=other.url.href;
         link.rel='noreferrer noopener';
         link.referrerPolicy='no-referrer';
+        showTransfer(other.url.searchParams);
         link.click();
       } else if(travel) open(here,'Connect to travel to another city.');
     } else {
-      const end=path.sample(path.duration);
-      controls.flyTo({target:{x:end.x,y:model.elevation(end.x,end.z),z:end.z},
-        distance:620,azimuth:-end.heading,polar:.85},{instant:true});
+      const map=trip.arrivalMap??arrivalCamera(path,Infinity,trip.view,model,camera.aspect,true).map;
+      controls.flyTo(map,{instant:true});
     }
     redraw();
   }
@@ -205,32 +214,41 @@ function install({scene,controls,camera,model,data,frame,book,airports,arrival,r
       }
       return;
     }
-    if(t.last!==null&&!document.hidden) t.elapsed+=Math.min(.15,Math.max(0,(time-t.last)/1000));
+    const dt=t.last===null||document.hidden?0:Math.min(.075,Math.max(0,(time-t.last)/1000));
+    t.elapsed+=dt;
     t.last=time;
     const {path,plane,fleet,outbound}=t;
-    const sec=reducedMotion?path.duration:t.elapsed;
-    if(sec>=path.duration && (outbound || t.elapsed>=(reducedMotion?1.5:path.duration+1.5))) {
+    const sec=reducedMotion?Infinity:t.elapsed;
+    const arrive=outbound?null:arrivalCamera(path,sec,t.view,model,camera.aspect,reducedMotion);
+    if(arrive) t.arrivalMap=arrive.map;
+    if(outbound?sec>=path.duration:t.elapsed>=(reducedMotion?1.5:arrive.finish)) {
       finish(true);
       return;
     }
     const p=path.sample(sec);
+    // Higher resolution ground can replace the initial profile during the
+    // approach. Reconcile only the last few metres without jolting the camera.
+    const agl=p.y-p.ground;
+    if(agl<35) {
+      const surface=model.elevation(p.x,p.z);
+      if(Number.isFinite(surface)) {
+        const correction=(surface-p.ground)*Math.min(1,(35-agl)/20);
+        t.offset=correction+((t.offset??correction)-correction)*Math.exp(-dt*15);
+        p.y+=t.offset;
+        p.ground+=t.offset;
+      }
+    }
     t.progress.value=Math.min(sec,path.duration);
     fleet.setNight(night);
     plane.setPose(p,p.heading,p.pitch,p.bank,p.gear,{navigation:true,beacon:true,landing:p.landing,
-      strobe:p.strobe,taxi:p.phase==='lineup',logo:night,ground:p.ground,grade:0,wash:night?.45:0});
-    fleet.setTime(sec);
-    const wide=outbound?0:Math.min(1,Math.max(0,(sec-6.7)/2.3));
-    const zoom=wide*wide*(3-2*wide);
-    const portrait=Math.max(1,Math.min(2,1/camera.aspect));
-    const distance=(80+Math.min(80,Math.max(0,p.y-p.ground)*.2))*portrait;
-    const yaw=p.heading+(outbound?1.12-.95*Math.min(1,sec/6):-.32)*(1-zoom);
-    const range=distance+(620*Math.sin(.85)-distance)*zoom;
-    const height=distance*.31+(620*Math.cos(.85)-distance*.31)*zoom;
-    controls.hold({position:{x:p.x-Math.sin(yaw)*range,y:p.y+height+3,z:p.z+Math.cos(yaw)*range},
-      heading:yaw,tilt:-Math.atan2(height,range)});
-    if(!outbound && sec>=7.35) {
-      t.welcome.hidden=false;
-      t.progress.parentElement.hidden=true;
+      strobe:p.strobe,taxi:p.phase==='lineup',logo:night,ground:p.ground,grade:0,wash:night ? .45 : 0});
+    fleet.setTime(Math.min(sec,path.duration));
+    controls.hold(arrive??chase(path,sec,p,true,camera.aspect));
+    if(arrive) {
+      t.welcome.hidden=arrive.welcome<=0;
+      t.welcome.style.opacity=arrive.welcome;
+      t.welcome.style.transform='translateY('+((1-arrive.welcome)*14)+'px)';
+      t.progress.parentElement.hidden=arrive.glide>.2;
     }
     redraw();
   }

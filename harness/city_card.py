@@ -12,7 +12,8 @@ from urllib.parse import urlsplit
 from .context import ROOT, write_bytes, write_json
 from .scene_tiles import resolve_scene
 
-TRAVEL_KEYS = {"id", "name", "play", "airports", "preview", "credits"}
+TRAVEL_KEYS = {"id", "name", "play", "airports", "gateways", "preview", "credits"}
+COMMON_KEYS = {"id", "name", "play"}
 CITY_ID = r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*"
 HOST_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 HOST_TLD = r"[a-z]{2,63}"
@@ -27,11 +28,6 @@ def _object(value, required, optional, label):
     if not isinstance(value, dict) or not required <= value.keys() or value.keys() - required - optional:
         raise ValueError(f"Invalid {label} fields")
     return value
-
-
-def _version(record, label):
-    if type(record["version"]) is not int or record["version"] != 1:
-        raise ValueError(f"{label}.version must be 1")
 
 
 def _pattern(value, pattern, label):
@@ -75,23 +71,51 @@ def _airport(value, label):
 
 def validate_card(card):
     label = "City card"
-    _object(card, (TRAVEL_KEYS - {"preview", "credits"}) | {"engine", "version"}, {"preview", "credits"}, label)
-    _version(card, label)
+    if not isinstance(card, dict) or type(card.get("version")) is not int or card["version"] not in (1, 2):
+        raise ValueError(f"{label}.version must be 1 or 2")
+    version = card["version"]
+    optional = {"preview", "credits"} | ({"airports", "gateways"} if version == 2 else set())
+    required = COMMON_KEYS | {"engine", "version"} | ({"airports"} if version == 1 else set())
+    _object(card, required, optional, label)
     _text(card["id"], 48, "city ID")
     _pattern(card["id"], CITY_ID, "city ID")
     label = f"City {card['id']}"
     _text(card["name"], 80, f"{label}.name")
     _url(card["play"], f"{label}.play", play=True)
     _pattern(card["engine"], r"[a-f0-9]{7,40}", f"{label}.engine")
-    if not isinstance(card["airports"], list) or not 1 <= len(card["airports"]) <= 32:
-        raise ValueError(f"{label}.airports must contain 1 to 32 airports")
+    airports = card.get("airports", [])
+    gateways = card.get("gateways", [])
+    minimum = 1 if version == 1 else 0
+    if not isinstance(airports, list) or not minimum <= len(airports) <= 32:
+        raise ValueError(f"{label}.airports must contain {minimum} to 32 airports")
+    if not isinstance(gateways, list) or len(gateways) > 128:
+        raise ValueError(f"{label}.gateways must contain up to 128 gateways")
+    if not airports and not gateways:
+        raise ValueError(f"{label} needs at least one airport or gateway")
     codes = set()
-    for number, airport in enumerate(card["airports"], 1):
+    for number, airport in enumerate(airports, 1):
         _airport(airport, f"{label} airport {number}")
         code = airport["icao"]
         if code in codes:
             raise ValueError(f"{label} repeats airport {code}")
         codes.add(code)
+    codes = set()
+    for number, gateway in enumerate(gateways, 1):
+        item = f"{label} gateway {number}"
+        _object(gateway, {"mode", "code", "name", "lat", "lon"}, set(), item)
+        if gateway["mode"] not in ("train", "bus", "ship"):
+            raise ValueError(f"Invalid {item}.mode")
+        _text(gateway["code"], 24, f"{item}.code")
+        _pattern(gateway["code"], r"[A-Z0-9]+(?:-[A-Z0-9]+)*", f"{item}.code")
+        _text(gateway["name"], 100, f"{item}.name")
+        for key, limit in (("lon", 180), ("lat", 90)):
+            coordinate = gateway[key]
+            if type(coordinate) not in (int, float) or not -limit <= coordinate <= limit:
+                raise ValueError(f"{item}.{key} must be a number from {-limit} to {limit}")
+        key = (gateway["mode"], gateway["code"])
+        if key in codes:
+            raise ValueError(f"{label} repeats gateway {key}")
+        codes.add(key)
     if "preview" in card:
         _url(card["preview"], f"{label}.preview")
     if "credits" in card:
@@ -100,12 +124,15 @@ def validate_card(card):
 
 def snapshot(index, card):
     _object(index, {"version", "cities"}, {"checkedAt"}, "Registry index")
-    _version(index, "Registry index")
+    if type(index["version"]) is not int or index["version"] not in (1, 2):
+        raise ValueError("Registry index.version must be 1 or 2")
     if not isinstance(index["cities"], list) or len(index["cities"]) > 1000:
         raise ValueError("Registry index.cities must be a list of at most 1,000 cities")
     ids, urls = set(), set()
     for entry in index["cities"]:
         validate_card(entry)
+        if index["version"] == 1 and entry["version"] != 1:
+            raise ValueError("Registry index v1 requires v1 cards")
         city, play = entry["id"], entry["play"]
         if city in ids:
             raise ValueError(f"Registry index repeats city {city}")
@@ -113,7 +140,7 @@ def snapshot(index, card):
             raise ValueError(f"Registry index repeats play URL {play}")
         ids.add(city)
         urls.add(play)
-    result = {"version": 1, "cities": sorted(index["cities"], key=lambda entry: entry["id"])}
+    result = {"version": index["version"], "cities": sorted(index["cities"], key=lambda entry: entry["id"])}
     if "checkedAt" in index:
         checked = index["checkedAt"]
         _pattern(checked, r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z",
@@ -126,6 +153,8 @@ def snapshot(index, card):
 def _check_scene(scene, airports):
     if not isinstance(scene, dict) or type(scene.get("version")) is not int or scene["version"] not in (1, 3):
         raise ValueError("Expected a version 1 scene or version 3 scene manifest")
+    if not airports:
+        return
     network = scene.get("airfield_network") or {}
     fields = network.get("airfields", []) if isinstance(network, dict) else None
     if not isinstance(fields, list):
@@ -209,17 +238,32 @@ def command(args):
     config = json.loads(args.config.read_text())
     if not isinstance(config, dict) or "travel" not in config:
         raise ValueError("City configuration needs a travel block to export a card")
-    travel = _object(config["travel"], TRAVEL_KEYS - {"preview", "credits"}, {"preview", "credits"}, "travel")
-    card = {"version": 1, **travel, "engine": _engine_revision() if args.engine is None else args.engine}
+    travel = _object(config["travel"], COMMON_KEYS, TRAVEL_KEYS - COMMON_KEYS, "travel")
+    revision = _engine_revision() if args.engine is None else args.engine
+    card = {"version": 2 if "gateways" in travel else 1, **travel, "engine": revision}
     validate_card(card)
     scene_path = resolve_scene(args.scene)
-    _check_scene(json.loads(scene_path.read_text()), card["airports"])
+    _check_scene(json.loads(scene_path.read_text()), card.get("airports", []))
     cities = snapshot(_read_index(args.index), card)
-    payload = (json.dumps(cities, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n").encode()
+    extended = card["version"] == 2 or cities["version"] == 2
+    legacy = {**cities, "version": 1, "cities": [
+        {key: value for key, value in entry.items() if key != "gateways"} | {"version": 1}
+        for entry in cities["cities"] if entry.get("airports")
+    ]}
+
+    def encode(value):
+        return (json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n").encode()
+
+    payload = encode(legacy)
+    modern = encode({**cities, "version": 2})
+    if extended and len(modern) > MAX_INDEX_BYTES:
+        raise ValueError("Registry snapshot exceeds 2,000,000 bytes")
     if len(payload) > MAX_INDEX_BYTES:
         raise ValueError("Registry snapshot exceeds 2,000,000 bytes")
 
     files = [(args.out / "city.json", card), (args.out / "cities.json", payload)]
+    if extended:
+        files.append((args.out / "index-v2.json", modern))
     if args.entry is not None:
         files.append((args.entry / f"{card['id']}.json", card))
     inputs = {path.resolve() for path in (args.config, scene_path, args.index)}

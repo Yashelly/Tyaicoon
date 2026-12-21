@@ -79,6 +79,7 @@ const reviewColor = new THREE.Color('#d6336c');
 const facadeEvidenceColor = fabric => fabric?.review ? reviewColor : evidenceColors[fabric?.evidence] ?? evidenceColors.Estimated;
 const travelEnabled = import.meta.env.VITE_CITY_TRAVEL === '1';
 const ticket = travelEnabled ? consumeTicket(new URL(location.href), history) : null;
+const revealCity = () => element('flight-transfer')?.dispatchEvent(new Event('ready'));
 const params = new URLSearchParams(location.search);
 const sceneUrl = params.get('scene') || import.meta.env.VITE_DEFAULT_SCENE || citySettings.scene;
 const mapStatus = element('scene-status');
@@ -1244,6 +1245,7 @@ async function loadViewer(data, baseUrl) {
     loadSteps.push({step: 'Playable', ms: Math.round(performance.now())});
     if (surveyMode) return;
     mapStatus.hidden = true;
+    if (!travel || !ticket) revealCity();
     mapStatus.classList.remove('status-corner');
   });
   // After the other listeners of the same event have added their objects (stops, fleet, lighting).
@@ -2524,7 +2526,7 @@ async function loadViewer(data, baseUrl) {
       select:()=>selectMesh(null),reducedMotion,redraw:render});
     journey.arrive();
     render();
-  }).catch(error=>console.warn('Airport unavailable',error));
+  }).catch(error=>console.warn('Airport unavailable',error)).finally(revealCity);
   if (introFlag) {
     introState ??= prepareIntro({data, baseUrl, params, project: model.project, builder: streaming.builder});
     if (introState) introRun = startIntro(introState, {scene, camera, controls, streaming, getMassing: () => massing, homePose, render,
@@ -3039,6 +3041,7 @@ try {
   }
 } catch (error) {
   console.error(error);
+  revealCity();
   window.__postcard?.end(false);
   sceneFailed(error);
   statusStep.textContent = `${surveyMode ? 'Could not open the city survey.' : 'Could not open the city.'} ${error.message}`;

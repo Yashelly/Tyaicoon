@@ -98,6 +98,70 @@ test('mapped line-up starts on the hold and joins the runway centerline', () => 
   heading(path.sample(path.timeline['takeoff-roll']).heading, 270);
 });
 
+const velocity = (before, after, dt) => ['x', 'y', 'z'].map(key => (after[key] - before[key]) / dt);
+const angularRate = (before, after, key, dt) => {
+  const change = after[key] - before[key];
+  return Math.atan2(Math.sin(change), Math.cos(change)) / (dt * rad);
+};
+
+test('line-up reaches the runway with matching position velocity and heading rate', () => {
+  const {block} = JSON.parse(readFileSync(new URL('../../tests/fixtures/airfield-network-vectors.json', import.meta.url)));
+  const network = flightNetwork(block, block.airfields[0].id);
+  const path = journeyPath(network, 'departure', 278);
+  const joint = path.timeline['takeoff-roll'], dt = .001;
+  const before = path.sample(joint - dt), at = path.sample(joint), after = path.sample(joint + dt);
+  for (const [i, v] of velocity(before, at, dt).entries())
+    near(v, velocity(at, after, dt)[i], .02);
+  near(angularRate(before, at, 'heading', dt), angularRate(at, after, 'heading', dt), .01);
+  for (let t = dt; t < joint; t += dt)
+    assert.ok(Math.abs(angularRate(path.sample(t - dt), path.sample(t), 'heading', dt)) < 90);
+});
+
+test('small course changes allow time to bank and ease into the rollout and climb', () => {
+  const dt = .001;
+  for (const [direction, bearing] of [['departure', 98], ['arrival', 278]]) {
+    const path = journeyPath(airfield(), direction, bearing, {bounds});
+    const {turn, outbound, approach, final} = path.timeline;
+    const turnStart = turn ?? approach, turnEnd = outbound ?? final;
+    assert.ok(turnEnd - turnStart > 1);
+    for (let t = turnStart; t <= turnEnd; t += dt) {
+      const [a, b] = [path.sample(t - dt), path.sample(t)];
+      assert.ok(Math.abs(angularRate(a, b, 'heading', dt)) < 18);
+      assert.ok(Math.abs(angularRate(a, b, 'bank', dt)) < 26);
+    }
+    for (const t of Object.values(path.timeline).slice(1)) {
+      const [a, b, c] = [path.sample(t - dt), path.sample(t), path.sample(t + dt)];
+      for (const [i, v] of velocity(a, b, dt).entries())
+        near(v, velocity(b, c, dt)[i], .04);
+      for (const key of ['heading', 'pitch', 'bank'])
+        near(angularRate(a, b, key, dt), angularRate(b, c, key, dt), .2);
+      near(a.speed, c.speed, .08);
+    }
+  }
+});
+
+test('ground phases follow one stable snapshot of the rendered runway surface', () => {
+  const field = airfield();
+  const surface = (x, z) => 11 + x * .004 + Math.sin(x / 190) * 2 - z * .002;
+  let terrainReads = 0;
+  field.terrainHeight = (x, z) => {
+    terrainReads++;
+    return surface(x, z);
+  };
+  const paths = ['departure', 'arrival'].map(direction => journeyPath(field, direction, 145, {bounds}));
+  assert.ok(terrainReads > 0);
+  field.terrainHeight = () => { throw new Error('Terrain changed after the journey began'); };
+  for (const p of paths) {
+    for (let t = 0; t < p.duration; t += .01) {
+      const pose = p.sample(t);
+      if (['lineup', 'takeoff-roll', 'rotation', 'rollout'].includes(pose.phase)) {
+        near(pose.ground, surface(pose.x, pose.z), .002);
+        near(pose.y - mainAxle * Math.sin(pose.pitch), pose.ground);
+      }
+    }
+  }
+});
+
 test('requires a valid A320 runway end and bearing', () => {
   const field = airfield();
   field.runways[0].width_m = 29;

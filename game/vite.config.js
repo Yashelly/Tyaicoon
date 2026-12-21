@@ -93,8 +93,10 @@ function startPageScript(postcard, clock) {
         if (clock) profiles.unshift(clock);
         const {build} = await import('esbuild');
         const extra = postcard ? `import {paintPostcard} from './src/postcard-page.js'; paintPostcard(${JSON.stringify(postcard).replaceAll('<','\\u003c')},page,${JSON.stringify(profiles)},${process.env.VITE_CITY_TRAVEL==='1'});` : '';
+        const transfer = process.env.VITE_CITY_TRAVEL==='1'
+          ? "import {showTransfer} from './src/journey-cover.js'; if(page.game) showTransfer(new URLSearchParams(location.search));" : '';
         const result = await build({bundle: true, write: false, minify: true, format: 'iife', target: 'es2020',
-          stdin: {contents: `import {applyStartPage} from './src/start-page.js'; const page=applyStartPage(document, window, ${JSON.stringify(profiles)}); ${extra}`,
+          stdin: {contents: `import {applyStartPage} from './src/start-page.js'; const page=applyStartPage(document, window, ${JSON.stringify(profiles)}); ${transfer} ${extra}`,
             resolveDir: root, loader: 'js'}});
         code = result.outputFiles[0].text.trim();
       }

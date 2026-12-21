@@ -1,4 +1,4 @@
-# Publish a city card for airport journeys
+# Publish a city card for intercity journeys
 
 Enable travel in a game site by building the game with `VITE_CITY_TRAVEL=1`. Keep `city.json` and `cities.json` in the same deployed directory as the play page. The game reads these files from its own site. Each build carries a copy of the registry index and can be served without a live registry connection.
 
@@ -24,6 +24,29 @@ Add a `travel` object to the city's JSON configuration. This example uses a fict
 Use a city ID of at most 48 characters made from lowercase letters and digits, with hyphens between words and a letter first. The play URL is the canonical public HTTPS directory URL. Use a lowercase hostname, end the path in `/` and omit credentials, ports, query strings and fragments. Use four uppercase letters for ICAO and three for optional IATA. A city can advertise 1 to 32 airports. Each ICAO must match an airfield with a runway for the in-game A320 in the deployed scene. The exporter requires a width of at least 30 m and an end with at least 1,800 m available after its threshold displacement. When the scene supplies the airfield network origin, the airport coordinates must be within 10 km of a supported threshold. More than one edition of a city can use the same ICAO when each edition has its own city ID and play URL.
 
 Run the normal game build with the opt-in flag, for example `VITE_CITY_TRAVEL=1 npm --prefix game run build` from the engine root. The build inserts the registry marker in the play page. Serve the page at the declared URL with HTTP 200 and `text/html`. Serve both JSON files with `application/json`. Avoid redirects. Allow the game to connect to `https://raw.githubusercontent.com` if you set a content security policy.
+
+### Cities without airports
+
+Each city lists only the places it has. A city with an intercity bus station can join without a runway, a rail station or a passenger port. Omit unused lists or leave them empty in version 2. At least one real transport point is required to join. A city with none can use the normal standalone game without travel.
+
+```json
+{
+  "travel": {
+    "id": "hill-town",
+    "name": "Hill Town",
+    "play": "https://game.example.org/hill-town/",
+    "gateways": [
+      {"mode":"bus", "code":"CENTRAL", "name":"Central Coach Station", "lon":-3.1, "lat":53.2}
+    ]
+  }
+}
+```
+
+Adding `gateways` selects card version 2. List up to 128 rail stations (`train`), intercity bus stations (`bus`) and passenger ports or ferry terminals (`ship`) alongside any airports. Codes are stable within a city and mode, with up to 24 uppercase ASCII letters or digits separated into groups by single hyphens. The bus and rail stations can both use `CENTRAL`. Check their coordinates against the public scene. The exporter checks coordinate ranges and only checks runways for advertised airports. These additional modes are directory metadata until their travel sequences are available. The flight picker includes only airport destinations.
+
+Before submitting a version 2 card, confirm that [registry support](https://github.com/shalenchanka/Tyaicoon-cities/pull/1) has shipped. To include every mode, download `index-v2.json` instead of `index.json` from the same published branch and pass it to `--index`. The exporter keeps the full version 2 snapshot in `index-v2.json` alongside the compatible airport-only `cities.json`. The flight client still reads the version 1 feed. A build with a station-only card needs the registry marker but no airfield network.
+
+### Export the card
 
 Download the registry's generated `index.json` at release time, or use an existing checked copy. The export itself is offline.
 
@@ -57,9 +80,21 @@ Refresh the bundled snapshot when updating a city's release. Check that the ordi
 
 Click a runway or stand, or centre the camera over it and use **Fly from**. Choosing an airport opens another builder's site in the same tab after a short departure. Check the displayed host and path. No account, payment or software installation is needed. Escape cancels departure. **Skip flight** navigates immediately. Reduced motion skips the moving camera.
 
-A fictional Tyaicoon Air A320 uses a mapped runway entry where available, rolls down the runway and turns toward the destination. The receiving game approaches from the origin's direction, lands, welcomes the player and returns control. Both legs compress time to about nine seconds each, plus loading and a short welcome. These are synthetic paths based on runway geometry, map bounds and geographic bearings. They do not represent scheduled traffic, observed procedures or real-world runway availability. Other aircraft are hidden during the sequence and resume at the current city time.
+A fictional Tyaicoon Air A320 uses a mapped runway entry where available, rolls down the runway and turns toward the destination. The receiving game approaches from the origin's direction, lands, welcomes the player and returns control. The animation gives sharp turns extra time. An inline flight screen with the route covers the page transition and initial scene load. The receiving page can paint it before the game modules arrive. Once the wheels touch down the camera leaves the runway, frames the terminal against the sky and eases back to the normal map angle. These are synthetic paths based on runway geometry, map bounds and geographic bearings. They do not represent scheduled traffic, observed procedures or real-world runway availability. Other aircraft are hidden during the sequence and resume at the current city time.
 
-The URL carries only a protocol version, origin city ID and two ICAO codes. The receiving game consumes these fields with `history.replaceState`, skipping the opening tour for a recognized arrival. Transit links that use `trip` by itself keep their normal meaning. Reloading or sharing the cleaned address opens the city normally. The handoff is a public view instruction. It cannot grant privileges, transfer an account or supply a redirect target. City identity is independent of airport identity, so future train, bus or ferry gateways can reuse the directory through a versioned extension.
+The URL carries only a protocol version, origin city ID and two ICAO codes. The receiving game consumes these fields with `history.replaceState`, skipping the opening tour for a recognized arrival. Transit links that use `trip` by itself keep their normal meaning. Reloading or sharing the cleaned address opens the city normally. The handoff is a public view instruction. It cannot grant privileges, transfer an account or supply a redirect target. City identity is independent of airport identity.
+
+### Choose a terminal view
+
+A host can supply `airportArrivals` in its local `citySettings` module, keyed by ICAO. This stays with the game. The registry cannot specify a camera or a greeting. Both points are WGS84 longitude and latitude. Set height in metres above the ground. Use a short local welcome that reads naturally above the city name.
+
+```js
+airportArrivals: {
+  XXAH: {eye: [-3.201, 53.1], lookAt: [-3.2, 53.1], height: 18, greeting: 'Welcome to'}
+}
+```
+
+Choose an unobstructed view 20 to 1,500 metres from the terminal. Check the skyline and title on narrow and wide screens. Without a local shot, the game faces the apron from a gate with a bridge, another stand, or the runway, in that order. The default greeting is “Welcome to”. Reduced motion uses a stationary map and a short welcome.
 
 ## Availability and trust
 
