@@ -496,8 +496,9 @@ export function createTileManager(options) {
         lastWanted: -Infinity, lastWantedAt: -Infinity, controller: null, result: null, bytes: 0, ids: null});
     }
   }
-  const ids = new Map();              // feature id / architecture target -> record (built tiles only)
-  const featureOwners = new WeakMap();
+  // Keep the inspector index local to each leaf. Growing or pruning one
+  // city-wide table could rehash every loaded feature during a camera move.
+  const indexedLeaves = new Set();
   let detailsBytes = 0;
   const propsCache = new Map();       // props file -> Promise<props>
   const propsLoaded = new Map();      // props file -> props
@@ -692,21 +693,18 @@ export function createTileManager(options) {
   }
 
   function indexIds(record, render) {
-    record.ids = [];
-    if (!render || render.version === 1) return;
+    if (record.entry.parent || !render || render.version === 1) return;
+    const ids = new Set();
     for (const section of FEATURE_SECTIONS) {
       for (const feature of render[section] ?? []) {
-        if (feature.context || feature.id == null) continue;
-        featureOwners.set(feature,record);
-        ids.set(feature.id, record);
-        record.ids.push(feature.id);
+        if (!feature.context && feature.id != null) ids.add(feature.id);
       }
     }
     for (const spec of render.architecture ?? []) {
-      if (spec.target == null) continue;
-      ids.set(spec.target, record);
-      record.ids.push(spec.target);
+      if (spec.target != null) ids.add(spec.target);
     }
+    record.ids = ids;
+    indexedLeaves.add(record);
   }
 
   // ordered: tiles are attached in the order their loads started (nearest first), not in the order the
@@ -830,8 +828,7 @@ export function createTileManager(options) {
         record.builtBox = record.box.clone().union(new THREE.Box3(new THREE.Vector3(record.square[0], record.box.min.y, record.square[1]), new THREE.Vector3(record.square[2], record.box.max.y, record.square[3])));
       }
       record.render = render ?? result.render;
-      if (!record.entry.parent) indexIds(record, record.render);
-      else record.ids = [];
+      indexIds(record, record.render);
       // Include objects attached by listeners before upload releases any
       // CPU buffers. The coarse lighting texture lives in shader uniforms
       // outside the mesh materials and is handed to lighting.add below.
@@ -970,7 +967,7 @@ export function createTileManager(options) {
   }
 
   function unload(record) {
-    for (const id of record.ids ?? []) if (ids.get(id) === record) ids.delete(id);
+    indexedLeaves.delete(record);
     if (record.entry.props) {
       forgetProps(record.entry.props);
     }
@@ -1443,9 +1440,20 @@ export function createTileManager(options) {
     const limit = Math.min(32*1024**2,budgetBytes/8);
     while (detailsBytes > limit && propsLoaded.size) forgetProps(propsLoaded.keys().next().value);
   }
+  // Only picking needs an owner. Check identity in leaves with a matching
+  // ID, and use the last attached live match for copies and architecture.
+  function findOwner(id, feature) {
+    if (id == null) return;
+    let match, exact;
+    for (const record of indexedLeaves) {
+      if (!record.ids.has(id)) continue;
+      if (feature && !feature.context && FEATURE_SECTIONS.some(key => record.render[key]?.includes(feature))) exact = record;
+      match = record;
+    }
+    return exact ?? match;
+  }
   function ownerOf(feature) {
-    const owner = featureOwners.get(feature);
-    return owner?.state === 'built' ? owner : ids.get(feature?.id);
+    return findOwner(feature?.id, feature);
   }
 
   async function props(record) {
@@ -1567,7 +1575,7 @@ export function createTileManager(options) {
     needsProps: [...records.values()].some(record => record.entry.props),
     // Inspector: full feature and architecture records (render record deep-merged with the properties file).
     detailsNow(feature, architecture) {
-      const record = ownerOf(feature) ?? (architecture && ids.get(architecture.target));
+      const record = ownerOf(feature) ?? findOwner(architecture?.target);
       const file = record?.entry.props;
       if (!file) return {feature, architecture};
       const cached = propsLoaded.get(file);
@@ -1577,7 +1585,7 @@ export function createTileManager(options) {
       return mergeDetails(cached.value,feature,architecture);
     },
     async details(feature, architecture) {
-      const record = ownerOf(feature) ?? (architecture && ids.get(architecture.target));
+      const record = ownerOf(feature) ?? findOwner(architecture?.target);
       if (!record?.entry.props) return {feature, architecture};
       return mergeDetails(await props(record), feature, architecture);
     },
