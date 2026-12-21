@@ -98,11 +98,21 @@ test('a deep river cut includes its lower starting corner even when the previous
   assert.ok(checkFaces(bank, camera, range) > 0);
 });
 
+// A rectangle traced with a vertex every `step` metres, as a mapped shore is: the bank follows the drawn edges.
+function traced(x, width, depth, step) {
+  const ring = [];
+  for (let u = 0; u < width; u += step) ring.push([x + u, 0]);
+  for (let v = 0; v < depth; v += step) ring.push([x + width, v]);
+  for (let u = width; u > 0; u -= step) ring.push([x + u, depth]);
+  for (let v = depth; v > 0; v -= step) ring.push([x, v]);
+  ring.push(ring[0]);
+  return ring;
+}
+
 test('separate shorelines draw in source order, restore all faces for picking and reuse an unchanged index', () => {
   const features = Array.from({length: 10}, (_, i) => {
     const x = (i % 2 ? i : 10 - i) * 700;
-    return {properties: {role: 'surface', waterType: 'pond'},
-      geometry: {coordinates: [[[x, 0], [x + 300, 0], [x + 300, 220], [x, 220], [x, 0]]]}};
+    return {properties: {role: 'surface', waterType: 'pond'}, geometry: {coordinates: [traced(x, 300, 220, 5)]}};
   });
   const group = new THREE.Group();
   const water = installWater({version: 1, features}, {project: point => point, elevation: () => 0}, group, 0, false);
@@ -136,4 +146,29 @@ test('separate shorelines draw in source order, restore all faces for picking an
   bank.geometry.dispose();
   assert.equal(released, shared);
   assert.equal(bank.geometry.index, null);
+});
+
+test('a bank of a few ponds keeps the plain full draw and walks each shore as one ring', () => {
+  const features = Array.from({length: 3}, (_, i) => ({properties: {role: 'surface', waterType: 'pond'},
+    geometry: {coordinates: [[[i * 700, 0], [i * 700 + 300, 0], [i * 700 + 300, 220], [i * 700, 220], [i * 700, 0]]]}}));
+  const group = new THREE.Group();
+  const water = installWater({version: 1, features}, {project: point => point, elevation: () => 0}, group, 0, false);
+  const bank = group.children.find(mesh => !water.pickable.includes(mesh));
+  const {position} = bank.geometry.attributes;
+  assert.equal(position.count, 3 * 4 * 6, 'one wall per drawn edge of a flat pond');
+  assert.equal(bank.onBeforeRender, THREE.Object3D.prototype.onBeforeRender, 'too few walls for a section index');
+  const camera = new THREE.OrthographicCamera(-480, 480, 180, -180, 1, 2000);
+  camera.position.set(150, 500, 450);
+  camera.lookAt(150, 0, 110);
+  const range = draw(bank, camera);
+  assert.equal(range.index, null);
+  assert.equal(range.count, Infinity);
+  // Consecutive walls share a corner: each pond's shore is one closed chain.
+  for (let pond = 0; pond < 3; pond++) {
+    const at = (wall, vertex) => new THREE.Vector3().fromBufferAttribute(position, (pond * 4 + wall) * 6 + vertex);
+    for (let wall = 0; wall < 4; wall++) {
+      const end = at(wall, 5), next = at((wall + 1) % 4, 1);
+      assert.ok(end.distanceTo(next) < 1e-6, `pond ${pond} wall ${wall}`);
+    }
+  }
 });
