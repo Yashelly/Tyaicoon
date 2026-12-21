@@ -10,7 +10,7 @@ import {POOL, mastPools} from './airfield-objects.js';
 // z, `project` is the identity), every number is invented. Each stand faces east (heading 90), its nose towards the
 // terminal. In the stand frame (f ahead of the nose-wheel stop = +x, l to the left = -z): the pushback tractor waits ahead
 // of the nose on the axis, the ground power unit and the belt loader beside the right of the fuselage, the mobile stairs
-// further ahead on the right (the stand's left is where a jet bridge comes in), the baggage tug beyond the right wingtip
+// further ahead on the left (a jet bridge comes in beyond them, and the road vehicles take the right), the baggage tug beyond the right wingtip
 // with its carts behind it. The six stands that are contact stands (`bridge: true` in the fixture network) also have a
 // jet bridge: its rotunda at a small gatehouse 30 m to the left of the stand axis, 48 m ahead of the stop (a bridge reaches at most 60 m), its cab mapped 5 to 9 m short of
 // the door of the aircraft types of the practice day (the doors are where the paint draws them, airframe-service.js), so that docking
@@ -56,6 +56,67 @@ export function practiceCarryOn(graph) {
   };
 }
 export const PRACTICE_BRIDGE_STANDS = ['S2', 'S3', 'S5', 'S6', 'S8', 'S9'];
+// The apron service roads of this fictional apron (docs/AIRPORTS.md "Apron service roads", the `roads` block of the service table), by hand:
+// - a head-of-stand road along the terminal side at x = 303.5 from the north end to the south end of the stand row, a node at every stand,
+//   with a short access edge from it to each stand's head point 38 m ahead of the nose (x = 288, past the equipment area); the bridges'
+//   rotundas stand at x = 298 and the jet bridge tunnels slope away to the west from them, so that the road passes east of all of them
+//   (the bowser depot, a fuel store, is at its north end, its parked bowsers nose south along the road);
+// - a service road from a service yard west of the parallel taxiway (the bus and catering depots, x = 62), north to z = 280 and east across the
+//   parallel taxiway (a `crossing` edge: the vehicle gives way to an aircraft within 60 m of the crossing, taxiing or parked), then east along z = 280
+//   between S8 and S9 to the head-of-stand road: the way to every stand for the bus and the catering truck;
+// - one `place` edge on the head-of-stand road beside S7 (a mapped piece that some aircraft's envelope overhangs: it is driven only while the stand
+//   is empty; S7 has no flight on the practice day, so it never blocks).
+// Every number is invented. The roads are in scene metres, like the rest of the table.
+export const PRACTICE_ROAD_X = 303.5, PRACTICE_HEAD_X = 288, PRACTICE_SERVICE_X = 48, PRACTICE_STRIP_Z = 210, PRACTICE_TAXIWAY_X = 90;
+export function practiceRoads(stands, strip = PRACTICE_STRIP_Z) {
+  const kinds = ['mapped', 'derived', 'access'], depotKinds = ['bus', 'bowser', 'catering'];
+  const nodes = [], edges = [], rows = [];
+  const node = (x, z) => nodes.push([x, z]) - 1;
+  const edge = (a, b, kind = 0, oneway = 0, crossing = 0, place = 0) => edges.push([a, b, kind, oneway, crossing, place]);
+  const zs = stands.map(s => s.stop[1]).sort((a, b) => a - b), north = zs[0] - 35, south = zs.at(-1) + 35;
+  // The head-of-stand road: its nodes by z, with the place edge's two ends beside S7 (the stand at index 6).
+  const main = [[north, 'north'], ...zs.map(z => [z, 'stand']), [strip, 'strip'], [south, 'south']].sort((a, b) => a[0] - b[0]);
+  const stand7 = zs[6] ?? zs.at(-1);
+  const ids = new Map();
+  let previous = null;
+  for (const [z, what] of main) {
+    if (previous !== null && Math.abs(z - stand7) < 1 && what === 'stand') {            // the piece beside S7: a place edge
+      const a = node(PRACTICE_ROAD_X, stand7 - 12), b = node(PRACTICE_ROAD_X, stand7 + 12);
+      edge(previous, a); ids.set('place-a', a); ids.set('place-b', b);
+      const n = node(PRACTICE_ROAD_X, z);
+      edge(a, n, 0, 0, 0, 1); edge(n, b, 0, 0, 0, 1); ids.set(`z${z}`, n); previous = b;
+      continue;
+    }
+    const n = node(PRACTICE_ROAD_X, z);
+    if (previous !== null) edge(previous, n);
+    ids.set(`z${z}`, n); ids.set(what === 'stand' ? `z${z}` : what, n);
+    previous = n;
+  }
+  const stops = stands.map(s => s.stop);
+  for (const stand of stands) {
+    const z = stand.stop[1], head = node(PRACTICE_HEAD_X, z);
+    edge(ids.get(`z${z}`), head, 2);
+    rows.push([stand.id, head]);
+  }
+  // The service road: the yard (the catering depot at its far end, the bus depot near the middle), north to the strip, across the parallel
+  // taxiway at x = 90 (the crossing edge runs from 30 m west of its centre line to 30 m east, beyond the wingtips of the aircraft that taxi along it), and east along the strip.
+  const X = PRACTICE_SERVICE_X, TX = PRACTICE_TAXIWAY_X, Z = strip, yard = strip + 120;
+  const w0 = node(X, yard), wb = node(X, Z + 50), w3 = node(X, Z), w4 = node(TX - 30, Z), w5 = node(TX + 30, Z);
+  edge(w0, wb); edge(wb, w3); edge(w3, w4); edge(w4, w5, 0, 0, 1);
+  let a = w5;
+  for (const x of [150, 220]) { const n = node(x, Z); edge(a, n); a = n; }
+  edge(a, ids.get(`z${Z}`));
+  const depots = [
+    [depotKinds.indexOf('bowser'), ids.get('north'), PRACTICE_ROAD_X, north - 12, 180],
+    [depotKinds.indexOf('catering'), w0, X, yard + 6, 0],
+    [depotKinds.indexOf('bus'), wb, X, Z + 62, 0],
+  ];
+  return {version: 1, kinds, depotKinds, nodes,
+    edges: {columns: ['a', 'b', 'kind', 'oneway', 'crossing', 'place'], rows: edges},
+    stands: {columns: ['stand', 'node'], rows},
+    depots: {columns: ['kind', 'node', 'lon', 'lat', 'heading'], rows: depots},
+    summary: {status: 'Synthetic (fictional, hand-written)', nodes: nodes.length, edges: edges.length, stands: rows.length, crossings: 1, place: 1, stops: stops.length}};
+}
 export function practiceService(stands) {
   const kinds = ['stairs', 'beltloader', 'baggage', 'gpu', 'tug'];
   const columns = ['stand', 'kind', 'lon', 'lat', 'heading', 'carts'];
@@ -67,7 +128,7 @@ export function practiceService(stands) {
     at(stand, 'tug', 11, 0, west);
     at(stand, 'gpu', 8.5, 7, west);
     at(stand, 'beltloader', 17, 8.3, west);
-    at(stand, 'stairs', 27, 5.2, west);
+    at(stand, 'stairs', 27, -10, west);          // on the left of the axis, off the way the bus, the bowser and the catering truck take from the head point
     at(stand, 'baggage', 36, 19.5, stand.heading_deg, 2 + (i % 2));
     if (PRACTICE_BRIDGE_STANDS.includes(stand.id)) {
       const [x, z] = stand.stop;
@@ -76,6 +137,7 @@ export function practiceService(stands) {
   }
   rows.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1]));
   return {version: 1, kinds, columns, rows, bridges: {columns: ['stand', 'object', 'rotundaLon', 'rotundaLat', 'cabLon', 'cabLat'], rows: bridges},
+    roads: practiceRoads(stands),
     summary: {stands: stands.length, light: 0, lightStands: [], contact: bridges.length, status: 'Synthetic (fictional, hand-written)'}};
 }
 
@@ -179,6 +241,10 @@ export function createPracticeField(scene) {
   for(const z of [-450,450]) {
     box(taxi,150,-.038,z*.98,50,.06,35);
   }
+  // The service yard of the apron roads (practiceRoads) west of the parallel taxiway, and the road that joins it to the apron over the taxiway.
+  box(concrete,PRACTICE_SERVICE_X,-.034,PRACTICE_STRIP_Z+90,20,.07,190);
+  box(0x646a62,66,-.03,PRACTICE_STRIP_Z,26,.06,7);
+  box(0x646a62,125,-.03,PRACTICE_STRIP_Z,40,.06,7);
   for(const z of [-315,-245,-175,-105,-35,35,105,175,245,315]) {
     // Stand lead-ins and safety envelopes, facing east.
     box(yellow,207,.004,z,86,.008,.24);
@@ -248,10 +314,10 @@ export function createPracticeField(scene) {
   box(roof,328,12.4,0,39,.8,720,0,0,'metal');
   box(0x899394,328,13.2,0,27,1,690,0,0,'metal');
   for(const z of [-315,-175,-35,105,245]) {
-    box(0xb5b7aa,305,3.4,z,18,3.2,4.2);
-    box(0x52747c,298,3.4,z,4,2.2,4.5,0,0,'glass');
-    box(roof,305,5.1,z,19,.45,4.8,0,0,'metal');
-    for(let i=0;i<4;i++) box(roof,299+i*3,1.55,z,.22,3,.22);
+    box(0xb5b7aa,311.5,3.4,z,11,3.2,4.2);
+    box(0x52747c,306.5,3.4,z,4,2.2,4.5,0,0,'glass');
+    box(roof,311.5,5.1,z,12,.45,4.8,0,0,'metal');
+    for(let i=0;i<3;i++) box(roof,307+i*3.5,1.55,z,.22,3,.22);
   }
   // Maintenance hangars at either end of the apron.
   for(const z of [-650,650]) {
@@ -267,8 +333,8 @@ export function createPracticeField(scene) {
   }
   // Jet bridge gatehouses: the rotundas of practiceService() stand against these small blocks.
   for(const z of [-245,-175,-35,35,175,245]) {
-    box(concrete,302.5,2.2,z-30,9,4.4,5);
-    box(roof,302.5,4.5,z-30,9.6,.3,5.6,0,0,'metal');
+    box(concrete,299.4,2.2,z-30,4.6,4.4,5);
+    box(roof,299.4,4.5,z-30,5.2,.3,5.6,0,0,'metal');
   }
   // Parked apron equipment sits at the terminal side of the stands.
   for(const z of [-280,-140,0,140,280]) {
@@ -329,4 +395,43 @@ export function createPracticeField(scene) {
     for(const child of group.children) if(child.isInstancedMesh) child.dispose();
     for(const resource of resources) resource.dispose();
   }};
+}
+
+// The faint service-road marking on the practice apron, so that the vehicles visibly follow something: a darker band along every edge of
+// the table's `roads` and a dashed pale centre line, in one mesh (crossing edges get a white zebra of cross bars). Real cities draw their
+// roads in the ground raster already: this is only for the fictional field. Not part of the game.
+export const ROAD_BAND_M = 3.6, ROAD_MARK_Y = 0.004;
+export function createPracticeRoadMarks(scene, roads) {
+  const pos = [], col = [];
+  const quad = (x0, z0, x1, z1, width, rgb, y = ROAD_MARK_Y) => {
+    const dx = x1 - x0, dz = z1 - z0, length = Math.hypot(dx, dz);
+    if (!(length > 0)) return;
+    const nx = -dz / length * width / 2, nz = dx / length * width / 2;
+    const p = [[x0 + nx, z0 + nz], [x0 - nx, z0 - nz], [x1 - nx, z1 - nz], [x1 + nx, z1 + nz]];
+    for (const k of [0, 1, 2, 0, 2, 3]) { pos.push(p[k][0], y, p[k][1]); col.push(...rgb); }
+  };
+  const c = hex => { const k = new T.Color(hex); return [k.r, k.g, k.b]; };
+  const band = c(0x4a5254), dash = c(0xb9b9a8), access = c(0x555d5f), zebra = c(0xe1dfca), placeBand = c(0x5b5545);
+  const columns = Object.fromEntries(roads.edges.columns.map((name, i) => [name, i]));
+  for (const row of roads.edges.rows) {
+    const [x0, z0] = roads.nodes[row[columns.a]], [x1, z1] = roads.nodes[row[columns.b]];
+    const isAccess = roads.kinds[row[columns.kind]] === 'access', length = Math.hypot(x1 - x0, z1 - z0);
+    quad(x0, z0, x1, z1, isAccess ? ROAD_BAND_M * 0.8 : ROAD_BAND_M, row[columns.place] ? placeBand : isAccess ? access : band);
+    if (isAccess) continue;
+    const ux = (x1 - x0) / length, uz = (z1 - z0) / length;
+    for (let s = 1; s + 2 < length; s += 6) quad(x0 + ux * s, z0 + uz * s, x0 + ux * (s + 2.5), z0 + uz * (s + 2.5), 0.14, dash, ROAD_MARK_Y + 0.0015);
+    if (row[columns.crossing]) {
+      for (let s = 1.5; s < length - 1; s += 1.6) quad(x0 + ux * s - uz * ROAD_BAND_M / 2, z0 + uz * s + ux * ROAD_BAND_M / 2, x0 + ux * s + uz * ROAD_BAND_M / 2, z0 + uz * s - ux * ROAD_BAND_M / 2, 0.7, zebra, ROAD_MARK_Y + 0.0015);
+    }
+  }
+  const geometry = new T.BufferGeometry();
+  geometry.setAttribute('position', new T.Float32BufferAttribute(pos, 3));
+  geometry.setAttribute('color', new T.Float32BufferAttribute(col, 3));
+  geometry.computeVertexNormals();
+  const material = new T.MeshStandardMaterial({vertexColors: true, roughness: 0.95, metalness: 0, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, side: T.DoubleSide});
+  const mesh = new T.Mesh(geometry, material);
+  mesh.name = 'Practice service roads';
+  mesh.receiveShadow = true;
+  scene.add(mesh);
+  return {mesh, dispose() { scene.remove(mesh); geometry.dispose(); material.dispose(); }};
 }

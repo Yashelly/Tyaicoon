@@ -8,13 +8,13 @@ import * as THREE from 'three';
 import {compileService} from '../src/flight-service.js';
 import {createFlightLayer, flightDetails} from '../src/flight-layer.js';
 import {createAirfieldObjects, GSE_FAR_M, GSE_NEAR_M} from '../src/airfield-objects.js';
-import {TURNAROUND_PARTS, TURNAROUND_FAR, TOW_BAR_M, PUSH_TUG_FRONT_Z, CHOCK_SIZE_M, buildTurnaroundPart} from '../src/airfield-object-shapes.js';
-import {practiceCarryOn, practiceMastPools, practiceObjects, practiceRouter, practiceService, practiceTaxiGraph, PRACTICE_MAST_HEIGHT_M} from '../src/flight-apron.js';
+import {TURNAROUND_PARTS, TURNAROUND_FAR, TURNAROUND_GROUPS, buildTurnaroundGroup, TOW_BAR_M, PUSH_TUG_FRONT_Z, CHOCK_SIZE_M, buildTurnaroundPart} from '../src/airfield-object-shapes.js';
+import {practiceCarryOn, practiceMastPools, practiceObjects, practiceRouter, practiceService, practiceTaxiGraph, practiceRoads, PRACTICE_MAST_HEIGHT_M} from '../src/flight-apron.js';
 import {BEACON_LEAD_S} from '../src/flight-ground.js';
 import * as followMe from '../src/flight-followme.js';
 import * as planner from '../src/flight-turnaround.js';
 import {
-  BEACON_GLOW_PX, BEACON_HZ, BEACON_DUTY, BUDGET, CARRY_MAX_M, CARRY_MIN_M, anchorCarry, MAX_DRAW_CALLS, PLAN_INTERVAL_S, RANGE_M, arrivalHeadingAt, bindStands, bridgeLoses, budgetFor, carryOnFromNetwork, createPlanCache,
+  BEACON_GLOW_PX, BEACON_HZ, BEACON_DUTY, BUDGET, CARRY_MAX_M, DEPOT_PARKED, ROAD_RESERVE, clearanceOf, decodeRoads, CARRY_MIN_M, anchorCarry, MAX_DRAW_CALLS, PLAN_INTERVAL_S, RANGE_M, arrivalHeadingAt, bindStands, bridgeLoses, budgetFor, carryOnFromNetwork, createPlanCache,
   createTurnaroundLayer, decodeService, deriveOccupancy, fitPrefix, junctionOf, occupanciesOf, occupancyAt, standTargets, trainOffset, vehicleElements,
 } from '../src/turnaround-layer.js';
 
@@ -91,11 +91,14 @@ test('the bound stands are those the network has, light aircraft stands excluded
   const light = {...standById('S1'), id: 'S2', size_class: 'A'};
   const bound = bindStands(decoded, [standById('S1'), light, extra]);
   assert.deepEqual(bound.stands.map(s => s.id), ['S1']);                         // S2 is class A here, ZZ has no table rows
-  assert.deepEqual([...bound.hide].sort(), ['baggage-S1', 'beltloader-S1', 'gpu-S1', 'stairs-S1']);
+  // the practice table has apron roads and S1 has an access node: its static bus and bowser rows give way to the road-driven ones
+  assert.deepEqual([...bound.hide].sort(), ['baggage-S1', 'beltloader-S1', 'bowser-S1', 'bus-S1', 'gpu-S1', 'stairs-S1']);
+  assert.deepEqual([...bindStands(decodeService({...table, roads: undefined}, identity), [standById('S1')]).hide].sort(), ['baggage-S1', 'beltloader-S1', 'gpu-S1', 'stairs-S1'],
+    'without roads the bus and the bowser stay');
   const all = bindStands(decoded, airport.stands);
   assert.equal(all.stands.length, 10);
-  assert.ok(all.hidden('jetbridge-practice-S2') && all.hidden('gpu-S10') && all.hidden('stairs-S4'));
-  for (const kept of ['bowser-S1', 'bus-S1', 'deicer-S1', 'firetruck-S1', 'jetbridge-other', 'stairs-S99', 'tug-S1']) assert.equal(all.hidden(kept), false, kept);
+  assert.ok(all.hidden('jetbridge-practice-S2') && all.hidden('gpu-S10') && all.hidden('stairs-S4') && all.hidden('bus-S4') && all.hidden('bowser-S10'));
+  for (const kept of ['deicer-S1', 'firetruck-S1', 'jetbridge-other', 'stairs-S99', 'tug-S1']) assert.equal(all.hidden(kept), false, kept);
   assert.equal(bindStands(null, airport.stands).hide.size, 0);
 });
 
@@ -123,8 +126,8 @@ test('the filter hides exactly the replaced rows of the object layer, later, and
   layer.add({...leaf, render: {airfield_objects: rows}});
   const turnaround = createTurnaroundLayer({scene: new THREE.Scene(), service: table, flights: () => compiled, objects: layer, project: identity});
   assert.ok(turnaround.enabled);
-  assert.equal(layer.stats().hidden, 5);                                          // stairs, gpu, baggage, beltloader of S1, the bridge of S2
-  assert.equal(layer.stats().rows, rows.length - 5);                              // bowser, bus, the other bridge and the other stand stay
+  assert.equal(layer.stats().hidden, 7);                                          // stairs, gpu, baggage, beltloader, bus, bowser of S1 (it has roads), the bridge of S2
+  assert.equal(layer.stats().rows, rows.length - 7);                              // the other bridge and the other stand stay
   turnaround.dispose();
   assert.equal(layer.stats().hidden, 0);
   assert.equal(layer.stats().rows, rows.length);
@@ -368,7 +371,7 @@ test('the practice apron bridges dock to every jet of the practice day, at the d
 test('sampling a steady scene reuses its buffers: same arrays, same objects, nothing resampled at the same second', () => {
   const layer = layerFor();
   const camera = cameraAt(180, 60, 50, [250, 0, 40]);
-  for (let i = 0; i < 30; i++) layer.frame(camera, 42600 + i * 0.1, false);
+  for (let i = 0; i < 60; i++) layer.frame(camera, 42600 + i * 0.1, false);       // a plan a frame: stands with roads are active from 240 s before the aircraft stops
   const id = layer.selectedIds().find(x => layer.inspect(x).active);
   assert.ok(id, 'a stand is working');
   const pools = layer.pools();
@@ -379,7 +382,9 @@ test('sampling a steady scene reuses its buffers: same arrays, same objects, not
   const sampled = layer.stats().sampledTotal;
   layer.frame(camera, 42610, false);
   layer.frame(camera, 42610, false);
-  assert.equal(layer.stats().sampledTotal, sampled, 'the same second is not sampled again');
+  // a stand sampled at this second is not sampled again: only the round-robin turn of stands out of view (a few a frame) adds samples
+  assert.equal(layer.inspect(id).sampledAt, 42610);
+  assert.ok(layer.stats().sampledTotal - sampled <= 2 * budgetFor(null).robin, 'the same second is not sampled again');
   for (let i = 0; i < 40; i++) layer.frame(camera, 42611 + i, false);
   assert.ok(layer.stats().sampledTotal > sampled);
   assert.equal(layer.inspect(id).out, out);
@@ -444,7 +449,7 @@ test('chocks and cones show while the plan says so and beacons blink on moving v
     markers = Math.max(markers, stats.pools.marker);
     beacons = Math.max(beacons, stats.pools.beacon);
     // exactly the vehicles the plans say are moving carry a beacon, and nothing else does
-    const moving = layer.selectedIds().reduce((n, id) => n + layer.inspect(id).out.filter(o => o.beacon).length, 0);
+    const moving = layer.selectedIds().reduce((n, id) => n + layer.inspect(id).out.filter(o => o.beacon || (o.flash && o.visible)).length, 0);
     assert.equal(stats.pools.beacon, moving, `t=${t}`);
     if (moving === 0 && stats.active > 0) quiet++;
     assert.ok(stats.instances <= stats.cap && stats.drawCalls <= MAX_DRAW_CALLS);
@@ -711,5 +716,206 @@ test('the practice apron has floodlight masts along its edge, which give pools a
   // the object layer takes them as a scene's far set and draws them with the layer
   const layer = createAirfieldObjects({scene: new THREE.Scene(), manifest: {airfield_objects: legend}, project: identity, search: ''});
   assert.equal(layer.stats().far, masts.length);
+  layer.dispose();
+});
+
+// ------------------------------------------------------------------------------------------------------ apron service roads
+const runDay = (layer, camera, from, to, step, each = () => {}) => { for (let t = from; t <= to; t += step) { layer.frame(camera, t, false); each(t); } };
+
+test('the roads of the service table decode into scene metres: nodes, edge kinds and flags, access nodes, depots by kind', () => {
+  const project = ([lon, lat]) => [lon + 1000, lat - 500];
+  const roads = decodeRoads(table.roads, project);
+  assert.equal(roads.nodes.length, table.roads.nodes.length);
+  assert.deepEqual(roads.nodes[0], [table.roads.nodes[0][0] + 1000, table.roads.nodes[0][1] - 500]);
+  assert.equal(roads.edges.length, table.roads.edges.rows.length);
+  assert.deepEqual(new Set(roads.edges.map(e => e.kind)), new Set(['mapped', 'access']));
+  assert.equal(roads.edges.filter(e => e.crossing).length, 1, 'one taxiway crossing');
+  assert.ok(roads.edges.filter(e => e.place).length >= 1, 'a place edge');
+  assert.ok(roads.edges.filter(e => e.kind === 'access').every(e => !e.place && !e.crossing));
+  assert.equal(roads.access.size, airport.stands.length);
+  assert.ok(Number.isInteger(roads.access.get('S4')));
+  assert.deepEqual(Object.fromEntries(Object.entries(roads.depots).map(([kind, list]) => [kind, list.length])), {bus: 1, bowser: 1, catering: 1});
+  assert.ok(roads.depots.bus[0].x > 1000 && Number.isInteger(roads.depots.bus[0].node));
+  assert.equal(decodeRoads(undefined, identity), null);
+  assert.equal(decodeRoads({nodes: [], edges: {columns: [], rows: []}}, identity), null);
+  assert.equal(decodeService(table, project).roads.nodes.length, roads.nodes.length);
+  assert.equal(decodeService({...table, roads: undefined}, identity).roads, null);
+});
+
+test('clearance: blocked while an aircraft taxis through a point, clear otherwise, and the stand\'s own aircraft never counts', () => {
+  const clear = clearanceOf(compiled);
+  assert.equal(clearanceOf(compiled), clear, 'one per compiled service');
+  const crossing = [90, 208];
+  let blocked = null;
+  for (let t = 40000; t < 44000 && !blocked; t += 2) if (!clear(crossing[0], crossing[1], 60, t, t + 2)) blocked = t;
+  assert.ok(blocked, 'an aircraft taxis along the parallel taxiway on the practice day');
+  assert.equal(clear(crossing[0], crossing[1], 60, blocked, blocked + 2), false);
+  assert.equal(clear(crossing[0], crossing[1], 60, blocked - 200, blocked - 100), true, 'clear a while before');
+  assert.equal(clear(crossing[0], crossing[1], 60, 100, 200), true, 'nothing at night');
+  assert.equal(clear(crossing[0], crossing[1], 60, 5, 1), true, 'an empty interval');
+  assert.equal(clear(5000, 5000, 60, blocked, blocked + 2), true, 'far from every aircraft');
+  // a parked aircraft counts for another stand's visit and not for its own
+  const s10 = occupanciesOf(compiled, 'S10')[0];
+  const at = [s10.target.trip.sample(s10.start + 30 - s10.target.offset, {}) && 0, 0];
+  const pose = {};
+  s10.target.trip.sample(s10.start + 30 - s10.target.offset, pose);
+  assert.equal(clear(pose.x, pose.z, 20, s10.start + 20, s10.start + 40), false, 'S10\'s aircraft is parked there');
+  assert.equal(clear(pose.x, pose.z, 20, s10.start + 20, s10.start + 40, s10.target), true, 'ignored for S10 itself');
+  assert.equal(at.length, 2);
+  // deterministic: the same question, the same answer, and no scan of the whole day: many questions are cheap
+  const started = Date.now();
+  let blockedCount = 0;
+  for (let t = 38000; t < 48000; t += 5) if (!clear(crossing[0], crossing[1], 60, t, t + 5)) blockedCount++;
+  assert.ok(Date.now() - started < 1500, 'a plan asks a few dozen times');
+  let again = 0;
+  for (let t = 38000; t < 48000; t += 5) if (!clear(crossing[0], crossing[1], 60, t, t + 5)) again++;
+  assert.equal(again, blockedCount);
+  assert.ok(blockedCount > 3 && blockedCount < 200);
+});
+
+test('the practice roads give plans a bus that waits at the crossing for a taxiing aircraft, and a bowser and a catering truck', () => {
+  const layer = layerFor();
+  const camera = cameraAt(150, 60, 40, [250, 0, 0]);
+  const kinds = new Set();
+  let waited = 0;
+  const visitsOf = id => {
+    const o = occupanciesOf(compiled, id)[0];
+    runDay(layer, camera, o.start - 300, o.start + 2, 1);
+    return layer.inspect(id).plan.visits;
+  };
+  for (const id of ['S1', 'S3', 'S4']) for (const v of visitsOf(id)) kinds.add(v.kind);
+  assert.deepEqual([...kinds].sort(), ['bowser', 'bus', 'catering']);
+  const s3 = layer.inspect('S3').plan;
+  const out = [];
+  let prev = null, run = 0;
+  for (const v of s3.visits) for (let t = v.leaves; t < v.returns; t += 0.5) {
+    planner.sampleTurnaround(s3, t, out, null);
+    const p = out[v.actor];
+    if (prev && p.visible && Math.hypot(p.x - prev.x, p.z - prev.z) < 1e-3 && p.x > 60 && p.x < 130) { run += 0.5; waited = Math.max(waited, run); } else run = 0;
+    prev = {x: p.x, z: p.z};
+  }
+  assert.ok(waited >= 5, `S3's bus waits ${waited} s at the taxiway crossing`);
+  layer.dispose();
+});
+
+test('depots show their vehicles at fixed places, the first free place is empty while its vehicle is on a trip, and it returns to the same place', () => {
+  const layer = layerFor();
+  const camera = cameraAt(150, 60, 40, [250, 0, 0]);
+  layer.frame(camera, 40000, false);
+  const depots = () => Object.fromEntries(layer.selectedDepots().map(d => [d.kind, d]));
+  assert.deepEqual(Object.keys(depots()).sort(), ['bowser', 'bus', 'catering']);
+  for (const kind of Object.keys(DEPOT_PARKED)) {
+    assert.equal(depots()[kind].handles.length, DEPOT_PARKED[kind], kind);
+    assert.deepEqual(depots()[kind].handles, Array.from({length: DEPOT_PARKED[kind]}, (_, i) => `${kind}#${i}`));
+    assert.equal(depots()[kind].away, 0);
+  }
+  const bus = layer.pools().rare.mesh.visible;
+  assert.ok(bus);
+  // S3's second bus trip: while it is away the first place is empty, and the other two keep their places
+  const o = occupanciesOf(compiled, 'S3')[0];
+  runDay(layer, camera, o.start - 300, o.start + 2, 1);
+  const visit = layer.inspect('S3').plan.visits.find(v => v.kind === 'bus');
+  const places = t => { layer.frame(camera, t, false); return [...depots().bus.handles].sort().join(','); };
+  assert.equal(places(visit.leaves - 5), 'bus#0,bus#1,bus#2');
+  const during = [];
+  for (let t = visit.leaves + 30; t < visit.returns - 30; t += 90) during.push(places(t));
+  assert.ok(during.every(h => h === 'bus#1,bus#2'), during.join(' | '));
+  assert.equal(depots().bus.away, 1);
+  assert.equal(places(visit.returns + 5), 'bus#0,bus#1,bus#2');
+  assert.equal(depots().bus.away, 0);
+  // the same time, the same places: nothing depends on what was drawn before
+  const twin = layerFor();
+  runDay(twin, camera, o.start - 300, o.start + 2, 1);
+  twin.frame(camera, visit.leaves + 200, false);
+  layer.frame(camera, visit.leaves + 200, false);
+  assert.deepEqual(twin.selectedDepots().find(d => d.kind === 'bus'), layer.selectedDepots().find(d => d.kind === 'bus'));
+  layer.dispose(); twin.dispose();
+});
+
+test('a stand with no access node keeps its static bus and bowser rows, and roads reserve instances only for stands that have one', () => {
+  const noAccess = {...table, roads: {...table.roads, stands: {...table.roads.stands, rows: table.roads.stands.rows.filter(r => r[0] !== 'S4')}}};
+  const bound = bindStands(decodeService(noAccess, identity), airport.stands);
+  assert.equal(bound.hidden('bus-S4'), false);
+  assert.equal(bound.hidden('bowser-S4'), false);
+  assert.equal(bound.hidden('stairs-S4'), true);
+  assert.equal(bound.hidden('bus-S5'), true);
+  const withRoads = bindStands(decodeService(table, identity), airport.stands), without = bindStands(decodeService({...table, roads: undefined}, identity), airport.stands);
+  assert.equal(withRoads.byId.get('S4').weight, without.byId.get('S4').weight + ROAD_RESERVE);
+  assert.equal(withRoads.depots.length, 3);
+  assert.equal(without.depots.length, 0);
+  assert.equal(withRoads.depots.reduce((n, d) => n + d.weight, 0), DEPOT_PARKED.bus + DEPOT_PARKED.bowser + DEPOT_PARKED.catering);
+});
+
+test('the vehicles share three meshes: eight draw calls in all, on desktop and phone, and the triangles drawn stay within the budget', () => {
+  assert.equal(MAX_DRAW_CALLS, 8);
+  const names = Object.values(TURNAROUND_GROUPS).flat();
+  assert.deepEqual(new Set(names), new Set(['stairs', 'belt', 'catering', 'gpu', 'tug', 'cart', 'pushTug', 'followme', 'bus', 'bowser']));
+  for (const group of Object.keys(TURNAROUND_GROUPS)) {
+    const geometry = buildTurnaroundGroup(group), parts = TURNAROUND_GROUPS[group];
+    assert.equal(geometry.getAttribute('aPartV').count, geometry.getAttribute('position').count);
+    assert.deepEqual(geometry.userData.partTriangles, parts.map(name => { const g = buildTurnaroundPart(name); const n = g.userData.triangles; g.dispose(); return n; }));
+    assert.equal(geometry.userData.triangles, geometry.userData.partTriangles.reduce((a, b) => a + b, 0));
+    const ids = new Set(geometry.getAttribute('aPartV').array);
+    assert.deepEqual([...ids].sort(), parts.map((_, i) => i));
+    geometry.dispose();
+  }
+  for (const profile of [null, PHONE]) {
+    const scene = new THREE.Scene();
+    const layer = layerFor({scene, profile});
+    const camera = cameraAt(150, 60, 40, [250, 0, 0]);
+    let calls = 0, drawn = 0, processed = 0, instances = 0;
+    runDay(layer, camera, 41000, 46000, 15, () => {
+      const stats = layer.stats();
+      calls = Math.max(calls, stats.drawCalls); drawn = Math.max(drawn, stats.triangles); processed = Math.max(processed, stats.processedTriangles);
+      instances = Math.max(instances, stats.instances);
+      assert.ok(stats.instances <= stats.cap, `${stats.instances} > ${stats.cap}`);
+    });
+    const meshes = scene.children.flatMap(g => g.children).filter(m => m.isInstancedMesh);
+    assert.ok(meshes.length <= MAX_DRAW_CALLS, `${meshes.length} meshes`);
+    assert.ok(calls <= MAX_DRAW_CALLS && calls >= 5, `${calls} draw calls`);
+    assert.ok(processed >= drawn && processed <= 4 * drawn, `${processed} processed for ${drawn} drawn`);
+    assert.ok(instances > 20);
+    layer.dispose();
+  }
+});
+
+test('a trip vehicle is detailed or a far box by its own distance, and one on the road is sampled when its stand is out of view', () => {
+  const layer = layerFor();
+  const overview = cameraAt(150, 60, 40, [250, 0, 0]);
+  const o = occupanciesOf(compiled, 'S3')[0];
+  runDay(layer, overview, o.start - 300, o.start + 2, 1);
+  const wait = layer.inspect('S3').plan.visits.filter(v => v.kind === 'bus')[0];
+  const tripOf = () => [layer.inspect('S3').trip[wait.actor]].filter(h => h?.pool);
+  // at the crossing, 400 m from its stand: the bus is near the camera, so it is a detailed bus
+  const crossing = cameraAt(135, 7, 236, [98, 1, 208]);
+  const t = 41916;
+  assert.ok(t > wait.leaves && t < wait.returns);
+  runDay(layer, crossing, t - 12, t, 1);
+  assert.equal(layer.inspect('S3').sampledAt, t, 'sampled although S3 is behind the camera');
+  assert.deepEqual(tripOf().map(h => !!h.farBox), [false], 'detailed');
+  const handle = layer.inspect('S3').trip[wait.actor];
+  runDay(layer, crossing, t + 0.5, t + 3, 0.5);
+  assert.equal(layer.inspect('S3').trip[wait.actor], handle, 'the instance handle is reused, not reallocated');
+  // from the hills the same bus is a far box
+  const hills = cameraAt(135, 150, 700, [98, 1, 208]);
+  runDay(layer, hills, t + 1, t + 3, 1);
+  assert.deepEqual(tripOf().map(h => !!h.farBox), [true], 'far');
+  assert.ok(layer.stats().pools.far > 0);
+  layer.dispose();
+});
+
+test('the flight card names the fuelling and the catering of a turnaround', () => {
+  const layer = layerFor();
+  const labels = new Set();
+  const camera = cameraAt(150, 60, 40, [250, 0, 0]);
+  for (const id of ['S1', 'S3', 'S4']) {
+    const o = occupanciesOf(compiled, id)[0];
+    runDay(layer, camera, o.start - 300, o.start + 2, 1);
+    for (let t = o.start; t < o.end; t += 20) {
+      const label = layer.status(o.arrival, t);
+      if (label) labels.add(label);
+    }
+  }
+  assert.ok(labels.has('Fuelling') && labels.has('Catering'), [...labels].join(', '));
   layer.dispose();
 });
