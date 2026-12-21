@@ -7,6 +7,7 @@ import {
   casterPartsFor,
   createImpostorMaterial,
   impostorGeometryFor,
+  lastBranchDistance,
   updateFadeUniforms,
 } from './tree-impostors.js';
 import {CASCADE_LAYERS} from './cascades.js';
@@ -422,8 +423,19 @@ function instanced(tp, name, castShadow, full = false) {
   }
   mesh.visible = mesh.count > 0;
   _state.set(mesh, state);
+  if (!castShadow) mesh.raycast = pickInstances;
   mesh.userData.featureAt = (hit) => tp.trees[state.order[hit.instanceId]]?.feature;
   return mesh;
+}
+// Three caches the sphere used for both render sorting and picking. Refit
+// it only on a pick after new trees have joined the batch.
+function pickInstances(raycaster, hits) {
+  const state = _state.get(this);
+  if (state.refit) {
+    this.computeBoundingSphere();
+    state.refit = false;
+  }
+  THREE.InstancedMesh.prototype.raycast.call(this, raycaster, hits);
 }
 function grow(mesh, tp, state, count) {
   const capacity = Math.min(tp.n, Math.max(count, state.order.length * 2));
@@ -520,16 +532,7 @@ function fill(mesh, tp, flags, planes = null, moved = true) {
   if (inside && state.inside && !changed) return;
   state.inside = inside;
   const sp = tp.spheres, slot = state.slot;
-  if (_touched.length < tp.n * 2) _touched = new Int32Array(tp.n * 2);
-  let touched = 0, count = mesh.count;
-  const move = (from, to) => {
-    const tree = state.order[from];
-    state.order[to] = tree;
-    slot[tree] = to;
-    mesh.instanceMatrix.array.copyWithin(to * 16, from * 16, from * 16 + 16);
-    mesh.instanceColor?.array.copyWithin(to * 3, from * 3, from * 3 + 3);
-    _touched[touched++] = to;
-  };
+  let count = mesh.count;
   // Two bit sets put changes back into source order before swap-removing
   // and appending. Only changed bits need to be visited in each word.
   const words = Math.ceil(tp.n / 32);
@@ -567,6 +570,11 @@ function fill(mesh, tp, flags, planes = null, moved = true) {
     }
   }
   if (!leaving && !joining) return;
+  if (joining) state.refit = true;
+  // Resolve the final order before touching the instance buffers. A swap
+  // may itself be removed later in the same turn. Record each slot once.
+  if (_touched.length < words) _touched = new Int32Array(words);
+  const kept = count - leaving;
   for (let word = 0; leaving && word < words; word++) {
     let bits = _changes[word];
     _changes[word] = 0;
@@ -574,52 +582,69 @@ function fill(mesh, tp, flags, planes = null, moved = true) {
       const tree = word * 32 + 31 - Math.clz32(bits & -bits);
       bits &= bits - 1;
       const at = slot[tree], last = count - 1;
-      if (at !== last) move(last, at);
+      if (at !== last) {
+        const moved = state.order[last];
+        state.order[at] = moved;
+        slot[moved] = at;
+        if (at < kept) _touched[at >>> 5] |= 1 << (at & 31);
+      }
       slot[tree] = -1;
       count--;
       leaving--;
     }
   }
   if (count + joining > state.order.length) grow(mesh, tp, state, count + joining);
-  const matrices = mesh.instanceMatrix.array, colors = mesh.instanceColor?.array;
   for (let word = 0; joining && word < words; word++) {
     let bits = _changes[word + words];
     _changes[word + words] = 0;
     while (bits) {
       const tree = word * 32 + 31 - Math.clz32(bits & -bits);
       bits &= bits - 1;
-      for (let i = 0; i < 16; i++) matrices[count * 16 + i] = tp.src[tree * 16 + i];
-      if (colors) for (let i = 0; i < 3; i++) colors[count * 3 + i] = tp.colors[tree * 3 + i];
       state.order[count] = tree;
-      slot[tree] = count;
-      _touched[touched++] = count++;
+      slot[tree] = count++;
       joining--;
     }
   }
   mesh.count = count;
   mesh.visible = count > 0;
-  if (state.grown) {
-    state.grown = false;
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    return;
-  }
-  // Upload only the touched instances, merged into runs.
-  const runs = touched > 1 ? _touched.subarray(0, touched).sort() : _touched;
-  // Removing the tail only changes the draw count. A version bump without
-  // any update ranges would make Three upload the *entire* backing buffer.
-  if (!touched || runs[0] >= count) return;
-  for (let a = 0; a < touched; ) {
-    let b = a;
-    // Bridge at most 2 KiB of matrix data to avoid two tiny WebGL transfers.
-    while (b + 1 < touched && runs[b + 1] <= runs[b] + 32) b++;
-    if (runs[a] < count) {
-      const end = Math.min(runs[b], count - 1);
-      mesh.instanceMatrix.addUpdateRange(runs[a] * 16, (end - runs[a] + 1) * 16);
-      mesh.instanceColor?.addUpdateRange(runs[a] * 3, (end - runs[a] + 1) * 3);
+  // Joining trees form one contiguous tail. Only the surviving prefix
+  // needs a sparse scan. Emit sorted ranges without sorting slot numbers.
+  const matrices = mesh.instanceMatrix.array, colors = mesh.instanceColor?.array;
+  const write = at => {
+    const tree = state.order[at];
+    for (let i = 0; i < 16; i++) matrices[at * 16 + i] = tp.src[tree * 16 + i];
+    if (colors) for (let i = 0; i < 3; i++) colors[at * 3 + i] = tp.colors[tree * 3 + i];
+  };
+  let first = -1, last = -1;
+  const extend = (start, end) => {
+    // Merge gaps up to 2 KiB to avoid a WebGL transfer per tree.
+    if (first < 0 || start - last > 32) {
+      if (first >= 0 && !state.grown) {
+        mesh.instanceMatrix.addUpdateRange(first * 16, (last - first + 1) * 16);
+        mesh.instanceColor?.addUpdateRange(first * 3, (last - first + 1) * 3);
+      }
+      first = start;
     }
-    a = b + 1;
+    last = end;
+  };
+  for (let word = 0; word * 32 < kept; word++) {
+    let bits = _touched[word];
+    if (!bits) continue;
+    _touched[word] = 0;
+    while (bits) {
+      const at = word * 32 + 31 - Math.clz32(bits & -bits);
+      bits &= bits - 1;
+      write(at);
+      extend(at, at);
+    }
   }
+  if (count > kept) {
+    for (let at = kept; at < count; at++) write(at);
+    extend(kept, count - 1);
+  }
+  if (first < 0) return;
+  extend(Infinity, Infinity); // flush the final range
+  state.grown = false;
   mesh.instanceMatrix.needsUpdate = true;
   if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
 }
@@ -1288,7 +1313,11 @@ function* impostorLevels(group, state, cells, resources) {
       for (const mesh of [distant.main, ...distant.shadows]) if (mesh) mesh.material = set.mid;
       distant.material = set.mid;
       distant.flags.fill(0);
-      distant.cast = [distant.flags, distant.flags, null];
+      // Shadows use the full, undithered scaffold, even when every main
+      // camera sample has faded to the billboard.
+      const bare = form === 'dead';
+      const casters = bare ? new Uint8Array(n) : distant.flags;
+      distant.cast = [casters, casters, null];
       for (const mesh of distant.shadows.splice(2)) retireInstances(mesh);
       touch(distant);
       const near = new Uint8Array(n), impostor = new Uint8Array(n), shadow = new Uint8Array(n), all = new Uint8Array(n).fill(1);
@@ -1299,6 +1328,7 @@ function* impostorLevels(group, state, cells, resources) {
       yield;
       const item = {
         form, trees, live: set.live, distant, branches, sprays,
+        fringe: bare ? [] : null,
         crowns: new Float64Array(4 * n), bounds: new THREE.Box3(), tallest: 0, allFar: false,
         impostor: make(impostorGeometryFor(atlas, form), set.impostor, form + ' impostors', tint, {flags: impostor, cast: [null, null, null]}),
         // Shadow-only stand-ins for impostor-level trees in cascades 0-1: the far caster slices (default,
@@ -1350,6 +1380,23 @@ function* impostorLevels(group, state, cells, resources) {
   }
   const lastEye = new THREE.Vector3();
   let lastKey;
+  // Only trees within one movement margin of the fade edge can change
+  // while the normal LOD classification is cached.
+  function trimBranches(item, eye, range) {
+    const {fringe, crowns, distant} = item;
+    let changed = false;
+    for (let j = 0; j < fringe.length; j++) {
+      const i = fringe[j], k = 4 * i;
+      const dx = crowns[k] - eye.x, dy = crowns[k + 1] - eye.y, dz = crowns[k + 2] - eye.z;
+      const limit = crowns[k + 3] * range + 0.1;
+      const visible = dx * dx + dy * dy + dz * dz <= limit * limit ? 1 : 0;
+      if (distant.flags[i] !== visible) {
+        distant.flags[i] = visible;
+        changed = true;
+      }
+    }
+    if (changed) touch(distant);
+  }
   function update(eye, camera) {
     const pxScale = updateFadeUniforms(fade, settings.impostors.renderer, camera);
     const {detailDistance: D, nearBand: nb, band, slack: M, shadowReach} = settings;
@@ -1359,9 +1406,18 @@ function* impostorLevels(group, state, cells, resources) {
     fade.lodThreshold.value = threshold;
     fade.lodNearDistance.value = D;
     fade.lodNearBand.value = nb;
-    const key = [pxScale, D, nb, threshold, band, M, shadowReach].join();
+    // The local crown span matches the shader on translated city tiles.
+    // Fall back to the full batch for custom camera rigs or scaled groups.
+    const m = group.matrixWorld.elements;
+    const canTrim = state.cascaded && camera.isPerspectiveCamera && !camera.parent &&
+      m[0] === 1 && m[5] === 1 && m[10] === 1 && !(m[1] || m[2] || m[4] || m[6] || m[8] || m[9]);
+    const range = canTrim ? lastBranchDistance(pxScale, threshold, fade.lodBand.value) : Infinity;
+    const key = [pxScale, D, nb, threshold, band, M, shadowReach, range].join();
     // Every form in this group uses the same eye and detail thresholds.
-    if (key === lastKey && lastEye.distanceTo(eye) < M) return;
+    if (key === lastKey && lastEye.distanceTo(eye) < M) {
+      for (const item of data) if (item.fringe?.length) trimBranches(item, eye, range);
+      return;
+    }
     lastKey = key;
     lastEye.copy(eye);
     const nearEnd = D + nb / 2 + M, midStart = D - nb / 2 - M;
@@ -1369,6 +1425,7 @@ function* impostorLevels(group, state, cells, resources) {
     const midScale = Math.max(threshold - band / 2, 1e-3), farScale = threshold + band / 2;
     for (const item of data) {
       const {near, impostor, shadow} = item.flags, mid = item.distant.flags;
+      const cast = item.distant.cast[0], fringe = item.fringe;
       // The box contains both distance-test points for every tree. Even the
       // tallest crown must be past both fades and the last near shadow.
       const closest = item.bounds.distanceToPoint(eye);
@@ -1379,8 +1436,10 @@ function* impostorLevels(group, state, cells, resources) {
       // These parts share a tree list but have independent flags. A distant
       // fade crossing does not invalidate branches, sprays or shadow slots.
       let nearChanged = false, midChanged = false, impostorChanged = false, shadowChanged = false;
+      if (fringe) fringe.length = 0;
       if (allFar) {
         near.fill(0); mid.fill(0); shadow.fill(0); impostor.fill(1);
+        if (fringe) cast.fill(0);
         nearChanged = midChanged = impostorChanged = shadowChanged = true;
       } else {
         const {trees, crowns} = item;
@@ -1399,7 +1458,16 @@ function* impostorLevels(group, state, cells, resources) {
           const isImpostor = dC >= pixels / farScale - M ? 1 : 0;
           const isShadow = !isMid && !isNear && dC <= shadowReach ? 1 : 0;
           if (near[i] !== isNear) { near[i] = isNear; nearChanged = true; }
-          if (mid[i] !== isMid) { mid[i] = isMid; midChanged = true; }
+          let visible = isMid;
+          if (fringe) {
+            if (cast[i] !== isMid) { cast[i] = isMid; midChanged = true; }
+            if (isMid) {
+              const edge = crowns[4 * i + 3] * range + 0.1;
+              if (Math.abs(dC - edge) <= M) fringe.push(i);
+              if (dC > edge) visible = 0;
+            }
+          }
+          if (mid[i] !== visible) { mid[i] = visible; midChanged = true; }
           if (impostor[i] !== isImpostor) { impostor[i] = isImpostor; impostorChanged = true; }
           if (shadow[i] !== isShadow) { shadow[i] = isShadow; shadowChanged = true; }
         }
