@@ -55,7 +55,7 @@ from shapely import STRtree, union_all
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import nearest_points
 
-from .airfield_features import from_extract
+from .airfield_features import check_features_file, from_extract
 from .airfield_stands import NOSE_WHEEL_FRACTION, config_number, WING_MARGIN_M, derive_stands, envelope, lead_zone, stand_paint
 from .osm_values import length_m
 
@@ -385,8 +385,9 @@ def _jet_bridges(layer, features, terminals):
             if db < da - 0.5:
                 a, b = b, a
         d = _unit(b.x - a.x, b.y - a.y)
+        position = STATUSES.index(feature.tags.get("x-status-position", STATUSES[OBSERVED]))     # a city supplement may say otherwise
         if layer.add(f"jetbridge-{feature.id}", "jetbridge", a.x, a.y, _bearing(d), (round(line.length, 1), None, None),
-                     OBSERVED, DERIVED):
+                     position, DERIVED):
             found.append((feature.id, a, b))
     return found
 
@@ -789,6 +790,11 @@ def airfield_objects(features, config=None, bounds=None, blocked=None, debug=Non
             stands, _jet_bridges(Layer(None), features, terminals),
             [("on a taxiway or runway", taxi_zone), ("on a lead-in line", lead_zones), ("on a stand number", paint_zone),
              ("in an aircraft's place", envelopes)], apron_ok, blocked_index, layer.inside))
+        from .airfield_roads import airfield_roads
+
+        roads = airfield_roads(features, stands, [a for _, a in aprons], taxis, runways, terminals, taxi_zone, blocked_index)
+        if roads:
+            service["roads"] = roads                  # the apron service roads (airfield_roads.py), over every stand of the extract
     keep_out = [("on a taxiway or runway", taxi_zone), ("on a lead-in line", lead_zones), ("on a stand number", paint_zone),
                 ("in an aircraft's place", envelopes), ("in a stand", nose_zone)]
     # Per airfield.
@@ -857,6 +863,8 @@ def airfield_objects(features, config=None, bounds=None, blocked=None, debug=Non
 def validate_config(config):
     """The airfield config, or a ValueError naming the first bad key (`objects`, `equipment_share`, `mast_height_m`, `mast_spacing_m`)."""
     objects_enabled(config)
+    if "features_file" in config:
+        check_features_file(config["features_file"])
     for key, low, high in (("equipment_share", 0.0, 1.0), ("mast_height_m", 8.0, 60.0), ("mast_spacing_m", 20.0, 400.0),
                            ("taxiway_width_m", 5.0, 80.0), ("taxilane_width_m", 5.0, 60.0), ("runway_width_m", 15.0, 100.0),
                            ("stand_number_height_m", 2.0, 20.0), ("paint_border_m", 0.0, 3.0)):
@@ -901,7 +909,7 @@ def object_layer(context, document, to_metric, wgs84, blocked=None):
     summary.pop("config", None)
     layer = dict(version=VERSION, columns=list(COLUMNS), kinds=list(KINDS), params={k: list(v) for k, v in PARAMS.items()},
                  statuses=list(STATUSES), rows=rows, summary=summary)
-    if any(records.get(k) for k in ("rows", "bridges", "dropped", "light")):
+    if any(records.get(k) for k in ("rows", "bridges", "dropped", "light", "roads")):
         from .airfield_service import encode_service
 
         layer["service"] = encode_service(records, wgs84)      # additive: the stand service table (airfield_service.py)
