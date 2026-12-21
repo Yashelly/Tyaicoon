@@ -14,12 +14,12 @@ const survey = Array.from({length:9}, (_,i) => i * 7.25);
 const splitRectangle = [...survey.map(x => [x,0]), ...survey.map(x => [58-x,12])];
 const families = Object.keys(panelBays);
 const originalDesigns = families.filter(family => family !== 'panel-renovated');
-function build(family, coords = rectangle, {gable_color, balcony_color, entrance_color, roof_color, roof_plan, finish, vacant_treatment, id = 'slab-1', elevation = () => 0, ...options} = {}, floors = 5, holes = [], wall_color = '#c4c0b9') {
+function build(family, coords = rectangle, {gable_color, balcony_color, entrance_color, panel_entrances, roof_color, roof_plan, finish, vacant_treatment, id = 'slab-1', elevation = () => 0, ...options} = {}, floors = 5, holes = [], wall_color = '#c4c0b9') {
   const ring = data => data.map(p => new THREE.Vector2(...p));
   const footprint = new THREE.Shape(ring(coords));
   for (const hole of holes) footprint.holes.push(new THREE.Path(ring(hole)));
   const properties = {height_m: floors * 2.85, floors, finish, roof_plan, vacant_treatment,
-    fabric: {family, wall_color, gable_color, balcony_color, entrance_color, roof_color, roof: 'flat'}};
+    fabric: {family, wall_color, gable_color, balcony_color, entrance_color, panel_entrances, roof_color, roof: 'flat'}};
   const out = {positions: [], uvs: [], colors: []};
   const part = appendOrdinaryBuilding({id, properties}, footprint, 0, elevation, out, [0,0], options);
   const walls = [];
@@ -393,6 +393,84 @@ function assertSameFacade(whole, split, family) {
   assert.ok(doors(whole).length > 0);
   assert.deepEqual(doors(split), doors(whole));
 }
+
+function doorCentres({part, positions}) {
+  const points = [];
+  for (let i = part.wallEnd * 3; i < part.surfaceStart * 3; i += 18) {
+    const width = Math.hypot(positions[i+3] - positions[i], positions[i+5] - positions[i+2]);
+    if (Math.abs(width - 1.57) < 1e-6 && positions[i+7] - positions[i+1] > 1.2) {
+      points.push(new THREE.Vector2((positions[i]+positions[i+3])/2, -(positions[i+2]+positions[i+5])/2));
+    }
+  }
+  return points;
+}
+
+test('supplied entrances replace every guessed stair, even at gables and across survey cuts', () => {
+  const centres = [[14.5, 0], [36.25, 0], [58, 4], [28.8, 12]];
+  const origin = new THREE.Vector2(115, -204), angle = .62;
+  const world = ([x, y]) => new THREE.Vector2(x - 29, y - 6).rotateAround(new THREE.Vector2(), angle).add(origin);
+  const panel_entrances = centres.map(p => world(p).sub(origin).toArray());
+  for (const family of families) for (const reverse of [false, true]) for (const dropBelow of [0, .5]) {
+    const draw = plan => {
+      const points = plan.map(p => world(p).toArray());
+      return build(family, reverse ? points.reverse() : points, {panel_entrances, dropBelow}, 9);
+    };
+    const full = draw(rectangle), cut = draw(splitRectangle);
+    const doors = doorCentres(cut);
+    assert.equal(doors.length, centres.length);
+    for (const c of centres) assert.ok(doors.some(p => p.distanceTo(world(c)) < .1), family);
+    assert.deepEqual(doorCentres(full).map(p => p.toArray().map(x => x.toFixed(5))).sort(),
+      doors.map(p => p.toArray().map(x => x.toFixed(5))).sort());
+    assert.ok([...cut.positions, ...cut.uvs, ...cut.colors].every(Number.isFinite));
+    for (let i = 0; i < cut.part.wallEnd; i += 6) {
+      const key = Math.floor(cut.uvs[i * 2] * 3);
+      for (let j = 1; j < 6; j++) assert.equal(Math.floor(cut.uvs[(i + j) * 2] * 3), key);
+    }
+  }
+});
+
+test('the measured stair occupies its own wall bay with no balcony in front', () => {
+  const panel_entrances = [[-14.5, -6], [7.25, -6]];
+  for (const dropBelow of [0, .5]) {
+    const options = {panel_entrances, dropBelow};
+    const full = build('panel-relief', rectangle, options, 9);
+    const cut = build('panel-relief', splitRectangle, options, 9);
+    assertSameFacade(full, cut, 'panel-relief');
+    const landings = verticesInCell(cut, 332, 382), balconies = verticesInCell(cut, 129, 255);
+    assert.ok(landings.length > 0 && balconies.length > 0);
+    for (const [x,,z] of landings) {
+      assert.equal(Math.abs(z), 0);
+      assert.ok(Math.min(Math.abs(x - 14.5), Math.abs(x - 36.25)) < 1.651);
+    }
+    for (const [x,,z] of balconies) {
+      if (Math.abs(z) < 1) assert.ok(Math.min(Math.abs(x - 14.5), Math.abs(x - 36.25)) >= 1.64);
+    }
+    for (const x of [14.5, 36.25]) {
+      const xs = landings.map(p => p[0]).filter(v => Math.abs(v - x) <= 1.651);
+      assert.ok(Math.abs((Math.min(...xs) + Math.max(...xs)) / 2 - x) < 1e-8);
+    }
+  }
+  const far = {roofGrid: 4, dropBelow: 1};
+  assert.deepEqual(build('panel-relief', rectangle, {...far, panel_entrances}), build('panel-relief', rectangle, far));
+  assert.equal(doorCentres(build('panel-relief', rectangle, {panel_entrances, dropBelow: 1})).length, 0);
+});
+
+test('invalid layouts fall back as a whole, including courtyard edges, corners and close neighbours', () => {
+  const holes = [[[20,3],[20,9],[26,9],[26,3]]];
+  const draw = panel_entrances => build('panel-relief', rectangle, {panel_entrances}, 9, holes);
+  const plain = draw(undefined), valid = [0,-6];
+  const layout = Array.from({length: 16}, (_, i) => [-26 + 3 * i, -6]);
+  assert.equal(doorCentres(draw(layout)).length, 16);
+  for (const rows of [[], null, {}, [null], [valid, []], [valid, [9,-6,0]], [valid, [NaN,6]], [valid, ['5',-6]],
+    [valid, [5,Infinity]], [valid, valid], [valid, [2.19,-6]], [valid, [-27.96,-6]], [valid, [11,-5.749]],
+    [valid, [-6,-3]], [valid, [0,0]], [...layout, [24,-6]]]) {
+    assert.deepEqual(draw(rows), plain);
+  }
+  const edgeCases = draw([[0,-6], [2.2,-6.25], [-27.95,-5.75]]);
+  assert.equal(doorCentres(edgeCases).length, 3);
+  assert.deepEqual(build('panel', rectangle, {panel_entrances: [valid]}), build('panel'));
+  assert.deepEqual(build('panel-loggia', rectangle, {panel_entrances: [valid]}, 1), build('panel-loggia', rectangle, {}, 1));
+});
 
 // The 14.4 m end walls are both longer than any individual front or rear span.
 const pairedEntries = [[0,0],[4,0],[4,1.3],[12,1.3],[12,0],[20,0],[20,1.3],[28,1.3],[28,0],[32,0],

@@ -19,7 +19,7 @@ import {createHemisphere, setupSkyLight} from './sky-light.js';
 import {platformPicker} from './transport-stops.js';
 import {derivedRoofColor, facadeName, factRows} from './fabric-materials.js';
 import {validRoofCapRows, validRoofFixtureRows, validRoofHousingRows} from './fabric-roofs.js';
-import {panelBays} from './panel-blocks.js';
+import {panelBays, validPanelEntranceRows} from './panel-blocks.js';
 import {entryColors} from './building-fabric.js';
 import * as THREE from 'three';
 import { createCameraRig } from './camera-rig.js';
@@ -600,6 +600,21 @@ function updateInspection(feature, sources, modeledRoof, architecture, partial =
       row('Mapped roof material', properties.finish.roof_material);
       row('Finish source', knownSource(properties.finish.source));
     }
+    function fabricSource(label, reference) {
+      if (typeof reference?.name === 'string' && reference.name.trim() &&
+          typeof reference.url === 'string' && /^https?:\/\//i.test(reference.url)) {
+        row(label, sourceNode(reference));
+      }
+    }
+    const {panel_entrances: entrances, entrance_basis: basis, entrance_reference: reference} = properties.fabric;
+    if (Object.hasOwn(panelBays, properties.fabric.family) && validPanelEntranceRows(entrances)) {
+      row('Supplied entrance positions', String(entrances.length));
+      if (Array.isArray(basis) && basis.length === entrances.length &&
+          basis.every(value => typeof value === 'string' && value.trim() && value.length <= 120)) {
+        row('Entrance evidence', new Set(basis).size === 1 ? basis[0] : basis.map((text, i) => `${i + 1}. ${text}`).join(' · '));
+      }
+      fabricSource('Entrance source', reference);
+    }
     const derivedRoof = derivedRoofColor(properties);
     if (derivedRoof) {
       row('Derived roof color', derivedRoof);
@@ -607,21 +622,15 @@ function updateInspection(feature, sources, modeledRoof, architecture, partial =
     }
     const {roof_fixtures: fixtures, roof_caps: caps, roof_housings: housings} = properties.fabric;
     if (properties.fabric.roof === 'flat' && properties.roof_plan == null && validRoofFixtureRows(fixtures)) {
-      function roofSource(label, reference) {
-        if (typeof reference?.name === 'string' && reference.name.trim() &&
-            typeof reference.url === 'string' && /^https?:\/\//i.test(reference.url)) {
-          row(label, sourceNode(reference));
-        }
-      }
       row('Estimated roof fixtures', String(fixtures.length));
-      roofSource('Roof fixture source', properties.fabric.roof_fixture_reference);
+      fabricSource('Roof fixture source', properties.fabric.roof_fixture_reference);
       if (validRoofCapRows(caps)) {
         row('Estimated round caps', String(caps.length));
-        roofSource('Roof cap source', properties.fabric.roof_cap_reference);
+        fabricSource('Roof cap source', properties.fabric.roof_cap_reference);
       }
       if (Object.hasOwn(panelBays, properties.fabric.family) && properties.height_m > 7 && validRoofHousingRows(housings)) {
         row('Estimated roof housings', String(housings.length));
-        roofSource('Roof housing source', properties.fabric.roof_housing_reference);
+        fabricSource('Roof housing source', properties.fabric.roof_housing_reference);
       }
     }
     if (!properties.roof_shape) row('Roof model', properties.fabric.roof + ' (estimated from building family)');

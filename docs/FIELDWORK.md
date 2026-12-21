@@ -91,6 +91,11 @@ and check clearance from parapets and fittings. Leave the housing out if its out
 
 For repeated apartment plans, compare both long faces from the street. Check recesses, stair
 windows and doors against the footprint before using the same entrance rule elsewhere.
+Does each stair open on the side you expect? A roof enclosure can extend towards the opposite
+wall. Check mapped entrance nodes, paths and street views. Supply
+[`fabric.panel_entrances`](SCENES.md#district-features) with the evidence for each position.
+These positions replace all automatic doors. Check long blocks for missing stairs and
+record incomplete coverage, especially when only one entrance appears on the map.
 When a host generates approximate rooftop units, label the layout as synthetic in the inspection
 record. Keep the references and exact outlines of reviewed roofs separate.
 

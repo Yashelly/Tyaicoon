@@ -69,6 +69,7 @@ RENDER_ALLOWLIST = {
         "fabric.gable_color",
         "fabric.balcony_color",
         "fabric.entrance_color",
+        "fabric.panel_entrances",
         "fabric.wall_finish",
         "fabric.roof_finish",
         "fabric.chimney",

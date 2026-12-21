@@ -441,6 +441,16 @@ class VariantLook(unittest.TestCase):
         self.assertEqual(rest["properties"]["fabric"], dict(roof_housing_reference=reference))
         self.assertEqual(tiles.merge_feature(render, rest), feature)
 
+    def test_panel_entrances_render_independently_of_their_evidence_and_roof_plan(self):
+        fabric = dict(family="panel-relief", roof="flat", panel_entrances=[[-8, -6], [8, -6]])
+        sources = dict(entrance_reference=dict(name="Test survey", url="https://example.org/entrances"),
+                       entrance_basis=["Surveyed", "Estimated from stair windows"])
+        feature = dict(id="way/8", properties=dict(fabric=dict(fabric, **sources), roof_plan={"evidence": "Separate review"}))
+        render, rest = tiles.split_feature("buildings", feature)
+        self.assertEqual(render["properties"]["fabric"], fabric)
+        self.assertEqual(rest["properties"]["fabric"], sources)
+        self.assertEqual(tiles.merge_feature(render, rest), feature)
+
     def test_panel_finishes_reach_the_renderer_without_changing_the_structural_fact(self):
         fabric = dict(family="panel-loggia", roof="flat", wall_finish="plaster",
                       wall_color="#e6ddcc", gable_color="#ad6247", balcony_color="#e5ddc8", entrance_color="#d2a856")

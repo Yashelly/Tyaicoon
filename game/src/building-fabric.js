@@ -180,6 +180,7 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
     gableTint: gableColor ? seen(gableColor, Infinity).multiply(white) : white,
     balconyTint: balconyColor ? seen(balconyColor, Infinity).multiply(white) : null,
     entranceColor: panelPaint(fabric.entrance_color),
+    entrances: fabric.panel_entrances,
   }) : null;
   for (const ring of rings) {
     ring.forEach((a, i) => {

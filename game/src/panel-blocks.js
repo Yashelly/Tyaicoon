@@ -197,6 +197,65 @@ function straightFronts(ring) {
   return outline.length === ring.length ? null : {outline, spans};
 }
 
+export function validPanelEntranceRows(rows) {
+  if (!Array.isArray(rows) || !rows.length || rows.length > 16) return false;
+  for (const point of rows) {
+    if (!Array.isArray(point) || point.length !== 2 || !Number.isFinite(point[0]) || !Number.isFinite(point[1])) return false;
+  }
+  return true;
+}
+
+// Place a full stair bay around each centre. Divide only the intervening
+// apartment fronts into regular bays, keeping narrow returns as solid panels.
+function entranceBays(centres, length, bayWidth) {
+  const bays = [];
+  let start = 0;
+  function apartments(end) {
+    const gap = end - start;
+    if (gap <= 1e-8) return;
+    const count = Math.max(1, Math.round(gap / bayWidth));
+    for (let i = 0; i < count; i++) {
+      bays.push({start: start + gap * i / count, end: start + gap * (i + 1) / count, solid: gap < 2.1});
+    }
+  }
+  centres.sort((a, b) => a - b);
+  centres.forEach((c, i) => {
+    const half = Math.min(1.65, c, length - c, (c - (centres[i-1] ?? -Infinity)) / 2,
+      ((centres[i+1] ?? Infinity) - c) / 2);
+    apartments(c - half);
+    bays.push({start: c - half, end: c + half, stair: true});
+    start = c + half;
+  });
+  apartments(length);
+  return bays;
+}
+
+// Only the exterior is eligible. A partial match must never suppress the
+// automatic stairs on the other walls. Resolve every point before drawing.
+function entranceLayout(rows, ring, outline, sides, bayWidth) {
+  if (!validPanelEntranceRows(rows)) return null;
+  const origin = new THREE.Box2().setFromPoints(ring).getCenter(new THREE.Vector2());
+  const points = [], runs = new Map(), eps = 1e-8;
+  for (const [east, north] of rows) {
+    const point = new THREE.Vector2(origin.x + east, origin.y + north);
+    let match;
+    for (const [i, edge] of sides.entries()) {
+      const length = edge.length();
+      if (length < 2.1 - eps) continue;
+      const delta = point.clone().sub(outline[i]), x = delta.dot(edge) / length;
+      if (Math.abs(delta.cross(edge)) > (.25 + eps) * length || x < 1.05 - eps || length - x < 1.05 - eps) continue;
+      if (match) return null;
+      match = {i, x, centre: outline[i].clone().addScaledVector(edge, x / length)};
+    }
+    if (!match || points.some(other => other.distanceTo(match.centre) < 2.2 - eps)) return null;
+    points.push(match.centre);
+    if (!runs.has(match.i)) runs.set(match.i, []);
+    runs.get(match.i).push(match.x);
+  }
+  for (const [i, centres] of runs) runs.set(i, entranceBays(centres, sides[i].length(), bayWidth));
+  return runs;
+}
+
 // Two pieces of a split bay must sample the same window at the cut.
 function clipCell(cell, start, end) {
   if (start === 0 && end === 1) return cell;
@@ -264,13 +323,14 @@ export function panelReliefProfile(ring, family, levels) {
 // Compute in footprint space while the tile is built. Only the walls use texture
 // coordinates. Horizontal surfaces and entrance canopies share the roof batch.
 export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, vertex,
-                           {gableTint = tint, balconyTint, entranceColor} = {}) {
+                           {gableTint = tint, balconyTint, entranceColor, entrances} = {}) {
   const early = family === 'panel-balcony', loggia = family === 'panel-loggia';
   const tower = family === 'panel-tower', renovated = family === 'panel-renovated';
   const highTower = tower && levels === 12;
   const storey = (top - sill) / levels, sign = THREE.ShapeUtils.isClockWise(ring) ? -1 : 1;
   const detailed = drop < .5 && storey > 2.1 && levels > 1;
   const {fronts, outline, sides, axis, profile} = panelPlan(ring, family, levels);
+  const layout = levels > 1 && storey > 2.1 && entranceLayout(entrances, ring, outline, sides, panelBays[family]);
   const stepped = family === 'panel-relief' || (tower || renovated) && outline.length > 4;
   const projections = sides.map((edge, i) => {
     if (early || edge.length() < 2.7 || edge.length() > 7.6) return false;
@@ -320,15 +380,18 @@ export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, ve
     const n = Math.max(1, Math.round(length / (front > .72 ? 3.9 : panelBays[family])));
     const gable = profile && exterior ? Math.abs(front) < .6 && length >= 2.7 : !stepped && Math.abs(alignment) < .6;
     const raised = exterior && projections[index];
-    const core = exterior && cores[index];
-    const entrySide = exterior && (profile ? profile.stairs.includes(index) : tower ? index === stairSide :
+    const bays = exterior && layout && layout.get(index);
+    const core = exterior && !layout && cores[index];
+    const entrySide = exterior && (layout ? !!bays : profile ? profile.stairs.includes(index) : tower ? index === stairSide :
       core || !mappedCores && alignment > .72 && length >= (stepped ? 6 : 12));
     const sections = tower ? 1 : Math.max(1, Math.round(length / (early ? 14.4 : levels >= 8 ? 23 : 18)));
     // Keep an odd number of bays on the stair face to centre the opening.
     const centreStair = tower && !stepped && entrySide && n % 2 === 0;
-    const columns = profile && entrySide ? 3 : core ? 1 : centreStair ? n + 1 : n;
-    const from = span ? span.start / length * columns : 0;
-    const to = span ? span.end / length * columns : columns;
+    const columns = bays ? bays.length : profile && entrySide ? 3 : core ? 1 : centreStair ? n + 1 : n;
+    // Measured bays have variable widths. Clip in metres on these runs and
+    // in the original uniform column coordinates everywhere else.
+    const from = bays ? span?.start ?? 0 : span ? span.start / length * columns : 0;
+    const to = bays ? span?.end ?? length : span ? span.end / length * columns : columns;
     const solid = gable || length < (stepped ? 2.7 : 2.15);
     function hasDeck(i, distance) {
       if (!exterior || solid || levels <= 1 || storey <= 2.1) return false;
@@ -343,24 +406,27 @@ export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, ve
       return distance === 2 || distance === 1 && levels < 8 && !(renovated && entrySide);
     }
     let previousDeck = false;
-    for (let i = Math.max(0, Math.floor(from) - 1); i < to; i++) {
+    for (let i = bays ? 0 : Math.max(0, Math.floor(from) - 1); i < columns; i++) {
+      const u = bays ? bays[i].start : i, v = bays ? bays[i].end : i + 1;
+      if (u >= to) break;
       const k = Math.floor((i + .5) * sections / columns);
       const center = Math.floor((k + .5) * columns / sections);
-      const stair = entrySide && (profile || tower ? i === center : !gable && (core || i === center && !raised));
+      const stair = bays ? bays[i].stair : entrySide && (profile || tower ? i === center : !gable && (core || i === center && !raised));
       const distance = Math.abs(i - center);
       const flank = highTower && gable && distance === 1;
-      const deck = !stair && hasDeck(i, distance);
-      if (i + 1 <= from) { previousDeck = deck; continue; }
-      const p = i <= from ? a : a.clone().lerp(b, (i - from) / (to - from));
-      const q = i + 1 >= to ? b : a.clone().lerp(b, (i + 1 - from) / (to - from));
-      const start = Math.max(0, from - i), end = Math.min(1, to - i);
+      const blank = bays && bays[i].solid;
+      const deck = !stair && !blank && hasDeck(i, distance);
+      if (v <= from) { previousDeck = deck; continue; }
+      const p = u <= from ? a : a.clone().lerp(b, (u - from) / (to - from));
+      const q = v >= to ? b : a.clone().lerp(b, (v - from) / (to - from));
+      const start = Math.max(0, (from - u) / (v - u)), end = Math.min(1, (to - u) / (v - u));
       // Only a real bay boundary gets a jamb or a door.
       const left = start === 0, right = end === 1;
       const key = index * 64 + i;
       const hash = Math.imul((seed ^ Math.imul(key + 1, 0x9e3779b1)) >>> 0, 0x45d9f3b) >>> 0;
       if (stair) {
         const cell = clipCell(tower || renovated || loggia && levels >= 8 ? screen : landing, start, end);
-        if (profile) {
+        if (profile || bays && !tower && !renovated && !(loggia && levels >= 8)) {
           stairWindows(p, q, cell, key);
         } else if (tower && detailed) {
           const l = p.clone().addScaledVector(out, -.48), r = q.clone().addScaledVector(out, -.48);
@@ -370,11 +436,14 @@ export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, ve
           caps.push([p, q, r, l, 0]);
         } else face(p, q, 0, levels, cell, key);
         if (left && storey > 2.1 && levels > 1 && drop < 1) {
-          doors.push([p, right ? q : p.clone().addScaledVector(along, length / columns), out]);
+          if (bays) {
+            const at = x => outline[index].clone().addScaledVector(along, x);
+            doors.push([at(u), at(v), out]);
+          } else doors.push([p, right ? q : p.clone().addScaledVector(along, length / columns), out]);
         }
       } else if (!deck) {
         const accent = renovated && !solid && distance === 1 && entrySide;
-        const cell = flank || accent ? landing : solid ? concrete : hash & 256 ? reversedWindow : windowBay;
+        const cell = blank ? concrete : flank || accent ? landing : solid ? concrete : hash & 256 ? reversedWindow : windowBay;
         const color = exterior && gable && cell === concrete ? gableTint : tint;
         face(p, q, 0, levels, clipCell(cell, start, end), key, color);
       } else {
