@@ -42,6 +42,39 @@ export function clearWeather() {
   apply(calendar);
 }
 
+// The live weather report's fields still valid (weather-report.js). Only its snow is drawn for now; the rest is there
+// for the weather button and panel.
+let live = null;
+export function setLiveWeather(report) {
+  live = report ?? null;
+}
+
+// The live report as shown, or null without any live field. Its snow is always the snow on the map: the live reading
+// standing (from the snow provider or the report, with its own source), and none while the calendar or a manual
+// setting shows, so the map and the panel cannot disagree.
+export function liveWeather() {
+  const shown = reported && details?.live === true && Number.isFinite(details.cover) ? details : null;
+  const out = {version: live?.version ?? 1, sources: {...live?.sources}};
+  for (const [name, field] of Object.entries(live ?? {})) {
+    if (name !== 'version' && name !== 'sources' && name !== 'snow') out[name] = field;
+  }
+  // Sources left without a field (the report's own snow source) drop out.
+  for (const key of Object.keys(out.sources)) {
+    if (!Object.entries(out).some(([name, field]) => name !== 'sources' && field?.from === key)) delete out.sources[key];
+  }
+  if (shown) {
+    let key = 'snow', n = 1;
+    while (key in out.sources) key = `snow${n++}`;
+    const source = {provider: shown.provider ?? 'unknown', modelled: shown.modelled === true, fields: ['snow']};
+    for (const name of ['station', 'source', 'attribution']) if (typeof shown[name] === 'string') source[name] = shown[name];
+    if (Number.isFinite(shown.lat) && Number.isFinite(shown.lon)) Object.assign(source, {lat: shown.lat, lon: shown.lon});
+    out.sources[key] = source;
+    out.snow = {depth: shown.depth ?? null, cover: shown.cover, state: shown.state ?? (shown.cover > 0 ? 'snow' : 'clear'),
+      time: shown.time, from: key};
+  }
+  return Object.keys(out).length > 2 ? out : null;
+}
+
 // What the snow shown comes from: the details given with the report standing ({} without any), null for the calendar.
 export const weatherReport = () => reported ? details ?? {} : null;
 

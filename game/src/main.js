@@ -69,6 +69,7 @@ import {citySettings} from './city-settings.js';
 import {dressTheSeason} from './foliage.js';
 import {followSeasons} from './season.js';
 import {followSnowReports, snowSettings} from './snow-report.js';
+import {followWeatherReports, reportSettings} from './weather-report.js';
 import {onWeatherChange} from './weather.js';
 import {installSnow} from './snow.js';
 
@@ -357,6 +358,12 @@ function creditsFor(data) {
   const sources = [...(data.sources ?? [])];
   const snow = snowSettings(data.experience, sceneCentre(data));
   if (snow) sources.push({name: 'Snow cover reports', url: snow.source, license: snow.attribution});
+  const report = data.experience?.weather?.report;
+  const reportSource = report && reportSettings(data.experience, sceneCentre(data));
+  if (reportSource && (report.source ?? reportSource.source ?? report.attribution)) {
+    sources.push({name: 'Weather reports', url: report.source ?? reportSource.source,
+      license: report.attribution ?? reportSource.attribution});
+  }
   const imagery = data.base?.ground_imagery?.source;
   if (imagery) {
     const url = imagery.license_evidence ?? imagery.url;
@@ -1130,6 +1137,8 @@ async function loadViewer(data, baseUrl) {
   // Live snow on the ground where the scene names a snow provider (experience.weather.snow, docs/WEATHER.md); survey mode
   // and pinned views keep the calendar.
   if (!surveyMode) followSnowReports({settings: snowSettings(data.experience, sceneCentre(data)), params, clock});
+  // The shared weather report (experience.weather.report): only its snow is drawn for now, unless the snow block gives it.
+  if (!surveyMode) followWeatherReports({settings: reportSettings(data.experience, sceneCentre(data)), params, clock});
   let fleetPreview, scheduled, displayBodies=[];
   // Aircraft and paint are optional. A scene without a timetable requests no flight modules.
   let flights=null,flightError=null,journey=null;
