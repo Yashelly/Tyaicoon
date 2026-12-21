@@ -249,7 +249,18 @@ If a colour repeats across the building, `fabric.balcony_color` paints the opaqu
 
 The viewer places windows and balconies along whole straight walls even when a survey divides them into short edges. At street level the building ID and bay determine the glazing pattern. Some stacks are fully enclosed. Others have one or two open balconies, sometimes with a partial windscreen that shares the night lighting of the window behind it. Projecting balconies have a narrow concrete lip. Renovated stacks keep their uniform glazing.
 
-At close range, exposed foundations can have small framed windows clear of the doors. A supplied entrance can have a low threshold if the adjoining walls form a deep enough recess, the ground is level and the footprint leaves space. The viewer has no information about pavement clearance for a ramp. These architectural details are estimates. They reuse the existing wall texture and roof batch.
+At close range, exposed foundations can have small framed windows clear of the doors. The viewer chooses one estimated porch type for the whole building, including both automatic and supplied layouts.
+
+| Building | Entrance detail |
+| --- | --- |
+| `panel-balcony` | Open porch with one windbreak |
+| `panel-relief` below eight storeys | Shallow landing with short side walls |
+| `panel-relief` from eight storeys | Raised landing with three steps and handrails |
+| `panel-loggia` | Two deep concrete side walls |
+| `panel-tower` | Wide lobby with a glazed sidelight and a deep canopy |
+| `panel-renovated` | Glazed door with a thin metal canopy |
+
+Each entrance checks the ground and the building outline locally. A raised porch can fall back to a low step or just the framed door and canopy. The model has no measurements for ramps, adjacent paths or individual door designs. The porch details share the roof batch. Only the door and canopy remain at medium detail.
 
 For example, a fictional survey in Lindenmere found projecting balconies on five-storey slabs from 1962–1969. A rule in the profile's `rules` array can use that local finding. Placing it after `wall-brick` gives the built-in renovation rules priority. Missing dates and conflicting storey counts leave this rule unmatched.
 

@@ -7,6 +7,7 @@ import {appendOrdinaryBuilding} from '../src/building-fabric.js';
 import {facadeName, palettes, paintFacade, renderedTones, wallOf} from '../src/fabric-materials.js';
 import {computeTile} from '../src/geometry.js';
 import {panelBays, panelReliefProfile} from '../src/panel-blocks.js';
+import {panelEntranceType} from '../src/panel-entrances.js';
 import {createSharedResources, makeTile, wrapV1} from '../src/tile-build.js';
 
 const rectangle = [[0, 0], [58, 0], [58, 12], [0, 12]];
@@ -518,27 +519,73 @@ function fittingFaces({positions, part}) {
   return faces;
 }
 
-test('thresholds require a supplied entrance, two deep returns and level clear space', () => {
+test('low landings follow the higher corner but avoid steep or obstructed approaches', () => {
   const ring = [[0,0],[6,0],[6,1.2],[12,1.2],[12,0],[18,0],[18,12],[0,12]];
   const draw = (outline, options) => fittingFaces(build('panel-relief', outline, {panel_entrances:[[0,-4.8]], ...options}));
-  const steps = faces => faces.filter(({a,normal}) => Math.abs(a.y-.12) < 1e-7 && normal.y > 0);
+  const steps = faces => faces.filter(({a,width,normal}) => a.y > 0 && a.y < .35 && width > 1.8 && normal.y > 0);
   for (const outline of [ring,[...ring].reverse()]) {
     const faces = draw(outline);
     assert.equal(steps(faces).length, 1);
     const [step] = steps(faces);
-    assert.ok(Math.abs(step.width - 1.88) < 1e-7 && Math.abs(step.b.distanceTo(step.c) - .64) < 1e-7);
+    assert.ok(Math.abs(step.a.y - .12) < 1e-7);
+    assert.ok(Math.abs(step.width - 2.44) < 1e-7 && Math.abs(step.b.distanceTo(step.c) - .64) < 1e-7);
     const canopy = faces.filter(({a,b,c,normal}) => a.y > 2 && normal.y && Math.abs(b.distanceTo(c)-1.3) < 1e-7);
     assert.equal(canopy.length, 2);
     canopy.sort((a,b) => a.a.y-b.a.y);
     assert.ok(canopy[0].normal.y < 0 && canopy[1].normal.y > 0);
-    assert.equal(steps(draw(outline,{elevation:(x,z) => (z+1.2)*.16})).length, 0);
+    const [climb] = steps(draw(outline,{elevation:(x,z) => (z+1.2)*.16}));
+    assert.ok(climb.a.y > .64 * .16 && climb.a.y < .20);
+    assert.equal(steps(draw(outline,{elevation:x => (x-9)*.3})).length, 0);
     assert.equal(steps(draw(outline,{dropBelow:.5})).length, 0);
-    assert.equal(steps(draw(outline,{panel_entrances:undefined})).length, 0);
   }
-  assert.equal(steps(draw(rectangle,{panel_entrances:[[0,-6]]})).length, 0);
+  assert.equal(steps(draw(rectangle,{panel_entrances:[[0,-6]]})).length, 1);
+  assert.equal(steps(draw(pairedEntries,{panel_entrances:undefined})).length, 2);
   const obstructed = draw([[0,0],[9.2,.3],[7.8,1.2], ...ring.slice(3)]);
   assert.ok(obstructed.some(({width}) => Math.abs(width - 1.57) < 1e-7));
   assert.equal(steps(obstructed).length, 0);
+});
+
+test('panel entrances repeat by construction and keep near details out of coarser tiles', () => {
+  const types = [
+    ['panel-balcony', 5, 'open', 1.20], ['panel-relief', 5, 'recessed', .64],
+    ['panel-loggia', 9, 'sheltered', 1.32], ['panel-relief', 9, 'raised', 1.24],
+    ['panel-tower', 12, 'tower', 1.55], ['panel-renovated', 5, 'glazed', 1.14],
+  ];
+  for (const [family, floors, type, depth] of types) {
+    assert.equal(panelEntranceType(family, floors), type);
+    for (const coords of [rectangle, [...rectangle].reverse()]) {
+      const draw = dropBelow => build(family, coords, {panel_entrances:[[-12,-6],[12,-6]], dropBelow}, floors);
+      const close = draw(0), mid = draw(.5);
+      assert.deepEqual(doors(close), doors(mid));
+      assert.equal(doors(close).length, 2);
+      const landings = row => fittingFaces(row).filter(({a,b,c,width,normal}) =>
+        a.y < .4 && width > 2 && normal.y > 0 && Math.abs(b.distanceTo(c) - depth) < 1e-6);
+      assert.equal(landings(close).length, 2, type);
+      assert.equal(landings(mid).length, 0, type);
+      assert.equal(doors(draw(1)).length, 0);
+      // The upright pull sits on the opening leaf, on the same side for either winding.
+      const pulls = fittingFaces(close).filter(({a,b,c,width}) =>
+        Math.abs(width - .04) < 1e-7 && Math.abs(c.y - b.y - .31) < 1e-7 && Math.abs(a.z - .18) < 1e-7);
+      assert.deepEqual(pulls.map(({a,b}) => Math.round((a.x+b.x)*50)).sort(), [1681,4081]);
+    }
+  }
+});
+
+test('raised entries keep the flight and both handrails inside the bay, or use a low landing', () => {
+  const draw = (options = {}) => fittingFaces(build('panel-relief', rectangle,
+    {panel_entrances:[[-27.95,-6]], ...options}, 9));
+  const treads = faces => faces.filter(({a,width,normal}) => a.y < .4 && width > 1.8 && normal.y > 0);
+  const flat = draw();
+  const steps = treads(flat);
+  assert.deepEqual(steps.map(({a}) => Math.round(a.y*100)), [36,24,12]);
+  assert.ok(steps.every(({a,b}) => Math.min(a.x,b.x) > 0 && Math.max(a.x,b.x) < 2.1));
+  const posts = faces => faces.filter(({a,b,c,width}) => Math.abs(width-.05) < 1e-7 &&
+    a.z === b.z && Math.abs(c.y-a.y-.9) < 1e-7);
+  assert.equal(posts(flat).length, 6);
+  const slope = draw({elevation:(x,z) => z > 1.5 ? (x-1.05)*.2 : 0});
+  assert.equal(treads(slope).length, 1);
+  assert.equal(posts(slope).length, 0);
+  assert.equal(posts(draw({dropBelow:.5})).length, 0);
 });
 
 test('basement lights avoid doors and require exposed foundations on both ends', () => {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import * as THREE from 'three';
+import {panelEntrances} from './panel-entrances.js';
 
 export const panelBays = {
   'panel-balcony': 2.95, 'panel-loggia': 3.2, 'panel-relief': 3.1,
@@ -15,7 +16,7 @@ const widePanes = [134, 221], wideEarlyPanes = [134, 204];
 // Two framed panes from the apartment cell. The windscreen and the window
 // behind it share a light switch, including on survey cuts through the glass.
 const halfWindow = [26, 102], halfEarly = [23, 79], halfTower = [21, 74];
-const doorPaint = ['#513b32', '#474c4e', '#495858', '#59433a', '#41494b'];
+
 function concreteJoints(rect, wall) {
   let noise = new THREE.Color(wall).getHex();
   // Fine aggregate, seam sealant and a slightly dirty drip edge.
@@ -457,7 +458,7 @@ export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, ve
           if (bays) {
             const at = x => outline[index].clone().addScaledVector(along, x);
             doors.push([at(u), at(v), out, index]);
-          } else doors.push([p, right ? q : p.clone().addScaledVector(along, length / columns), out]);
+          } else doors.push([p, right ? q : p.clone().addScaledVector(along, length / columns), out, index]);
         }
       } else if (!deck) {
         const accent = renovated && !solid && distance === 1 && entrySide;
@@ -529,10 +530,7 @@ export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, ve
     }
   }
   function fittings(quad, elevation, spans) {
-    const slab = new THREE.Color('#aeaca2'), jamb = new THREE.Color('#69665b');
-    const glass = new THREE.Color('#82939a'), basement = new THREE.Color('#404b50');
-    const surround = entranceColor ? new THREE.Color(entranceColor) : jamb;
-    const door = new THREE.Color(doorPaint[(seed >>> 9) % doorPaint.length]);
+    const slab = new THREE.Color('#aeaca2'), basement = new THREE.Color('#404b50');
     function flat(a, b, c, d, y, color) {
       for (const p of [a, b, c, a, c, d]) vertex(p, y, 0, 0, color);
     }
@@ -555,61 +553,8 @@ export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, ve
         quad(l, r, sill - .77, sill - .77, sill - .48, sill - .48, basement);
       }
     }
-    for (const [a, b, out, index] of doors) {
-      const middle = a.clone().lerp(b, .5);
-      const dir = b.clone().sub(a).normalize();
-      const base = elevation(middle.x, -middle.y);
-      // The foundation can be a storey high on the downhill side. Size the
-      // door and canopy from the pavement while staying below the first landing.
-      const head = Math.min(top, sill + storey * .81, base + 2.55);
-      if (head < base + 1.4) continue;
-      function strip(width, depth, y, z, color) {
-        const c = middle.clone().addScaledVector(out, depth);
-        const p = c.clone().addScaledVector(dir, -width * .5), q = c.clone().addScaledVector(dir, width * .5);
-        quad(p, q, y, y, z, z, color);
-        return [p, q];
-      }
-      if (detailed) strip(1.95, .04, base, head, surround);
-      strip(1.57, .09, base, head - .12, door);
-      if (detailed) strip(.08, .11, base, head - .12, jamb);
-      // The centre seam divides one muted pane into two door lights.
-      if (detailed && head - base >= 2.1) strip(1.26, .10, base + 1.02, head - .38, glass);
-      const width = Math.min(3.3, a.distanceTo(b));
-      const [l, r] = strip(width, 1.3, head, head + .19, slab);
-      const rearL = l.clone().addScaledVector(out, -1.3), rearR = r.clone().addScaledVector(out, -1.3);
-      if (detailed && sign < 0) flat(r, l, rearL, rearR, head + .19, slab);
-      else flat(l, r, rearR, rearL, head + .19, slab);
-      if (!detailed) continue;
-      quad(rearL, l, head, head, head + .19, head + .19, slab);
-      quad(r, rearR, head, head, head + .19, head + .19, slab);
-      if (sign > 0) flat(rearL, rearR, r, l, head, jamb);
-      else flat(rearR, rearL, l, r, head, jamb);
-
-      // Only add a threshold in a supplied entrance recess. The model has
-      // no pavement clearance data beyond the two flanking wall returns.
-      if (index == null || head - base < 2.25 || sill - base < .35 || sill - base > .95) continue;
-      const before = sides[(index + sides.length - 1) % sides.length], after = sides[(index + 1) % sides.length];
-      if (before.dot(out) > -.8 || after.dot(out) < .8) continue;
-      const stepL = middle.clone().addScaledVector(dir, -.94), stepR = middle.clone().addScaledVector(dir, .94);
-      const frontL = stepL.clone().addScaledVector(out, .64), frontR = stepR.clone().addScaledVector(out, .64);
-      if ([stepL, stepR, frontL, frontR].some(p => Math.abs(elevation(p.x, -p.y) - base) > .04)) continue;
-      // A sloping return or an opposing wall can also enter the recess.
-      const blocked = sides.some((edge, i) => {
-        if (i === index) return false;
-        const x = outline[i].x - middle.x, y = outline[i].y - middle.y;
-        const u = x * dir.x + y * dir.y, v = u + edge.dot(dir);
-        if (Math.min(u,v) > 1 || Math.max(u,v) < -1) return false;
-        const z = x * out.x + y * out.y, w = z + edge.dot(out);
-        return Math.min(z,w) < .74 && Math.max(z,w) > 0;
-      });
-      if (blocked) continue;
-      const low = base - .06, high = base + .12;
-      quad(stepL, frontL, low, low, high, high, slab);
-      quad(frontL, frontR, low, low, high, high, slab);
-      quad(frontR, stepR, low, low, high, high, slab);
-      if (sign > 0) flat(frontL, frontR, stepR, stepL, high, slab);
-      else flat(frontR, frontL, stepL, stepR, high, slab);
-    }
+    panelEntrances(doors, {family, levels, seed, entranceColor, detailed, vertex, elevation,
+      sign, sill, storey, top, outline, sides});
   }
   return {wall, fittings, runLength: edge => fronts?.spans[edge].length};
 }
