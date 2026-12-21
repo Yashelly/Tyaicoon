@@ -199,7 +199,7 @@ export function createFlightLayer({scene,block,airfields,network=null,date,profi
       fleet.group.visible=!active;
       turnaround?.setVisible(!active);
       if(active && card) { card.remove(); card=null; }
-    },get service(){return service;},
+    },get service(){return service;},get turnaround(){return turnaround;},
     stats:()=>({visible:count,drawCalls:count?2:0,triangles:bodies.stats().triangles,
       paintBytes:bodies.stats().paintBytes,issues:service.plan.issues,dropped:service.plan.dropped,
       movements:service.plan.movements.length,day:service.plan.date,board,turnaround:turnaround?turnaround.stats():null,

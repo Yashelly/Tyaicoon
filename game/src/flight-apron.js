@@ -11,8 +11,9 @@ import {carryOnFromNetwork, junctionOf} from './turnaround-layer.js';
 // of the nose on the axis, the ground power unit and the belt loader beside the right of the fuselage, the mobile stairs
 // further ahead on the right (the stand's left is where a jet bridge comes in), the baggage tug beyond the right wingtip
 // with its carts behind it. The six stands that are contact stands (`bridge: true` in the fixture network) also have a
-// jet bridge: its rotunda at a small gatehouse 26 to 30 m to the left of the stand axis, its cab mapped a few metres short
-// of the door, so that docking telescopes and swings it.
+// jet bridge: its rotunda at a small gatehouse 30 m to the left of the stand axis, 48 m ahead of the stop (a bridge reaches at most 60 m), its cab mapped 5 to 9 m short of
+// the door of the aircraft types of the practice day (the doors are where the paint draws them, airframe-service.js), so that docking
+// telescopes and swings it within the tolerance.
 // A tiny synthetic router for this apron: from a runway hold or exit node along the parallel taxiway at x = 90, then east
 // along the stand's own line. The fallback without a router is tested separately (tests/flight-service.test.js).
 export function practiceRouter(airport) {
@@ -69,7 +70,7 @@ export function practiceService(stands) {
     at(stand, 'baggage', 36, 19.5, stand.heading_deg, 2 + (i % 2));
     if (PRACTICE_BRIDGE_STANDS.includes(stand.id)) {
       const [x, z] = stand.stop;
-      bridges.push([stand.id, 'jetbridge-practice-' + stand.id, x + 50, z - 30, x + 6.7, z - 11.7]);
+      bridges.push([stand.id, 'jetbridge-practice-' + stand.id, x + 48, z - 30, x + 1, z - 12.5]);
     }
   }
   rows.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1]));
@@ -217,8 +218,8 @@ export function createPracticeField(scene) {
   }
   // Jet bridge gatehouses: the rotundas of practiceService() stand against these small blocks.
   for(const z of [-245,-175,-35,35,175,245]) {
-    box(concrete,304.5,2.2,z-30,9,4.4,5);
-    box(roof,304.5,4.5,z-30,9.6,.3,5.6,0,0,'metal');
+    box(concrete,302.5,2.2,z-30,9,4.4,5);
+    box(roof,302.5,4.5,z-30,9.6,.3,5.6,0,0,'metal');
   }
   // Parked apron equipment sits at the terminal side of the stands.
   for(const z of [-280,-140,0,140,280]) {

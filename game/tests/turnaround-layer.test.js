@@ -330,6 +330,41 @@ test('a bridge shared by two stands docks to the one that is occupied, the earli
   layer.dispose();
 });
 
+test('a bridge whose ground becomes known after its stand was sampled is drawn docked, on a clock that does not move', () => {
+  // The rotunda's ground is unknown (terrain not loaded) while S5 is planned and sampled; the pool entry is allocated later. A paused
+  // clock samples the stand only once, so the bridge must take the docked pose when it is allocated, not wait for the next sample.
+  let loaded = false;
+  const layer = layerFor({elevation: (x, z) => (x > 280 && !loaded ? NaN : 0)});
+  const camera = cameraAt(180, 60, 0, [250, 0, -35]);
+  for (let i = 0; i < 20; i++) layer.frame(camera, 42600, false);
+  const entry = layer.inspect('S5');
+  assert.ok(entry.active && entry.plan.bridge.docks, 'S5 is planned with a docking bridge');
+  assert.equal(entry.bridgeHandle, null, 'its pool entry waits for the ground');
+  loaded = true;
+  for (let i = 0; i < 70; i++) layer.frame(camera, 42600, false);
+  const after = layer.inspect('S5');
+  assert.ok(after.bridgeHandle, 'the bridge is allocated once the ground is known');
+  assert.equal(after.bridgeController, 'S5');
+  const length = layer.bridgePool().attr.aBridge.array[4 * after.bridgeHandle.index];
+  assert.ok(Math.abs(length - after.out.bridge.length) < 1e-4 && Math.abs(length - after.plan.bridge.mapped.length) > 3, `docked length ${length}`);
+  layer.dispose();
+});
+
+test('the practice apron bridges dock to every jet of the practice day, at the door the paint draws', () => {
+  const layer = layerFor();
+  const camera = cameraAt(200, 120, 0, [250, 0, 0]);
+  let docked = 0;
+  for (const id of ['S2', 'S3', 'S5', 'S6', 'S8', 'S9']) {
+    const o = occupanciesOf(compiled, id)[0], type = o.arrival.type;
+    for (let i = 0; i < 8; i++) layer.frame(camera, o.start + 240, false);
+    const plan = layer.inspect(id).plan;
+    if (plan?.bridge?.docks) docked++;
+    else assert.ok(plan?.integralStairs || !plan?.bridge || plan.bridge.reason === 'integral stairs', `${id} (${type}): bridge does not dock: ${plan?.bridge?.reason}`);
+  }
+  assert.ok(docked >= 5, `${docked} bridges docked`);
+  layer.dispose();
+});
+
 test('sampling a steady scene reuses its buffers: same arrays, same objects, nothing resampled at the same second', () => {
   const layer = layerFor();
   const camera = cameraAt(180, 60, 50, [250, 0, 40]);

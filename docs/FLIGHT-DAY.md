@@ -10,7 +10,7 @@ npm --prefix game run build:flights
 python3 -m http.server 8294 --bind 127.0.0.1 --directory game/output/flight-site
 ```
 
-Open [the practice runway](http://127.0.0.1:8294/flight-day.html). Press Play, drag the clock, orbit or click an aircraft. The approach, lights, touchdown, take-off, apron and cockpit cameras seek the same offline plan. Night changes the light while keeping the service time. For reproducible captures run this in another shell.
+Open [the practice runway](http://127.0.0.1:8294/flight-day.html). Press Play, drag the clock, orbit or click an aircraft. The approach, lights, touchdown, take-off, apron and cockpit cameras seek the same offline plan. Four ground cameras watch the [turnaround](#turnaround-at-the-stand) without following an aircraft: remote stand S4 from the front left or the rear right (the belt loader side), contact stand S5 with its docking bridge, and an overview of the whole apron. They start at the service of that stand in full swing (S4 is occupied from 12:02:39 to 12:51:06, S5 from 11:30:26 to 12:20:56) and the clock slider covers every stand's arrival, parking, pushback and departure. Night changes the light while keeping the service time. For reproducible captures run this in another shell.
 
 ```sh
 node game/scripts/flight-check.mjs http://127.0.0.1:8294 ../study/flight-check

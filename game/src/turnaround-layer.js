@@ -681,6 +681,7 @@ export function createTurnaroundLayer({
         e.handle = {pool: null, index: -1};
         bridgePool.alloc(e.handle);
         writeBridge(e, e.yaw, e.length, 0);
+        refreshBridge(e, lastClock);                                  // a stand sampled before the handle existed has the bridge already
         bridgesPending--;
       }
     } else if (elevation && frameNo % 300 === 0) {                   // the terrain under a bridge may have been refined
@@ -1029,9 +1030,11 @@ export function createTurnaroundLayer({
   }
 
   // ------------------------------------------------------------------------------------------------------------- frame
+  let lastClock = 0;
   function frame(camera, seconds, nightNow) {
     if (disposed) return false;
     frameNo++;
+    lastClock = seconds;
     const nextCompiled = flights?.() ?? null;
     if (nextCompiled !== compiled) rebind(nextCompiled);
     nightValue = standardNight(nightNow);

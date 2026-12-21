@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {airframes} from '../src/airframes.js';
+import {airframeGeometry} from '../src/aircraft-geometry.js';
 import {WING_CLEAR_M, airframeStations, integralStairsTypes, resolveAirframe, serviceTable} from '../src/airframe-service.js';
 
 test('every airframe has a service table entry and consistent stations', () => {
@@ -44,12 +45,23 @@ test('types that carry their own stairs, and aliases', () => {
 
 test('a station is in the stand frame: ahead of the stop, left of the heading', () => {
   // flight-ground.js: centre = stop - noseOffset * (sin h, -cos h). A station (f, l) is at stop + f*(sin h, -cos h)
-  // + l*(-cos h, -sin h). The A320's L1 door is 0.125 of the length behind the nose on the left.
+  // + l*(-cos h, -sin h). The A320's L1 door is 0.142 of the length behind the nose on the left.
   const st = airframeStations('A320'), h = 90 * Math.PI / 180;           // heading east
   const world = (f, l) => [f * Math.sin(h) - l * Math.cos(h), -f * Math.cos(h) - l * Math.sin(h)];
   const [x, z] = world(st.door1.f, st.door1.l);
-  assert.ok(Math.abs(x - (st.nose - 0.125 * st.length)) < 1e-9, 'ahead is east');
+  assert.ok(Math.abs(x - (st.nose - 0.142 * st.length)) < 1e-9, 'ahead is east');
   assert.ok(z < 0, 'left of an eastbound aircraft is north, -Z');
   const [, rz] = world(st.holdAft.f, st.holdAft.l);
   assert.ok(rz > 0, 'right is south');
+});
+
+test('the passenger doors of the table are where the paint draws the door outlines', () => {
+  // aircraft-paint.js outlines the left doors at the nose fraction + 0.007 and at 0.805 + 0.023 (0.70 + 0.023, rear engines).
+  for (const [id, frame] of Object.entries(airframes)) {
+    if (frame.mount === 'nose' || frame.mount === 'rotor' || id === 'C25C') continue;   // no door outlines on light types
+    const nose = airframeGeometry(frame, 'near').userData.nose;
+    const [door1, door2] = serviceTable[id];
+    assert.ok(Math.abs(door1 - (nose + 0.007)) <= 0.0015, `${id}: L1 at ${door1}, drawn at ${(nose + 0.007).toFixed(4)}`);
+    assert.ok(Math.abs(door2 - ((frame.mount === 'rear' ? 0.70 : 0.805) + 0.023)) <= 0.0015, `${id}: second door`);
+  }
 });

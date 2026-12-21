@@ -38,23 +38,27 @@ const integral = new Set(['AT76', 'DH8D', 'CRJ9', 'C25C', 'C172', 'R44']);
 
 // [door1, door2, holdFwd, holdAft, doorSill, holdSill]: left forward passenger door L1, rear left door,
 // forward and aft hold doors (right side), as fractions of the length from the nose; sills in metres.
+// The two passenger doors of the types the paint draws them on are where aircraft-paint.js draws the door outlines on the
+// left side (nose fraction + 0.007, and 0.805 + 0.023, or 0.70 + 0.023 for a rear-engined type), so that stairs and jet
+// bridges meet the door the player sees (tests/airframe-service.test.js checks the first against aircraft-geometry.js). The
+// hold doors are not drawn and stay estimates.
 // A null hold pair means no ramp-loaded hold (baggage is handed in by hand). Types with one door list it twice.
 const table = {
-  A319: [0.139, 0.81, 0.27, 0.665, 2.8, 1.3],
-  A320: [0.125, 0.835, 0.28, 0.66, 2.9, 1.3],
-  A321: [0.106, 0.91, 0.26, 0.70, 3.0, 1.4],
-  A319S: [0.139, 0.81, 0.27, 0.665, 2.8, 1.3],
-  A320S: [0.125, 0.835, 0.28, 0.66, 2.9, 1.3],
-  A321S: [0.106, 0.91, 0.26, 0.70, 3.0, 1.4],
-  B738: [0.115, 0.87, 0.27, 0.67, 2.6, 1.2],
-  B38M: [0.115, 0.87, 0.27, 0.67, 2.6, 1.2],
-  BCS3: [0.105, 0.86, 0.27, 0.66, 2.8, 1.3],
-  E190: [0.115, 0.84, 0.26, 0.68, 2.3, 1.1],
-  E195: [0.11, 0.85, 0.26, 0.68, 2.3, 1.1],
-  AT76: [0.16, 0.78, 0.26, 0.70, 1.5, 1.0],
-  DH8D: [0.15, 0.80, 0.27, 0.68, 1.6, 1.0],
-  CRJ9: [0.12, 0.74, 0.27, 0.70, 1.9, 1.1],
-  A333: [0.075, 0.92, 0.28, 0.64, 4.9, 2.4],
+  A319: [0.156, 0.828, 0.27, 0.665, 2.8, 1.3],
+  A320: [0.142, 0.828, 0.28, 0.66, 2.9, 1.3],
+  A321: [0.121, 0.828, 0.26, 0.70, 3.0, 1.4],
+  A319S: [0.156, 0.828, 0.27, 0.665, 2.8, 1.3],
+  A320S: [0.142, 0.828, 0.28, 0.66, 2.9, 1.3],
+  A321S: [0.121, 0.828, 0.26, 0.70, 3.0, 1.4],
+  B738: [0.157, 0.828, 0.27, 0.67, 2.6, 1.2],
+  B38M: [0.157, 0.828, 0.27, 0.67, 2.6, 1.2],
+  BCS3: [0.168, 0.828, 0.27, 0.66, 2.8, 1.3],
+  E190: [0.133, 0.828, 0.26, 0.68, 2.3, 1.1],
+  E195: [0.125, 0.828, 0.26, 0.68, 2.3, 1.1],
+  AT76: [0.126, 0.828, 0.26, 0.70, 1.5, 1.0],
+  DH8D: [0.16, 0.828, 0.27, 0.68, 1.6, 1.0],
+  CRJ9: [0.13, 0.723, 0.27, 0.70, 1.9, 1.1],
+  A333: [0.12, 0.828, 0.28, 0.64, 4.9, 2.4],
   C25C: [0.30, 0.30, null, null, 1.0, 0],
   C172: [0.30, 0.30, null, null, 0.9, 0],
   R44: [0.30, 0.30, null, null, 0.7, 0]
