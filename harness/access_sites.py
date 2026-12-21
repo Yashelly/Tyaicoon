@@ -298,6 +298,7 @@ def compile_sites(bbox, lanes, buildings, parking, *, services=None, tags=None, 
         if site and (not street or site[0] < street[0]):
             served[site[1]].append(row)
     floor_tree = STRtree(floor_shapes)
+    nearest_building = _Nearest(list(enumerate(floor_shapes)))
 
     stated = {}
     way_sites = defaultdict(set)
@@ -333,6 +334,36 @@ def compile_sites(bbox, lanes, buildings, parking, *, services=None, tags=None, 
         return area
 
     entrance_ids = {r["id"] for r in parking["entrances"]}
+
+    def garage_spaces(doors, same_lot=False):
+        """Spaces behind some entrances, and whether two of them were taken as doors of one garage.
+
+        Entrances repeat the size of their garage, but two garages can also be equally large. The same number counts
+        once only where the map says that it is one garage: the same name, the same lot or building, or doors side by
+        side. Different names keep two garages apart.
+        """
+        groups = []
+        for record, geometry in sorted(doors, key=lambda d: d[0]["id"]):
+            if "capacity" not in record:
+                continue
+            over = nearest_building(geometry, SAME_LOT_M)
+            for group in groups:
+                if any(
+                    record["capacity"] == other["capacity"]
+                    and (
+                        record["name"] == other["name"]
+                        if record.get("name") and other.get("name")
+                        else same_lot
+                        or geometry.distance(place) <= SAME_LOT_M
+                        or over is not None and other_over is not None and over[1] == other_over[1]
+                    )
+                    for other, place, other_over in group
+                ):
+                    group.append((record, geometry, over))
+                    break
+            else:
+                groups.append([(record, geometry, over)])
+        return sum(g[0][0]["capacity"] for g in groups), any(len(g) > 1 for g in groups)
     sites = []
     for site_id, members, _, gates in groups:
         ways = sorted({l["way"] for l in members})
@@ -340,24 +371,34 @@ def compile_sites(bbox, lanes, buildings, parking, *, services=None, tags=None, 
         assumptions = set()
         area = by_use(served[site_id], assumptions)
         spaces, guessed, unsized = 0, False, False
-        doors = [(r, g) for r, g in parked[site_id] if r["id"] in entrance_ids]
-        garages = {r["capacity"] for r, _ in doors if "capacity" in r}  # several doors of one garage repeat its size
+        lots = [(r, g) for r, g in parked[site_id] if r["id"] not in entrance_ids]
+        doors_of, loose_doors = defaultdict(list), []
         for record, geometry in parked[site_id]:
-            if record["id"] in entrance_ids:
-                unsized = unsized or "capacity" not in record
+            if record["id"] not in entrance_ids:
                 continue
-            sizes = {r["capacity"] for r, g in doors if "capacity" in r and g.distance(geometry) <= SAME_LOT_M}
+            near = min(((round(geometry.distance(g), 3), r["id"]) for r, g in lots), default=None)
+            if near and near[0] <= SAME_LOT_M:
+                doors_of[near[1]].append((record, geometry))
+            else:
+                loose_doors.append((record, geometry))
+        for record, _ in lots:
+            size, repeated = garage_spaces(doors_of[record["id"]], same_lot=True)
             if "capacity" in record:
-                spaces += record["capacity"]
-                garages -= sizes  # the door leads to this lot, which states its own size
-            elif sizes:
-                continue  # the door states the size of this lot
+                spaces += record["capacity"]  # its doors lead to it, and it states its own size
+            elif size:
+                spaces += size
+                if repeated:
+                    assumptions.add("repeated-entrance")
             elif "area_m2" in record:
                 spaces += record["area_m2"] * record.get("levels", 1) / values["areaPerSpaceM2"]
                 guessed = True
             else:
                 unsized = True
-        spaces += sum(garages)
+        size, repeated = garage_spaces(loose_doors)
+        spaces += size
+        if repeated:
+            assumptions.add("repeated-entrance")
+        unsized = unsized or any("capacity" not in r for r, _ in loose_doors)
         if spaces and not area:
             # The building over a garage often stands on the street, so its site has none of its own.
             near = {

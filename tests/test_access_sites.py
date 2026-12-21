@@ -186,6 +186,29 @@ class AccessSiteTests(unittest.TestCase):
         site = self.one(park=parking([lot(1, 395, 550, 20, 20)], entrances=doors))
         self.assertEqual((site["spaces"], site["rule"]), (50, "parking-capacity"))
 
+    def test_two_garages_of_one_size_both_count(self):
+        drive = both(10, 2, 20, (400, 500), (400, 700))
+        for second in (50, 51):
+            doors = [spot(8, 401, 540, capacity=50), spot(9, 401, 680, capacity=second)]
+            self.assertEqual(self.one(drive, park=parking(entrances=doors))["spaces"], 50 + second)
+        # Two lots without a capacity, each with a door that states the same size.
+        lots = [lot(1, 395, 530, 20, 20), lot(2, 395, 670, 20, 20)]
+        doors = [spot(8, 401, 540, capacity=50), spot(9, 401, 680, capacity=50)]
+        site = self.one(drive, park=parking(lots, entrances=doors))
+        self.assertEqual((site["spaces"], site["assumptions"]), (100, ["unknown-use-as-public"]))
+
+    def test_doors_of_one_garage_need_evidence(self):
+        drive = both(10, 2, 20, (400, 500), (400, 700))
+        far = [spot(8, 401, 540, capacity=50), spot(9, 401, 680, capacity=50)]
+        block = building("block", 405, 530, 40, 160)
+        site = self.one(drive, [block], parking(entrances=far))
+        self.assertEqual(site["spaces"], 50)
+        self.assertIn("repeated-entrance", site["assumptions"])
+        named = [dict(d, name="Lime Garage") for d in far]
+        self.assertEqual(self.one(drive, park=parking(entrances=named))["spaces"], 50)
+        close = [spot(8, 401, 540, capacity=50, name="A"), spot(9, 401, 543, capacity=50, name="B")]
+        self.assertEqual(self.one(drive, park=parking(entrances=close))["spaces"], 100)
+
     def test_kerbside_parking_and_a_distant_lot_have_no_site(self):
         park = parking([lot(1, 395, 510, 10, 30, form="street_side", capacity=9), lot(2, 700, 700, 20, 20, capacity=9)])
         self.assertEqual(self.one(park=park)["rule"], "fallback")
