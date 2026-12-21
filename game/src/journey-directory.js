@@ -84,9 +84,9 @@ export function resolveArrival(home,cities,ticket) {
   return airport&&here&&city.play!==home.play ? {city,airport,here} : null;
 }
 
-async function json(url,limit,request) {
+async function json(url,limit,request,timeout=3500) {
   const controller=new AbortController();
-  const timer=setTimeout(()=>controller.abort(),3500);
+  const timer=setTimeout(()=>controller.abort(),timeout);
   try {
     const response=await request(url,{credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',
       cache:'no-cache',signal:controller.signal});
@@ -101,22 +101,32 @@ async function json(url,limit,request) {
     }
   } finally { clearTimeout(timer); }
 }
-export async function directory(href,request=fetch) {
+async function liveCities(request,timeout) {
+  const index=await json(registry,2000000,request,timeout);
+  const age=Date.now()-Date.parse(index.checkedAt);
+  if(!(age>=-300000 && age<48*3600000)) throw Error('Registry checks have expired');
+  return readIndex(index);
+}
+
+export async function directory(href,request=fetch,ticket=null) {
   const base=new URL('.',href);
-  const home=readCard(await json(new URL('city.json',base),65536,request));
+  const saved=timeout=>json(new URL('cities.json',base),2000000,request,timeout).then(readIndex);
+  // One short time budget for landing. A saved origin can frame a shot, never authorize a departure.
+  const budget=ticket?1600:undefined;
+  const local=ticket && saved(budget).catch(()=>[]);
+  const incoming=ticket && liveCities(request,budget).catch(()=>local);
+  const home=readCard(await json(new URL('city.json',base),65536,request,budget));
   if(home.play!==base.href) throw Error('This card belongs to another site');
   let last,pending;
   async function load() {
     try {
-      const index=await json(registry,2000000,request);
-      const age=Date.now()-Date.parse(index.checkedAt);
-      if(!(age>=-300000 && age<48*3600000)) throw Error('Registry checks have expired');
-      last=readIndex(index);
+      last=await liveCities(request);
       return {cities:last,live:true};
     } catch {
-      last??=readIndex(await json(new URL('cities.json',base),2000000,request));
+      last??=await saved();
       return {cities:last,live:false};
     } finally { pending=null; }
   }
-  return {home,list:()=>pending??=load()};
+  const arrival=ticket && resolveArrival(home,await incoming,ticket);
+  return {home,arrival,list:()=>pending??=load()};
 }

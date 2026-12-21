@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import {course,destinations,resolveArrival,directory,registered,confirmDeparture} from './journey-directory.js';
+import {course,destinations,directory,registered,confirmDeparture} from './journey-directory.js';
 import {journeyPath} from './journey-path.js';
 import {flightNetwork} from './flight-frame.js';
 import {createAircraftLayer} from './aircraft.js';
@@ -32,14 +32,13 @@ export function onField(field,x,z) {
 }
 
 export async function prepareJourney(ticket,data) {
-  const book=await directory(location.href);
+  const book=await directory(location.href,fetch,ticket);
   const fields=data.airfield_network.airfields;
   const airports=book.home.airports.filter(a=>fields.some(f=>f.id===a.icao));
   if(!airports.length) return null;
   let arrival;
   if(ticket && airports.some(a=>a.icao===ticket.toAirport)) {
-    const {cities}=await book.list();
-    arrival=resolveArrival(book.home,cities,ticket);
+    arrival=book.arrival;
   }
   return {arrival,install:options=>install({...options,data,book,airports,arrival})};
 }

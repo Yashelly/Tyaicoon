@@ -29,6 +29,7 @@ test('welcome starts after touchdown and ends at the ordinary map pose without a
     assert.equal(welcome.welcome,1);
     near(welcome.position.y,27);
     near(welcome.heading,view.heading);
+    near(welcome.tilt,-.045);
     const stop=frame(start.finish);
     assert.equal(stop.welcome,0);
     const {target,distance,azimuth,polar}=stop.map;
@@ -40,6 +41,25 @@ test('welcome starts after touchdown and ends at the ordinary map pose without a
     assert.deepEqual(reduced.position,stop.position);
     assert.equal(reduced.welcome,1);
   }
+});
+
+test('a high, close terminal shot keeps its target in the portrait frame',()=>{
+  const shot=terminalView(field,end,model,{eye:[.02,0],lookAt:[0,0],height:120});
+  near(shot.distance,20);
+  near(shot.height,120);
+  const frame=sec=>arrivalCamera(path,sec,shot,model,.46);
+  const reveal=path.duration+1.5;
+  assert.equal(frame(reveal).welcome,1);
+  // The game's 42-degree vertical field of view is the same in portrait.
+  for(let sec=reveal;sec<=frame(reveal).finish;sec+=.05) {
+    const {position,tilt}=frame(sec);
+    const range=Math.hypot(shot.target.x-position.x,shot.target.z-position.z);
+    const targetTilt=Math.atan2(model.elevation(shot.target.x,shot.target.z)-position.y,range);
+    assert.ok(Math.abs(targetTilt-tilt)<21*Math.PI/180);
+  }
+  const {position,tilt}=frame(reveal);
+  const targetTilt=Math.atan2(7-position.y,Math.hypot(position.x,position.z));
+  near((tilt-targetTilt)*180/Math.PI,10);
 });
 
 test('camera follows the short arc across north',()=>{

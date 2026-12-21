@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .context import ROOT, write_bytes, write_json
+from .context import ROOT, write_bytes
 from .scene_tiles import resolve_scene
 
 TRAVEL_KEYS = {"id", "name", "play", "airports", "gateways", "preview", "credits"}
@@ -19,6 +19,7 @@ HOST_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 HOST_TLD = r"[a-z]{2,63}"
 UNSAFE_TEXT = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ud800-\udfff]")
 MAX_INDEX_BYTES = 2_000_000
+MAX_CARD_BYTES = 65_536
 MIN_RUNWAY_LENGTH_M = 1800
 MIN_RUNWAY_WIDTH_M = 30
 AIRPORT_REACH_M = 10_000
@@ -254,6 +255,9 @@ def command(args):
     def encode(value):
         return (json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n").encode()
 
+    hosted = encode(card)
+    if len(hosted) > MAX_CARD_BYTES:
+        raise ValueError("City card exceeds 65,536 bytes")
     payload = encode(legacy)
     modern = encode({**cities, "version": 2})
     if extended and len(modern) > MAX_INDEX_BYTES:
@@ -261,18 +265,15 @@ def command(args):
     if len(payload) > MAX_INDEX_BYTES:
         raise ValueError("Registry snapshot exceeds 2,000,000 bytes")
 
-    files = [(args.out / "city.json", card), (args.out / "cities.json", payload)]
+    files = [(args.out / "city.json", hosted), (args.out / "cities.json", payload)]
     if extended:
         files.append((args.out / "index-v2.json", modern))
     if args.entry is not None:
-        files.append((args.entry / f"{card['id']}.json", card))
+        files.append((args.entry / f"{card['id']}.json", hosted))
     inputs = {path.resolve() for path in (args.config, scene_path, args.index)}
     targets = {path.resolve() for path, _ in files}
     if len(targets) != len(files) or targets & inputs:
         raise ValueError("Choose separate paths for the source files, site data and registry entry")
     for path, value in files:
-        if isinstance(value, bytes):
-            write_bytes(path, value)
-        else:
-            write_json(path, value, pretty=True)
+        write_bytes(path, value)
         print(f"Wrote {path}")

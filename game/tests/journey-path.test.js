@@ -162,6 +162,43 @@ test('ground phases follow one stable snapshot of the rendered runway surface', 
   }
 });
 
+test('airborne climb and approach clear a hill with a smooth, frozen height profile', () => {
+  const dt = .001;
+  for (const [direction, hillX, bearing] of [['departure', 2800, 90], ['arrival', -1200, 270]]) {
+    const field = airfield();
+    const surface = x => 180 * Math.exp(-((x - hillX) ** 2) / 22000);
+    field.terrainHeight = surface;
+    const path = journeyPath(field, direction, bearing, {bounds});
+    field.terrainHeight = () => { throw new Error('Terrain changed after the journey began'); };
+    let samplesOverHill = 0;
+    for (let t = dt; t < path.duration - dt; t += dt) {
+      const pose = path.sample(t);
+      if (Math.abs(pose.x - hillX) > 250) continue;
+      assert.ok(pose.y - surface(pose.x) >= 11, `${direction} clearance at x=${pose.x}`);
+      const verticalSpeedChange = (path.sample(t + dt).y + path.sample(t - dt).y - 2 * pose.y) / dt;
+      assert.ok(Math.abs(verticalSpeedChange) < 4, `${direction} vertical velocity change at x=${pose.x}`);
+      samplesOverHill++;
+    }
+    assert.ok(samplesOverHill > 100);
+  }
+});
+
+test('a scene clipped at the threshold starts arrival aligned on an in-bounds final', () => {
+  const path = journeyPath(airfield(), 'arrival', 0, {bounds: [0, -100, 2400, 100]});
+  const first = path.sample(0);
+  assert.equal(first.phase, 'final');
+  near(first.x, 2400);
+  assert.ok(path.timeline.flare - path.timeline.final > .5);
+  assert.ok(path.timeline.rollout > path.timeline.flare);
+  for (let t = 0; t <= path.duration; t += .002) {
+    const pose = path.sample(t);
+    heading(pose.heading, 270);
+    near(pose.z, 10);
+    near(pose.bank, 0);
+    assert.ok(pose.x >= 0 && pose.x <= 2400);
+  }
+});
+
 test('requires a valid A320 runway end and bearing', () => {
   const field = airfield();
   field.runways[0].width_m = 29;

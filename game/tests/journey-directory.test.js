@@ -109,3 +109,27 @@ test('all combinations of air, rail, coach and ferry expose only usable flight r
   assert.throws(()=>readCard({...a,version:2,airports:[],gateways:[]}));
   assert.throws(()=>readCard({...cities[1],gateways:[...cities[1].gateways,...cities[1].gateways]}));
 });
+
+test('arrival reads overlap, live removals win and a saved arrival cannot authorize departure',async()=>{
+  const ticket={fromCity:b.id,fromAirport:'ZZBB',toAirport:'ZZAA'};
+  for(const offline of [true,false]) {
+    const calls=[];
+    let release;
+    const gate=new Promise(resolve=>{release=resolve;});
+    const request=async url=>{
+      calls.push(new URL(url).pathname.split('/').pop());
+      await gate;
+      if(String(url).includes('githubusercontent')) {
+        if(offline) throw Error('offline');
+        return response({...index,cities:[a]});
+      }
+      return response(String(url).endsWith('/city.json')?a:snapshot);
+    };
+    const pending=directory(a.play,request,ticket);
+    assert.deepEqual(calls.sort(),['cities.json','city.json','index.json']);
+    release();
+    const book=await pending;
+    assert.equal(book.arrival?.city.id,offline?b.id:undefined);
+    assert.equal(await confirmDeparture(book,'ZZAA',destinations(a,index.cities,'ZZAA')[0]),null);
+  }
+});

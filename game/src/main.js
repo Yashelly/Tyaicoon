@@ -635,17 +635,15 @@ function updateInspection(feature, sources, modeledRoof, architecture, partial =
 
 async function loadViewer(data, baseUrl) {
   if (!data.base?.file || data.base.version !== 1 || params.get('base') === '0') withoutMassing(graphics);
+  const incomingTicket=sharedCamera ? null : ticket;
   const travel = travelEnabled && !surveyMode && params.get('hud')!=='0' && data.airfield_network
-    ? import('./journey-view.js').then(({prepareJourney})=>prepareJourney(sharedCamera ? null : ticket,data))
+    ? import('./journey-view.js').then(({prepareJourney})=>prepareJourney(incomingTicket,data))
       .catch(error=>{console.warn('Intercity travel unavailable',error);return null;}) : null;
-  if (ticket && travel) {
-    const arrival=(await travel)?.arrival;
-    if (arrival) {
-      introFlag=false;
-      sharedCamera={...arrival.here,distance:700,azimuth:0,polar:.85};
-    }
+  const [,incoming]=await Promise.all([applyNightLook(data, params),incomingTicket && travel]);
+  if (incoming?.arrival) {
+    introFlag=false;
+    sharedCamera={...incoming.arrival.here,distance:700,azimuth:0,polar:.85};
   }
-  await applyNightLook(data, params);
   const scene = new THREE.Scene();
   // The world origin never moves. Re-composing this identity every frame would force
   // a world-matrix multiply on every static building, even in hidden cached tiles.
@@ -2104,7 +2102,6 @@ async function loadViewer(data, baseUrl) {
       if (selectedFeature) selectMesh(null);
       return;
     }
-    if (!refined && journey?.pick(position,renderer.domElement)) return;
     if (!refined && secrets?.pick(position,padding,chosen)) {
       if (selectedFeature) selectMesh(null);
       goalsApi?.complete('select');
@@ -2133,7 +2130,11 @@ async function loadViewer(data, baseUrl) {
       chosen = distantCandidate(far) ?? (chosen && chosen.hit.distance > far.hit.distance + BEHIND_M ? null : chosen);
     }
     // Empty space: the ground, something unnamed, nothing at all.
-    if (!chosen || chosen.ground || !chosen.type) { if (selectedFeature) selectMesh(null); return; }
+    if (!chosen || chosen.ground || !chosen.type) {
+      if (journey?.pick(position,renderer.domElement)) return;
+      if (selectedFeature) selectMesh(null);
+      return;
+    }
     // A garage, a shed, a footprint under 60 m²: the facts flag it as an outbuilding and it is empty space too. The tile's facts are
     // loaded first (once per tile; the camera has already asked for the tiles around it).
     if (chosen.type === 'building' && !chosen.moving && facts.available) {

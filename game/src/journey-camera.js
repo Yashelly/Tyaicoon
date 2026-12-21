@@ -65,7 +65,13 @@ export function arrivalCamera(path,sec,view,model,aspect,reduced=false) {
   const x=mix(follow.position.x,eye.x,glide),z=mix(follow.position.z,eye.z,glide);
   const y=mix(follow.position.y,mix(low,ground+map.distance*Math.cos(map.polar),lift),glide)
     +Math.min(135,Math.hypot(follow.position.x-eye.x,follow.position.z-eye.z)*.11)*4*glide*(1-glide);
-  const tilt=mix(follow.tilt,mix(-.045,map.polar-Math.PI/2,lift),glide);
+  // Keep the low horizon framing when the terminal is already in view.
+  // Steep shots tilt down toward the terminal, leaving it below center.
+  const levelTilt=-.045;
+  const targetTilt=Math.atan2(ground-low,near);
+  const excess=Math.max(0,levelTilt-targetTilt-10*radians);
+  const terminalTilt=levelTilt-excess*ease(excess/(4*radians));
+  const tilt=mix(follow.tilt,mix(terminalTilt,map.polar-Math.PI/2,lift),glide);
   const welcome=reduced?1:ease((sec-reveal+.6)/.7)*(1-ease((sec-pull)/.75));
   return {position:{x,y,z},heading:yaw,tilt,map,welcome,finish,glide};
 }

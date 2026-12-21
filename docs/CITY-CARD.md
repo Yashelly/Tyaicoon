@@ -11,11 +11,11 @@ Add a `travel` object to the city's JSON configuration. This example uses a fict
   "travel": {
     "id": "example-harbor",
     "name": "Example Harbor",
-    "play": "https://game.example.org/harbor/",
+    "play": "https://game.example.org/",
     "airports": [
       {"icao": "XXAH", "iata": "XAH", "name": "Example Harbor Airport", "lon": -3.2, "lat": 53.1}
     ],
-    "preview": "https://game.example.org/harbor/preview.png",
+    "preview": "https://game.example.org/preview.png",
     "credits": "Example Harbor contributors"
   }
 }
@@ -44,7 +44,7 @@ Each city lists only the places it has. A city with an intercity bus station can
 
 Adding `gateways` selects card version 2. List up to 128 rail stations (`train`), intercity bus stations (`bus`) and passenger ports or ferry terminals (`ship`) alongside any airports. Codes are stable within a city and mode, with up to 24 uppercase ASCII letters or digits separated into groups by single hyphens. The bus and rail stations can both use `CENTRAL`. Check their coordinates against the public scene. The exporter checks coordinate ranges and only checks runways for advertised airports. These additional modes are directory metadata until their travel sequences are available. The flight picker includes only airport destinations.
 
-Before submitting a version 2 card, confirm that [registry support](https://github.com/shalenchanka/Tyaicoon-cities/pull/1) has shipped. To include every mode, download `index-v2.json` instead of `index.json` from the same published branch and pass it to `--index`. The exporter keeps the full version 2 snapshot in `index-v2.json` alongside the compatible airport-only `cities.json`. The flight client still reads the version 1 feed. A build with a station-only card needs the registry marker but no airfield network.
+To include every mode, download `index-v2.json` instead of `index.json` from the same published branch and pass it to `--index`. The exporter keeps the full version 2 snapshot in `index-v2.json` alongside the compatible airport-only `cities.json`. The flight client still reads the version 1 feed. A build with a station-only card needs the registry marker but no airfield network.
 
 ### Export the card
 
@@ -64,6 +64,8 @@ curl --fail --silent --show-error \
 The exporter writes the site's own `city.json` and a validated, city-ID-sorted snapshot named `cities.json`. A city can deploy before it appears in the registry. The entry under `--entry` is optional and contains only the city card. The card includes the engine checkout's Git `HEAD`. Set `--engine <revision>` if the deployed build was produced by a different checkout or in a source archive. Omit the build flag and the export command for a city without travel.
 
 ## Submit the public entry
+
+After the first production smoke test, verify a direct HTTPS 200 response at the declared play URL, the `<meta name="tyaicoon-city" content="1">` marker and a matching `city.json`. Check the registry source for the ID and URL before submitting. Update the existing file when a pin, gateway or site changes. A mismatch can suspend the listing on the next scheduled check. If another operator owns a conflicting ID or URL, resolve it with the maintainer first.
 
 After publishing and checking the site, open a pull request from your fork to the `main` branch of [Tyaicoon-cities](https://github.com/shalenchanka/Tyaicoon-cities) if you have permission to publish the entry. Commit the `cities/<city-id>.json` entry, and let the registry generate its index. Run these commands from the branch containing your change, using your own fork as `origin`.
 

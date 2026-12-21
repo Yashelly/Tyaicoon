@@ -62,6 +62,12 @@ function corridor(origin, heading, bearing, straightLength, bounds) {
     for (const [px, pz] of points)
       turnLength = Math.min(turnLength, rayEdge(x, z, px, pz, bounds) * .96);
   }
+  // A clipped city may contain the runway but too little space for a
+  // turn. Cross its boundary along the runway heading in that case.
+  if (turnLength < Math.abs(turn) * 400) {
+    return {straight: available, turnEnd: available, turnLength: 0, turn: 0, beyond: 0,
+      sample: distance => ({x: origin.x + dx * distance, z: origin.z + dz * distance, heading, curvature: 0})};
+  }
   const [lastX, lastZ] = points.at(-1), turnEnd = straight + turnLength;
   const endX = x + lastX * turnLength, endZ = z + lastZ * turnLength;
   const beyond = bounds ? rayEdge(endX, endZ, bx, bz, bounds) : Math.max(700, 6500 - turnEnd);
@@ -139,6 +145,38 @@ function runwayGeometry(network, {runway, end, heading}) {
 function airGround(geometry, p, anchor, distance) {
   return mix(geometry.ground(geometry.project(p.x, p.z)), geometry.ground(anchor),
     ease(progress((distance - 100) / 550)));
+}
+
+// Capture obstacle heights along the whole airborne corridor. Each spline
+// control point takes the largest requirement over its support, so the
+// resulting smooth profile stays above the sampled obstacle envelope.
+function terrainClearance(network, air, nominalHeight) {
+  const length = air.turnEnd + air.beyond, firstCheck = 32;
+  if (!network.terrainHeight || length <= firstCheck) return () => 0;
+  const count = Math.ceil(length / 140), span = length / count;
+  const controls = new Float64Array(count + 3);
+  const ramp = distance => ease(progress(distance / 220));
+  for (let i = 0; i < count; i++) {
+    const start = Math.max(firstCheck, i * span), end = (i + 1) * span;
+    if (start > end) continue;
+    const steps = Math.max(1, Math.ceil((end - start) / 8));
+    let required = 0;
+    for (let j = 0; j <= steps; j++) {
+      const distance = mix(start, end, j / steps);
+      const p = air.sample(distance);
+      const terrain = network.terrainHeight(p.x, p.z);
+      if (!Number.isFinite(terrain)) continue;
+      const margin = 12 * ease(progress((distance - 140) / 140));
+      required = Math.max(required, (terrain + margin - nominalHeight(p, distance)) / ramp(distance));
+    }
+    for (let k = i; k <= i + 3; k++) controls[k] = Math.max(controls[k], required);
+  }
+  return distance => {
+    const index = clamp(distance / span, 0, count);
+    const i = Math.min(count - 1, Math.floor(index)), u = index - i, v = 1 - u;
+    return ramp(distance) * (v ** 3 * controls[i] + (4 + u ** 2 * (3 * u - 6)) * controls[i + 1] +
+      (4 + v ** 2 * (3 * v - 6)) * controls[i + 2] + u ** 3 * controls[i + 3]) / 6;
+  };
 }
 
 // Smooth the sampled centerline with a cubic B-spline. Its tangent gives the
@@ -253,6 +291,8 @@ function departure(network, candidate, geometry, bearing, bounds) {
   const rolling = speedTransition(taxi.endSpeed, rotate, rollTime);
   const liftS = taxi.s + rolling.distance(rollTime) + rotationTime * rotate;
   const air = corridor(geometry.line(liftS), candidate.heading, bearing, 675, bounds);
+  const climbAltitude = d => 650 * (1 - Math.exp(-d / 5800)) * (1 - Math.exp(-((d / 250) ** 2)));
+  const clearance = terrainClearance(network, air, (p, d) => airGround(geometry, p, liftS, d) + climbAltitude(d));
   const airTime = airClock(air, rotate * takeoffScale);
   const roll = taxi.duration, rollDuration = 2 * rollTime / (taxi.scale + takeoffScale);
   const rollClock = speedTransition(taxi.scale, takeoffScale, rollDuration);
@@ -278,7 +318,7 @@ function departure(network, candidate, geometry, bearing, bounds) {
       }
       const d = airTime.distance(time - lift);
       const p = air.sample(d);
-      const altitude = 650 * (1 - Math.exp(-d / 5800)) * (1 - Math.exp(-((d / 250) ** 2)));
+      const altitude = climbAltitude(d) + clearance(d);
       const pitch = radians * (7 + 4 * ease(progress(d / 440)) - 8 * ease(progress((d - 700) / 4200)));
       const speed = mix(rotate, speeds.climb, ease(progress(d / 4100)));
       p.bank = turnBank(p.curvature, speed);
@@ -288,11 +328,20 @@ function departure(network, candidate, geometry, bearing, bounds) {
     }};
 }
 
-function arrival(candidate, geometry, bearing, bounds) {
-  const touchS = Math.min(290, geometry.length * .2);
-  const flareDistance = 330, flareS = touchS - flareDistance;
+function arrival(network, candidate, geometry, bearing, bounds) {
+  const flareDistance = 330;
+  const threshold = geometry.line(0), outward = candidate.heading + Math.PI;
+  const [dx, dz] = vector(outward);
+  const beforeThreshold = rayEdge(threshold.x, threshold.z, dx, dz, bounds);
+  // When the scene starts at the threshold, move the flare down the
+  // runway far enough to retain an in-bounds, straight final approach.
+  const touchS = Math.max(Math.min(290, geometry.length * .2), flareDistance + 360 - beforeThreshold);
+  const flareS = touchS - flareDistance;
   const rolloutDistance = Math.min(1060, (geometry.length - touchS) * .82);
-  const air = corridor(geometry.line(flareS), candidate.heading + Math.PI, bearing, 880, bounds);
+  const air = corridor(geometry.line(flareS), outward, bearing, 880, bounds);
+  const glideAltitude = d => slope * (flareDistance + Math.min(d, air.straight) +
+    6500 * (1 - Math.exp(-Math.max(0, d - air.straight) / 6500)));
+  const clearance = terrainClearance(network, air, (p, d) => airGround(geometry, p, flareS, d) + glideAltitude(d));
   const rolloutTime = 3.3, exitSpeed = 7;
   const scale = 2 * rolloutDistance / ((speeds.touchdown + exitSpeed) * rolloutTime);
   const rollout = speedTransition(speeds.touchdown, exitSpeed, rolloutTime * scale);
@@ -310,8 +359,7 @@ function arrival(candidate, geometry, bearing, bounds) {
         p.heading += Math.PI;
         p.bank = -turnBank(p.curvature, speeds.approach);
         const phase = d <= air.straight ? 'final' : d < air.turnEnd ? 'approach' : 'inbound';
-        const altitude = slope * (flareDistance + Math.min(d, air.straight) +
-          6500 * (1 - Math.exp(-Math.max(0, d - air.straight) / 6500)));
+        const altitude = glideAltitude(d) + clearance(d);
         return renderPose(p, airGround(geometry, p, flareS, d), altitude, radians,
           speeds.approach, phase, 1 - ease(progress((d - 1200) / 1200)), out);
       }
@@ -343,7 +391,7 @@ export function journeyPath(network, direction, bearing, options = {}) {
   if (!candidate) throw new Error('Journey requires a usable runway');
   const geometry = runwayGeometry(network, candidate);
   const path = direction === 'departure'
-    ? departure(network, candidate, geometry, course, bounds) : arrival(candidate, geometry, course, bounds);
+    ? departure(network, candidate, geometry, course, bounds) : arrival(network, candidate, geometry, course, bounds);
   return {runway: candidate.end.designator, duration: path.duration, timeline: path.timeline,
     sample(elapsed, out = {}) {
       out.grade = geometry.grade;

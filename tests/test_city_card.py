@@ -154,6 +154,25 @@ class CityCard(unittest.TestCase):
         with self.assertRaises(ValueError):
             snapshot({"version": 1, "cities": [card(version=2, gateways=[gateway])]}, card())
 
+    def test_hosted_and_submitted_cards_share_the_utf8_budget(self):
+        stations = [{"mode": "train", "code": f"{n:024d}", "name": "𠮷" * 100, "lat": 53.1, "lon": -3.2}
+                    for n in range(128)]
+        travel = {**TRAVEL, "gateways": stations}
+        self.write(self.config, {"travel": travel})
+        self.export()
+        hosted = (self.output / "city.json").read_bytes()
+        self.assertLessEqual(len(hosted), 65536)
+        entry = self.entries / "fictional-harbor.json"
+        self.assertEqual(hosted, entry.read_bytes())
+        travel["preview"] = "https://example.org/" + "a" * 1900
+        travel["credits"] = "𠮷" * 240
+        for station in stations:
+            station.update(lat=53.12345678912345, lon=-3.12345678912345)
+        self.write(self.config, {"travel": travel})
+        self.assertIn("65,536", self.export(success=False))
+        self.assertEqual(hosted, (self.output / "city.json").read_bytes())
+        self.assertEqual(hosted, entry.read_bytes())
+
     def test_station_only_export_and_legacy_projection(self):
         gateway = {"mode": "train", "code": "COAST-1", "name": "Fictional Station", "lat": 53.1, "lon": -3.2}
         station = card(version=2, id="station", play="https://example.org/station/", gateways=[gateway])
