@@ -34,12 +34,13 @@ export function createHud({data, params, element, controls, camera, canvas, mode
       const {openCredits} = await import('./credits.js');
       credits.disabled = false;
       credits.focus({preventScroll:true});
-      openCredits({profile,data,scene,reducedMotion});
+      openCredits({profile,data,scene,reducedMotion,title:citySettings.title});
     } catch (error) {
       console.error(error);
       say('Could not open credits. Please try again.');
     } finally { credits.disabled = false; }
   });
+  if (params.get('credits') === '1') credits.click();
   const addresses = addressLoader(sceneUrl, data.origin,
     import.meta.glob('../addresses/*.json',{query:'?url',import:'default',eager:true}));
 
