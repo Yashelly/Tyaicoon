@@ -361,6 +361,27 @@ test('pinned views and cities without a report do not follow one', () => {
   assert.equal(followWeatherReports({settings: null, params: new URLSearchParams()}), null);
 });
 
+test('the follower resolves a relative report URL against the browser location by default', async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'location');
+  Object.defineProperty(globalThis, 'location', {configurable: true, value: {href: 'https://city.test/game/'}});
+  let feed;
+  try {
+    const asked = [];
+    feed = followWeatherReports({
+      settings: reportSettings({weather: {report: {url: '/api/weather', station: '00101'}}}),
+      params: new URLSearchParams(), events: null,
+      timers: {setTimeout: () => 1, clearTimeout: () => {}},
+      fetch: async url => { asked.push(url); return {ok: true, json: async () => ({version: 1, sources: {}})}; },
+    });
+    await feed.started;
+    assert.deepEqual(asked, ['https://city.test/api/weather?station=00101']);
+  } finally {
+    feed?.stop();
+    if (previous) Object.defineProperty(globalThis, 'location', previous);
+    else delete globalThis.location;
+  }
+});
+
 test('a zero interval total keeps the type the current code gives: freezing rain (66) and hail (99)', () => {
   for (const [code, type, intensity, shower] of [[66, 'freezing-rain', 'light', false], [99, 'hail', 'heavy', true],
     [56, 'freezing-drizzle', 'light', false], [86, 'snow', 'heavy', true]]) {

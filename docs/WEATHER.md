@@ -171,6 +171,8 @@ The snow providers declare `fields: ["snow"]`, and `fromSnowReading` turns their
 
 `hours` is one number for every field, snow included, or an object such as `{"snow": 24, "other": 3}`. `interval` is the polling period, 1800 s by default and at least 300. `attribution` and `source` go into the credits. The harness (`harness/experience.py`) checks the block. No edge adapter in this repository produces the report from SYNOP yet: the SYNOP adapter gives snow only.
 
+Relative report URLs resolve against the viewer's location by default.
+
 ## What the viewer does
 
 [`snow-report.js`](../game/src/snow-report.js) asks the provider on opening and then every `interval`. It sets the reading's cover with `setWeather` from [weather.js](../game/src/weather.js), so the roofs, ground, trees and ice follow it as they follow the calendar. `weatherReport()` returns the reading in place (time, depth, source and attribution; the station for SYNOP, the point and `modelled: true` for Open-Meteo), or `null` while the calendar shows.
