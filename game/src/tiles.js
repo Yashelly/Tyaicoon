@@ -2087,7 +2087,7 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
     setRenderer(renderer, camera) {
       gpu = {renderer, camera};
       lighting?.setRenderer(renderer);
-      setUploadRenderer(renderer);
+      setUploadRenderer(renderer, uploads);
     },
     // True while an HLOD cross-fade runs; the viewer keeps drawing frames until it ends.
     animating: () => animating,
