@@ -29,8 +29,9 @@ geometry and the stand id) except the bridge points, which are the Observed mapp
 
 `stand` is the id of the stand exactly as `airfield_network.py` publishes it (`STAND_COLUMNS` `id`): both read
 `airfield_stands.derive_stands`. A stand belongs to the window that contains its nose wheel stop; stands are placed in
-id order over ALL stands of the extract, so a stand gets the same slots in every window that contains it. Rows are lon/lat
-rounded as `airfield_objects.encode` does. `heading` is the vehicle's front bearing in degrees clockwise from north. For
+id order over ALL stands of the extract, so a stand gets the same slots in every window that contains it, provided the windows
+see the same features around the stand; windows built from clipped extracts may disagree about a stand, and `merge_service` then
+takes each stand whole (rows, bridge record and drops) from one window. Rows are lon/lat rounded as `airfield_objects.encode` does. `heading` is the vehicle's front bearing in degrees clockwise from north. For
 `baggage` the position is the tug's and `carts` follows behind it, as in the static rows.
 
 Growth: one row per served stand and kind (five at most), one bridge record per contact stand: about 70 bytes a row, so
@@ -67,7 +68,8 @@ LIGHT_CLASS = "A"                                   # a stand of this class (lig
 HOME_ZONES = ("head", "flank")                      # the zones of `_service_candidates` a home slot may take; never "service"
 TUG_FOOTPRINT_M = (5.0, 2.4)                        # a pushback tractor: length along its front, width
 TUG_COLUMNS = 4                                     # lateral places tried either side of the stand axis ahead of the nose
-TUG_YAW_DEG = 180.0                                 # the tug waits facing the aircraft
+TUG_YAW_DEG = 180.0                                 # ahead of the nose the tug waits facing the aircraft (back along the stand heading)
+TUG_YAW_STEP_DEG = 1.0                              # beside the wingtip the tug faces the nose wheel stop, to this step
 BRIDGE_HALF_WIDTH_M, BRIDGE_CLEAR_M = 1.6, 1.0      # a jet bridge's corridor: a slot keeps this far from its centre line (half width + gap)
 FLANK_STEP_M, FLANK_CLEAR_M = 2.0, 1.0              # beside the wingtip: spacing of the tried places, and their gap to the nose line
 DIGITS = 7                                          # lon and lat, as airfield_objects.encode
@@ -75,9 +77,18 @@ HEADING_DIGITS = 1
 ORDER = ("tug", "stairs", "beltloader", "baggage", "gpu")     # the tug claims the stand axis first
 
 
+def _flank_yaw(f, l):
+    """The yaw (degrees clockwise from the stand heading) at which a vehicle at (f, l) of the stand frame faces the nose wheel
+    stop (0, 0): the stop lies (-f, -l) away, and the frame's l axis points left. Rounded to TUG_YAW_DEG steps of a degree."""
+    yaw = math.degrees(math.atan2(l, -f))
+    return round(yaw / TUG_YAW_STEP_DEG) * TUG_YAW_STEP_DEG % 360.0
+
+
 def _tug_candidates(stand):
     """[(zone, f, l, yaw, length, width, carts)] for the pushback tug: ahead of the nose, the stand axis first and then the
-    columns either side by distance from it, row by row; then the strip beside the wingtip nearest the nose."""
+    columns either side by distance from it, row by row; then the strip beside the wingtip nearest the nose. Ahead of the nose
+    the tug faces back along the stand heading; beside the wingtip it faces the nose wheel stop (f = 0, l = 0) that it will
+    drive to, so its yaw depends on the place."""
     length, width = TUG_FOOTPRINT_M
     size = stand.size
     nose = NOSE_WHEEL_FRACTION * size["length"]
@@ -88,7 +99,7 @@ def _tug_candidates(stand):
     edge = size["span"] / 2 + WING_MARGIN_M + FLANK_GAP_M + width / 2
     along = sorted((nose - length / 2 - FLANK_CLEAR_M - FLANK_STEP_M * k for k in range(int((size["length"] - length) // FLANK_STEP_M))),
                    key=lambda f: (abs(f - nose), -f))
-    out += [("flank", f, side * edge, TUG_YAW_DEG, length, width, None) for f in along for side in (1, -1)]
+    out += [("flank", f, side * edge, _flank_yaw(f, side * edge), length, width, None) for f in along for side in (1, -1)]
     return out
 
 
@@ -201,10 +212,18 @@ def encode_service(records, wgs84):
     return _table(rows, bridges, records["dropped"], records["light"])
 
 
+def _sortable(row):
+    return [-1 if v is None else v for v in row]
+
+
 def merge_service(tables):
-    """One `service` table from the tables of several windows of one airfield: a row, a bridge record, a drop or a light
-    stand seen twice is kept once (the first window's, equal in all by construction), a drop of a stand that another window
-    placed is forgotten, and the summary is recomputed from the result. None when there is no table."""
+    """One `service` table from the tables of several windows of one airfield. Each STAND is taken whole from one table: all
+    its rows, its bridge record and its drops. When the windows see the same features around a stand its tables agree and
+    any would do; when clipped extracts disagree about it, mixing kinds from different windows could overlap slots or
+    give a stand two layouts, so one table is chosen, independently of the order of `tables`: the one with the most rows
+    for the stand, then the one whose rows for the stand sort first (then its drops and bridge record). A stand listed as
+    light in one table and served in another is served (the served table saw more of it). The summary is recomputed from
+    the result. None when there is no table."""
     tables = [t for t in tables if t]
     if not tables:
         return None
@@ -212,14 +231,25 @@ def merge_service(tables):
     for t in tables:
         if t.get("version") != first.get("version") or t.get("kinds") != first.get("kinds") or t.get("columns") != first.get("columns"):
             raise ValueError("service tables of different versions cannot be merged")
-    rows, bridges, dropped, light = {}, {}, {}, set()
+    seen, light = {}, set()                              # stand -> [(key, rows, bridge, drops)] of the tables that served it
     for t in tables:
+        mine = {}
         for row in t["rows"]:
-            rows.setdefault((row[0], row[1]), row)
+            mine.setdefault(row[0], ([], [], []))[0].append(row)
         for row in t["bridges"]["rows"]:
-            bridges.setdefault(row[0], row)
-        for stand, kind, bucket in t["summary"].get("dropped", ()):
-            dropped.setdefault((stand, kind), bucket)
+            mine.setdefault(row[0], ([], [], []))[1].append(row)
+        for drop in t["summary"].get("dropped", ()):
+            mine.setdefault(drop[0], ([], [], []))[2].append(tuple(drop))
+        for stand, (rows, bridge, drops) in mine.items():
+            rows.sort(key=lambda r: r[1])
+            drops.sort()
+            key = (-len(rows), [_sortable(r) for r in rows], sorted(drops), [_sortable(b) for b in bridge])
+            seen.setdefault(stand, []).append((key, rows, bridge, drops))
         light.update(t["summary"].get("lightStands", ()))
-    drops = [(s, k, b) for (s, k), b in dropped.items() if (s, STAND_KINDS.index(k)) not in rows]
-    return _table([rows[k] for k in sorted(rows, key=lambda k: (k[0], k[1]))], [bridges[k] for k in sorted(bridges)], drops, light)
+    rows, bridges, drops = [], [], []
+    for stand in sorted(seen):
+        _, stand_rows, stand_bridge, stand_drops = min(seen[stand], key=lambda c: c[0])
+        rows += stand_rows
+        bridges += stand_bridge[:1]
+        drops += stand_drops
+    return _table(rows, bridges, drops, light - set(seen))

@@ -158,6 +158,32 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(r["zone"], "head")
         self.assertAlmostEqual((r["heading"] - stand.bearing - 180.0) % 360.0, 0.0, delta=0.1)
 
+    def test_a_tug_beside_the_wingtip_faces_the_nose_wheel_stop_and_one_ahead_of_the_nose_faces_back_along_the_stand(self):
+        flank = 0
+        for stand in self.stands.values():
+            if stand.cls == "A":
+                continue
+            for zone, f, l, yaw, length, width, _ in sv._tug_candidates(stand):
+                x, y = stand.to_world(f, l)
+                if zone == "head":
+                    self.assertEqual(yaw, 180.0)
+                    continue
+                flank += 1
+                b = math.radians(stand.bearing + yaw)
+                to_stop = (stand.xy[0] - x, stand.xy[1] - y)
+                cosine = (math.sin(b) * to_stop[0] + math.cos(b) * to_stop[1]) / math.hypot(*to_stop)
+                self.assertGreater(cosine, math.cos(math.radians(0.6)), (stand.id, f, l))     # the front points at the stop point
+                self.assertNotEqual(yaw, 180.0)
+        self.assertGreater(flank, 0)
+        # The clearance footprint is the rotated one: the flank candidate's rectangle is the row's.
+        stand = self.stands["w12"]
+        zone, f, l, yaw, length, width, _ = next(c for c in sv._tug_candidates(stand) if c[0] == "flank")
+        x, y = stand.to_world(f, l)
+        self.assertLess(ao._rect(x, y, stand.bearing + yaw, length, width).symmetric_difference(
+            sv.footprint("tug", x, y, stand.bearing + yaw)).area, 1e-6)
+        self.assertGreater(ao._rect(x, y, stand.bearing + 180.0, length, width).symmetric_difference(
+            sv.footprint("tug", x, y, stand.bearing + yaw)).area, 0.1)
+
     def test_stairs_are_included_at_the_contact_stand_too(self):
         self.assertIn(("w10", "stairs"), {(r["stand"], r["kind"]) for r in self.service["rows"]})
         self.assertFalse([o for o in self.objects if o["kind"] == "stairs" and o["id"] == "stairs-w10"])   # the static row has none
@@ -336,6 +362,51 @@ class MergeTest(unittest.TestCase):
         self.assertEqual(sv.merge_service([west, east]), whole)
         self.assertEqual(sv.merge_service([east, whole, west]), whole)      # overlapping windows count a stand once
         self.assertIsNone(sv.merge_service([None]))
+
+    def test_windows_that_disagree_about_one_stand_merge_to_one_layout_whatever_the_order(self):
+        whole = self.table(BIG)
+        stand = next(r[0] for r in whole["rows"])
+        other = json.loads(json.dumps(whole))
+        for row in other["rows"]:                                   # another window put this stand's slots tens of metres away
+            if row[0] == stand:
+                row[2] += 30 / 1e5
+                row[3] -= 20 / 1e5
+        # ... and it lost the stand's gpu slot (another layout: fewer rows)
+        gpu = sv.STAND_KINDS.index("gpu")
+        other["rows"] = [r for r in other["rows"] if not (r[0] == stand and r[1] == gpu)]
+        other["summary"]["dropped"] = [*other["summary"]["dropped"], [stand, "gpu", "other"]]
+        merged = sv.merge_service([whole, other])
+        self.assertEqual(sv.merge_service([other, whole]), merged)
+        mine = [r for r in merged["rows"] if r[0] == stand]
+        self.assertEqual(mine, [r for r in whole["rows"] if r[0] == stand])             # most rows wins: one whole layout
+        self.assertEqual([d for d in merged["summary"]["dropped"] if d[0] == stand],
+                         [d for d in whole["summary"]["dropped"] if d[0] == stand])
+        self.assertEqual({r[0] for r in merged["rows"]}, {r[0] for r in whole["rows"]})
+        self.assertEqual(merged, whole)
+        # Equal row counts: the table whose rows sort first wins, in either order, and never a mixture.
+        moved = json.loads(json.dumps(whole))
+        for row in moved["rows"]:
+            if row[0] == stand and row[1] % 2:
+                row[2] += 5 / 1e5                                   # only some kinds differ
+        for a, b in ((whole, moved), (moved, whole)):
+            result = sv.merge_service([a, b])
+            expected = min((whole, moved), key=lambda t: [r for r in t["rows"] if r[0] == stand])
+            self.assertEqual([r for r in result["rows"] if r[0] == stand], [r for r in expected["rows"] if r[0] == stand])
+
+    def test_a_stand_light_in_one_window_and_served_in_another_is_served(self):
+        whole = self.table(BIG)
+        stand = next(r[0] for r in whole["rows"])
+        clipped = json.loads(json.dumps(whole))
+        clipped["rows"] = [r for r in clipped["rows"] if r[0] != stand]
+        clipped["bridges"]["rows"] = [b for b in clipped["bridges"]["rows"] if b[0] != stand]
+        clipped["summary"]["dropped"] = [d for d in clipped["summary"]["dropped"] if d[0] != stand]
+        clipped["summary"]["lightStands"] = sorted({*clipped["summary"]["lightStands"], stand})
+        for order in ((whole, clipped), (clipped, whole)):
+            merged = sv.merge_service(order)
+            self.assertEqual(merged, whole)
+            self.assertNotIn(stand, merged["summary"]["lightStands"])
+        only = sv.merge_service([clipped])                          # nobody served it: it stays light
+        self.assertIn(stand, only["summary"]["lightStands"])
 
     def test_tables_of_different_versions_are_refused(self):
         whole = self.table(BIG)
