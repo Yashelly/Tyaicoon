@@ -56,9 +56,68 @@ Run `./city municipal NAME --help` for each command's arguments. These are tools
 | Visual checks | `preview`, `bench`, `shots`, `camera-path`, `shots-compare` | Local viewer, Chrome and a built bundle. Compare the same camera, dimensions, device pixel ratio and date. [Browser tools](../harness/bench.py) |
 | Complete city build | `bundle` | Orchestrates the [city build plan](../harness/city_bundle.py). Needs a prepared atlas, transit inputs, review data and associated profiles. |
 
+## Add a municipal source profile
+
+Start with the file-based examples. A district profile can supply
+`paving_file`, `geographic_overlays_file` and `transport_stops_file`.
+A parcel polygon can name a different `parcelHoleCover` for its interior
+rings. Check the mapped holes, airfield lights and reviewed building uses
+against the source before exporting tiles.
+
+For an inventory with a reviewed queue, follow the [fictional survey](../tests/test_reviewed_inventory.py).
+Set `pilot_bbox`, `metric_analysis_crs` (projected metres), the district
+`name_field` in `sources.districts`, service date, peak hours and selection
+records. Run `./city municipal inventory PROFILE --offline --output DIR`
+with the source files in the cache. Omit the pilot for the simpler inventory.
+Use `./city municipal transit-junctions --help` for a junction review.
+
+A host that acquires district layers itself can expose a `district_sources()`
+factory in its local `city_defaults`. The [municipal build](../harness/municipal.py)
+then calls the following functions on the returned object.
+
+| Provider | Result |
+| --- | --- |
+| `surface(context)` | Surface input or `None` |
+| `geography(context, surface)` | Geography, terrain and metrics |
+| `buildings(context, surface)` | Buildings and metrics |
+| `build_vegetation(context, geography, buildings, land_cover)` | Vegetation, metrics and sources |
+| `cover_credit(config)` | Optional source credit |
+| `registered_use_by_feature(context, features, mapping)` | Hints by feature before architecture |
+| `prepare_facts(context, name)` | Ensure a generated facts file is ready before hashing |
+| `compile_activity(context, state)` | Enrich the scene in place |
+
+Use [ArcGIS paging](../harness/arcgis.py), [cadastre](../harness/cadastral_buildings.py),
+[geographic layers](../harness/geography_layers.py), [water](../harness/water_registry.py)
+and [trees](../harness/tree_inventory.py) with local field mappings.
+[Spinta](../harness/spinta.py), [register joins](../harness/register_records.py)
+and [use hints](../harness/registered_use.py) share the record operations.
+Keep source URLs, dates, projection choices, purpose codes, address order and
+enrichment callbacks with the host. A host may extend the municipal parser with
+`register_commands(commands)` and return an exit code from `run_command(args)`.
+Return `None` for a command handled by the engine. A Unity advertising export
+requires a host template and its configured scene name.
+
+## Choose a reusable structure
+
+For a mapped footprint, set the recipe on an architecture record and supply its
+target, evidence, sources and any measured anchors or parameters. See the
+[synthetic shed and pitch](../tests/test_municipal_components.py) for a working
+example. The following recipes are opt-in. Check their dimensions, roof forms and
+neighbours from the game camera.
+
+- Markets use `market_pyramids`, `market_glazed_hall`, `market_hall` and `market_kiosks`.
+- Stations and sport use `platform_canopy`, `coach_platform`, `community_football_pitch` and `air_dome`.
+- Halls, offices and blocks use `factory_hall`, `clock_office`, `diagonal_office`, `panel_hotel`, `perimeter_bays`, `panel_point_block` and `glazed_highrise`.
+
+Build individual landmarks with the shared [openings](../harness/model_openings.py),
+[roofs](../harness/model_roofs.py), [towers](../harness/model_towers.py),
+[platforms](../harness/model_platforms.py), [bridge frames](../harness/model_bridges.py)
+and [monument forms](../harness/monuments.py). Keep site-specific arrangements
+and measured palettes in the local catalogue.
+
 ## Where the district stages run
 
-The original pipeline used 27 named stages. The public district builder caches ten groups and runs validation, selected adapters and packaging around them. A stage name in this table identifies an operation. It does not imply that a survey with missing inputs has run.
+The [source-backed pipeline](../harness/municipal_pipeline.py) has 33 named stages. The file-based district builder caches ten groups and runs validation, selected adapters and packaging around them. A stage name in this table identifies an operation. It does not imply that a survey with missing inputs has run.
 
 | Original operations | Public implementation and check |
 | --- | --- |
