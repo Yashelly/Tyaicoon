@@ -48,17 +48,18 @@ def terrain(context, slots, args):
     slots["terrain"] = grid
 
 
-@stage("geography", version=1, writes=("geography", "_geo_metrics"))
+@stage("geography", version=2, writes=("geography", "_geo_metrics"))
 def geography(context, slots, args):
+    from .geography_layers import apply_overlays, apply_services
     from .geography_osm import build_vectors
-
-    slots["geography"], slots["_geo_metrics"] = build_vectors(context)
     from .layers import signal_supports, trolley_wires
 
-    if context.config.get("traffic_controls_file"):
-        from .area_controls import add_area_controls
+    slots["geography"], slots["_geo_metrics"] = build_vectors(context)
+    if context.config.get("paving_file") or context.config.get("geographic_overlays_file"):
+        from .buildings import projection
 
-        add_area_controls(context, slots["geography"]["features"], slots["_geo_metrics"])
+        apply_overlays(context, slots["geography"], slots["_geo_metrics"], projection(context.bbox)[0])
+    apply_services(context, slots["geography"], slots["_geo_metrics"])
     trolley_wires(context, slots, args)
     signal_supports(context, slots, args)
 
@@ -124,11 +125,13 @@ def water_stage(context, slots, args):
 
 @stage("land-cover", version=1, reads=("geography", "buildings"), writes=("land_cover", "_cover_metrics"))
 def land_cover(context, slots, args):
+    from .geography_layers import add_parcels
     from .land_cover import build_land_cover
 
     slots["land_cover"], slots["_cover_metrics"] = build_land_cover(
         context, slots["buildings"], slots["geography"]
     )
+    add_parcels(context, slots["land_cover"])
 
 
 @stage("vegetation", version=2, reads=("geography", "buildings", "land_cover"),
@@ -145,7 +148,7 @@ def vegetation(context, slots, args):
 
 @stage(
     "assemble",
-    version=1,
+    version=2,
     reads=("_geo_metrics", "_building_metrics", "_cover_metrics", "vegetation", "_tree_review"),
     writes=("version", "title", "bbox", "metrics", "sources", "landmarks", "clock"),
 )
@@ -156,7 +159,8 @@ def assemble(context, slots, args):
     slots["bbox"] = list(context.bbox)
     slots["landmarks"] = cfg.get("landmarks", [])
     metrics = dict(slots["_building_metrics"])
-    slots["sources"] = [cfg["source"], *metrics.pop("sources")[1:], *cfg.get("sources", [])]
+    slots["sources"] = [cfg["source"], *metrics.pop("sources")[1:],
+                        *slots["_geo_metrics"].get("sources", []), *cfg.get("sources", [])]
     slots["metrics"] = dict(
         buildings=metrics,
         geography=slots["_geo_metrics"],
@@ -175,119 +179,35 @@ def assemble(context, slots, args):
 
 @stage("airfield-lights", version=3, reads=("metrics", "buildings", "geography"), writes=("metrics", "airfield_lights"))
 def airfield_lights(context, slots, args):
-    """Runway, taxiway and approach lights and PAPI of an area with an `airfield` block (harness/airfield_lights.py)."""
-    if not context.config.get("airfield"):
-        return
-    from .airfield_lights import blocked_areas, light_layer
-    from .buildings import projection
-    from .geography_osm import area_document
-
-    metres, wgs84 = projection(context.bbox)
-    layer = light_layer(context, area_document(context), metres, wgs84,
-                        blocked_areas(slots["buildings"], slots["geography"], metres))
-    if layer:
-        slots["metrics"]["airfield_lights"] = layer.pop("summary")
-        slots["airfield_lights"] = layer
+    from .layers import airfield_lights as attach
+    attach(context, slots, args)
 
 
 @stage("airfield-objects", version=1, reads=("metrics", "buildings", "geography"), writes=("metrics", "airfield_objects"))
 def airfield_objects(context, slots, args):
-    """Control tower, windsocks, jet bridges, floodlight masts, fence and ground vehicles of an area with an `airfield`
-    block (harness/airfield_objects.py)."""
-    if not context.config.get("airfield"):
-        return
-    from .airfield_objects import blocked_areas, object_layer
-    from .buildings import projection
-    from .geography_osm import area_document
-
-    metres, wgs84 = projection(context.bbox)
-    layer = object_layer(context, area_document(context), metres, wgs84,
-                         blocked_areas(slots["buildings"], slots["geography"], metres))
-    if layer:
-        slots["metrics"]["airfield_objects"] = layer.pop("summary")
-        slots["airfield_objects"] = layer
+    from .layers import airfield_objects as attach
+    attach(context, slots, args)
 
 
 @stage("airfield-network", version=1, reads=("metrics",), writes=("metrics", "airfield_network"))
 def airfield_network(context, slots, args):
-    """Taxi graph, runway ends, stands, holding positions and runway exits of an area with an `airfield` block
-    (harness/airfield_network.py): the `airfield_network` block of the scene, docs/SCENES.md."""
-    if not context.config.get("airfield"):
-        return
-    from .airfield_network import network_layer
-    from .buildings import projection
-    from .geography_osm import area_document
-
-    metres, _ = projection(context.bbox)
-    west, south, east, north = context.bbox
-    layer = network_layer(context, area_document(context), metres, [(west + east) / 2, (south + north) / 2])
-    if layer:
-        slots["metrics"]["airfield_network"] = layer.pop("summary")
-        slots["airfield_network"] = layer
+    from .layers import airfield_network as attach
+    attach(context, slots, args)
 
 
 @stage("architecture", version=2, reads=(ALL,), writes=(ALL,))
 def architecture(context, slots, args):
-    from .architecture import compile_architecture
-    from .building_fabric import assign_fabric, fabric_metrics
     from .education import compile_education
     from .fountains import compile_fountains
-    from .streetscape import compile_streetscapes
+    from .layers import architecture as compile_models
+    from .layers import fabric, fabric_reference_check
 
     scene = slots.scene()
-    models = compile_architecture(context, scene["buildings"], scene["geography"])
-    if "monuments" in context.config:
-        from .monuments import compile_monuments
-
-        public_art, scene["monument_views"], scene["metrics"]["monuments"] = compile_monuments(
-            context.config, scene["geography"], scene["buildings"]
-        )
-        models.extend(public_art)
-    from .layers import signs
-
-    signs(context, scene, models)
-    models.extend(compile_streetscapes(context, scene["buildings"]))
-    if profile := context.config.get("fuel_stations_file"):
-        from .fuel_stations import compile_stations, load_catalog
-
-        compile_stations(scene, *load_catalog(context.reference(profile)), models)
-    if len({model["target"] for model in models}) != len(models):
-        raise ValueError("A feature can have only one architectural treatment")
-    if models:
-        scene["architecture"] = models
-    facts_report, reviewed_skips = {}, {}
-    counts = assign_fabric(context, scene["buildings"], models, facts_report, reviewed_skips)
-    scene["metrics"]["buildings"].update(fabric_metrics(scene["buildings"]["features"]), fabric_families=counts)
-    if reviewed_skips:
-        scene["metrics"]["buildings"]["fabric_reviewed_skipped"] = dict(sorted(reviewed_skips.items()))
-    if facts_report:
-        scene["sources"].extend(facts_report.pop("credits"))
-        scene["metrics"]["buildings"]["fabric_fact_records"] = facts_report
+    models = compile_models(context, scene, args, signs_first=True)
+    fabric(context, scene, args)
     compile_education(context, scene, models)
     compile_fountains(context, scene)
-    if reference := context.config.get("fabric_reference_file"):
-        from . import fabric_reference
-
-        # One district: the file lists the whole city, so `min` and entries of other districts are not checked here,
-        # unless the area is the whole city (`fabric_reference_scope: "city"`).
-        scope = context.config.get("fabric_reference_scope", "district")
-        if scope not in ("district", "city"):
-            raise ValueError(f"fabric_reference_scope must be \"district\" or \"city\", not {scope!r}")
-        partial = scope == "district"
-        check = fabric_reference.Check(fabric_reference.load_file(context.reference(reference)), partial=partial)
-        targets = {model["target"] for model in models}
-        for feature in scene["buildings"]["features"]:
-            check.see(feature["id"], feature["properties"], feature["id"] in targets)
-        mismatches, unmatched = check.result()
-        if mismatches:
-            raise ValueError(f"{reference}: the built fabric differs from the reference places\n"
-                             + fabric_reference.render(mismatches, unmatched, skipped=check.not_rule_decided(),
-                                                       not_checked=check.min_not_checked(), partial=partial))
-        scene["metrics"]["buildings"]["fabric_reference"] = dict(
-            mismatches=0, unmatched=unmatched, not_rule_decided=check.not_rule_decided(),
-            **({"partial": True} if partial else {}),
-            **({"min_not_checked": dict(check.min_not_checked())} if check.min_not_checked() else {}),
-        )
+    fabric_reference_check(context, scene, args)
     slots.absorb(scene)
 
 

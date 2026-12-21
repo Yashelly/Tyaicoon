@@ -5,10 +5,9 @@ import {streetTransit} from './transit-street.js';
 import {prefetchService} from './transit-service.js';
 import {installFleet} from './fleet-demo.js';
 import {buildStreetLighting} from './street-lighting.js';
-import {pointInRings} from './hydrography.js';
 import {setupWater} from './water-setup.js';
 import {remeasureOnBase} from './fountains.js';
-import {EDGE_SKIRT_COLOR, edgeSkirtMesh, tileEdgeSkirt} from './edge-skirt.js';
+import {EDGE_SKIRT_COLOR, edgeSkirtMesh, tileEdgeSkirt, wetNear} from './edge-skirt.js';
 import {startClock, startLight} from './city-clock.js';
 import {hexColor} from './start-time.js';
 import {surveyRequested} from './start-page.js';
@@ -1066,16 +1065,6 @@ async function loadViewer(data, baseUrl) {
   if (!streaming.v1Scene && base?.clipBeyondDrawn && params.get('edgeSkirt') !== '0') {
     const edgeMaterial = base.clipBeyondDrawn(new THREE.MeshStandardMaterial({color: EDGE_SKIRT_COLOR, roughness: 1, side: THREE.DoubleSide}));
     const edges = new Map();
-    // Water surfaces whose bounds reach the square, so each sample tests a few rings, not the whole city's.
-    const wetNear = square => {
-      if (!aquatic.water?.surfaces) return null;
-      const [x0, z0, x1, z1] = square, near = [];
-      for (const surface of aquatic.water.surfaces) {
-        const b = surface.bounds;
-        if (b[0] <= x1 && b[2] >= x0 && b[1] <= z1 && b[3] >= z0) near.push(surface.rings);
-      }
-      return near.length ? (x, z) => near.some(rings => pointInRings(x, z, rings)) : null;
-    };
     const edgeFor = record => {
       const group = record.result?.group;
       if (!group || edges.has(record) || !record.square || !record.result.elevation) return;
@@ -1084,7 +1073,7 @@ async function loadViewer(data, baseUrl) {
       const tileHeight = (x, z) => { const h = record.result.elevation(x, z); return Number.isFinite(h) ? base.blendElevation(x, z, h) : h; };
       const arrays = tileEdgeSkirt(record.square, tileHeight, base.elevation,
         // Parents are seen from farther: the step doubles per level (5 m on a leaf, 10 m on L1, 20 m on L2).
-        {wetAt: wetNear(record.square), origin: [group.position.x, group.position.z], step: 5 * 2 ** (record.entry?.level ?? 0),
+        {wetAt: wetNear(aquatic.water?.surfaces, record.square), origin: [group.position.x, group.position.z], step: 5 * 2 ** (record.entry?.level ?? 0),
           grounds: record.entry?.parent ? (record.entry.leaves ?? []).map(leaf => streaming.manager.records.get(`${leaf.column ?? 0},${leaf.row ?? 0}`)?.square).filter(Boolean) : null});
       const mesh = arrays ? edgeSkirtMesh(arrays, edgeMaterial) : null;
       measureStream(`edge ${record.key}`, {start: started, end: performance.now(),
@@ -1328,7 +1317,7 @@ async function loadViewer(data, baseUrl) {
     if (scenery && aquatic.water?.tick(time, camera, 0)) render();
     if (scenery && aquatic.fountains?.tick(time, camera, 0)) render();
     const yard=fleetPreview?.tick(time);
-    let moved=false;
+    let moved=false, trafficChanged=false;
     // Commit both fleets together; a newly available bus pose also invalidates
     // the car layout when the clock is paused.
     if(!yard && beat){
@@ -1336,15 +1325,16 @@ async function loadViewer(data, baseUrl) {
       const t0=roadCost?performance.now():0;
       moved=Boolean(scheduled?.tick(time));
       const t1=roadCost?performance.now():0;
-      const drew=traffic?.(time,moved);
+      trafficChanged=traffic?.(time,moved);
       if(roadCost){roadCost.transitMs+=t1-t0;roadCost.trafficMs+=performance.now()-t1;roadCost.ticks++;}
-      if(drew || moved)render();
+      if(trafficChanged || moved)render();
     }
     ride?.frame(time);
     refreshMoving(time);
     perf?.tick(time);
     journey?.paint(time,sunVector.y<0);
     controls.update();
+    const movingView = cameraMoved && !perfFlags.shots && !yard;
     if (measureMotion) motion.frame(time, cameraMoved && !document.hidden && !introRun?.active());
     cameraMoved = false;
     updateHaze();
@@ -1397,7 +1387,7 @@ async function loadViewer(data, baseUrl) {
       model.updateVegetation(camera);
       model.updateThinStreet(camera, thinStreetPixels, renderer.domElement.height);
       model.updateLandmarkDetail(camera, landmarkDetailPixels, renderer.domElement.height);
-      cascades.update(camera);
+      cascades.update(camera, movingView && Boolean(trafficChanged || moved));
     }
     secrets?.update(controls.target, yard || introRun?.active() || !showBuildings.checked);
     if (!globalThis.__bisect.has('noDraw')) drawGame(yard);

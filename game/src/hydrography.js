@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {subdivideTriangle} from './roofs.js';
 import {weather} from './weather.js';
+import {bankSections} from './city-ranges.js';
 
 export function pointInRings(x, y, rings) {
   let inside = false;
@@ -142,7 +143,7 @@ function* waterSteps(layer, model, scene, datum, summer, fixedFrame, ground, pro
   const terrain = (x, z) => building ? ground(x, z) : model.elevation(x, z);
   const records = layer.features.filter(f => !f.properties.underground);
   const surfaces = [], pickable = [], time = {value:0}, materials = new Map(), boats = [];
-  const banks = [];
+  const banks = [], sections = bankSections();
   const channels = records.filter(f => f.properties.role === 'channel').map(f => ({
     f, edges: segments(f.geometry.coordinates.map(model.project)),
   }));
@@ -178,6 +179,7 @@ function* waterSteps(layer, model, scene, datum, summer, fixedFrame, ground, pro
     };
     surfaces.push({rings, bounds: surfaceBounds(rings), height, bankApron: profile.length > 0});
     // Close the vertical face between the locally horizontal water and the shoreline cut in the terrain.
+    let previousRing;
     for (const ring of rings) for (const edge of segments(ring)) {
       // A clipped river may meet lower terrain beyond the detailed surface.
       // Continue the existing vertical face beneath long, axis-aligned cuts
@@ -199,6 +201,8 @@ function* waterSteps(layer, model, scene, datum, summer, fixedFrame, ground, pro
       let a = bankAt(0);
       for (let i=1;i<=steps;i++) {
         const b = bankAt(i);
+        sections.segment(banks.length / 3, a, b, previousRing !== ring);
+        previousRing = ring;
         banks.push(a.x,a.bottom,a.z, a.x,a.top,a.z, b.x,b.bottom,b.z,
           b.x,b.bottom,b.z, a.x,a.top,a.z, b.x,b.top,b.z);
         a = b;
@@ -239,6 +243,7 @@ function* waterSteps(layer, model, scene, datum, summer, fixedFrame, ground, pro
     geometry.setAttribute('position',new THREE.Float32BufferAttribute(banks,3));
     geometry.computeVertexNormals();
     const bank = new THREE.Mesh(geometry,new THREE.MeshStandardMaterial({color:'#726c54',side:THREE.DoubleSide}));
+    sections.install(bank);
     bank.receiveShadow=true; scene.add(bank);
   }
   // Channel samples are only metres apart, but the surfaces span the whole city.
@@ -396,38 +401,58 @@ let skirtMaterial = null;
 export function tileBankSkirt(surfaces, square, elevation, origin = [0, 0]) {
   if (!surfaces?.length || !elevation) return null;
   const [x0, z0, x1, z1] = square;
+  const [ox, oz] = origin;
   const inside = (x, z) => x >= x0 && x < x1 && z >= z0 && z < z1;
   const positions = [];
+  // The wall and its apron share a vertical edge with the next step. Keep two
+  // endpoints and reuse a sample only at exactly the same world coordinates.
+  function sample(point, x, z, height) {
+    if (point.x === x && point.z === z) return;
+    point.x = x;
+    point.z = z;
+    point.ground = elevation(x, z);
+    point.water = height(x, z);
+  }
+  function outer(point, a, b, t) {
+    const x = point.x + (a.x + (b.x - a.x) * t);
+    const z = point.z + (a.y + (b.y - a.y) * t);
+    if (point.outerX === x && point.outerZ === z) return;
+    point.outerX = x;
+    point.outerZ = z;
+    point.land = elevation(x, z);
+  }
   for (const {rings, bounds, height, bankApron} of surfaces) {
     if (bounds && (bounds[2] < x0 || bounds[3] < z0 || bounds[0] > x1 || bounds[1] > z1)) continue;
     for (const [ringIndex, ring] of rings.entries()) {
       const offsets = bankApron && ring.length >= 4 ? apronOffsets(ring, ringIndex > 0) : null;
+      let p = {}, q = {};
       for (let i = 1; i < ring.length; i++) {
         const a = ring[i - 1], b = ring[i];
         if (Math.max(a[0], b[0]) < x0 || Math.min(a[0], b[0]) > x1 || Math.max(a[1], b[1]) < z0 || Math.min(a[1], b[1]) > z1) continue;
         const dx = b[0] - a[0], dz = b[1] - a[1], steps = Math.max(1, Math.ceil(Math.hypot(dx, dz) / SKIRT_STEP_M));
         for (let k = 0; k < steps; k++) {
-          const p = [a[0] + dx * k / steps, a[1] + dz * k / steps], q = [a[0] + dx * (k + 1) / steps, a[1] + dz * (k + 1) / steps];
-          if (!inside((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)) continue;
-          const gp = elevation(...p), gq = elevation(...q), wp = height(...p), wq = height(...q);
-          if (!(Number.isFinite(gp) && Number.isFinite(gq) && Number.isFinite(wp) && Number.isFinite(wq))) continue;
-          if (!offsets && Math.max(gp - wp, gq - wq) < SKIRT_MIN_RISE_M) continue;
-          const bottom = (x, z, w) => [x - origin[0], w - 0.75, z - origin[1]];
-          const top = (x, z, g, w) => [x - origin[0], Math.max(g, w) + 0.05, z - origin[1]];
-          const ap = bottom(p[0], p[1], wp), bq = bottom(q[0], q[1], wq), tp = top(p[0], p[1], gp, wp), tq = top(q[0], q[1], gq, wq);
-          positions.push(...ap, ...tp, ...bq, ...bq, ...tp, ...tq);
+          const x = a[0] + dx * k / steps, z = a[1] + dz * k / steps;
+          const u = a[0] + dx * (k + 1) / steps, v = a[1] + dz * (k + 1) / steps;
+          if (!inside((x + u) / 2, (z + v) / 2)) continue;
+          const scratch = p;
+          p = q;
+          q = scratch;
+          sample(p, x, z, height);
+          sample(q, u, v, height);
+          if (!(Number.isFinite(p.ground) && Number.isFinite(q.ground) && Number.isFinite(p.water) && Number.isFinite(q.water))) continue;
+          if (!offsets && Math.max(p.ground - p.water, q.ground - q.water) < SKIRT_MIN_RISE_M) continue;
+          const px = x - ox, pz = z - oz, qx = u - ox, qz = v - oz;
+          const tp = Math.max(p.ground, p.water) + .05, tq = Math.max(q.ground, q.water) + .05;
+          positions.push(px, p.water - .75, pz, px, tp, pz, qx, q.water - .75, qz,
+            qx, q.water - .75, qz, px, tp, pz, qx, tq, qz);
           if (offsets) {
-            const offset = (point, fraction) => {
-              const {x, y} = offsets[i - 1].clone().lerp(offsets[i], fraction);
-              return [point[0] + x, point[1] + y];
-            };
-            const outerP = offset(p, k / steps), outerQ = offset(q, (k + 1) / steps);
-            const gOuterP = elevation(...outerP), gOuterQ = elevation(...outerQ);
-            if (!(Number.isFinite(gOuterP) && Number.isFinite(gOuterQ))) continue;
+            outer(p, offsets[i - 1], offsets[i], k / steps);
+            outer(q, offsets[i - 1], offsets[i], (k + 1) / steps);
+            if (!(Number.isFinite(p.land) && Number.isFinite(q.land))) continue;
             // Some terrain samples sit on the bed. Extend below ground past
             // the mask edge here too, or the sky shows through at low banks.
-            const land = (point, groundHeight) => [point[0] - origin[0], groundHeight + .05, point[1] - origin[1]];
-            positions.push(...tp, ...land(outerP, gOuterP), ...tq, ...land(outerP, gOuterP), ...land(outerQ, gOuterQ), ...tq);
+            positions.push(px, tp, pz, p.outerX - ox, p.land + .05, p.outerZ - oz, qx, tq, qz,
+              p.outerX - ox, p.land + .05, p.outerZ - oz, q.outerX - ox, q.land + .05, q.outerZ - oz, qx, tq, qz);
           }
         }
       }

@@ -202,7 +202,7 @@ export function createSharedResources(manifest = {}, options = {}) {
 }
 
 const STREET_KINDS = ['pavement', 'marking', 'kerb', 'asphalt', 'transit', 'wire', 'gravel', 'stone', 'cycle',
-  'concrete', 'earth', 'sand', 'lawn', 'plazaWalk', 'cyclePavers', 'lightSetts', 'platform', 'pole', 'poleBlack', 'stopSign',
+  'concrete', 'earth', 'sand', 'lawn', 'unpaved', 'plazaWalk', 'cyclePavers', 'lightSetts', 'platform', 'pole', 'poleBlack', 'stopSign',
   'shelterRoof', 'signBack', 'signalCase', 'signalLens'];
 export const CANONICAL_MATERIALS = [
   'landmark', ...STREET_KINDS.map(kind => `street|main|${kind}`),
@@ -315,13 +315,13 @@ export function assemblyPause(moving, frame = requestFrame, idle = pauseFrame) {
   };
 }
 
-export async function makeTileAsync(computed, tile, shared, options = {}, pause = pauseFrame) {
+export async function makeTileAsync(computed, tile, shared, options = {}, pause = pauseFrame, moving = null) {
   const steps = makeTileSteps(computed, tile, shared, options);
   let slice = performance.now();
   for (let step = steps.next(); ; step = steps.next()) {
     if (step.done) return step.value;
     if (step.value === FABRIC) await shared.fabric.finishAsync(pause);
-    if (performance.now() - slice > 4) {
+    if (performance.now() - slice > (moving?.() ? 1.5 : 4)) {
       await pause();
       slice = performance.now();
     }
@@ -476,7 +476,7 @@ function* makeTileSteps(computed, tile, shared, {info = tile.v1 ? tileInfo(tile.
       const street = unpackStreet(computed.street, resolve);
       for (const surface of street.surfaces) {
         own.geometries.push(surface.geometry);
-        if (!tile.v1) for (const name of ['normal', 'uv']) surface.geometry.getAttribute(name)?.onUpload(releaseArray);
+        if (!tile.v1) for (const name of ['normal', 'uv', 'color']) surface.geometry.getAttribute(name)?.onUpload(releaseArray);
       }
       streetSpace = makeStreetSpace(street, {material: shared.streetMaterials('main'), geometry: shared.streetGeometry});
       group.add(streetSpace);
@@ -495,7 +495,7 @@ function* makeTileSteps(computed, tile, shared, {info = tile.v1 ? tileInfo(tile.
       const street = unpackStreet(deck.street, resolve, copy);
       for (const surface of street.surfaces) {
         own.geometries.push(surface.geometry);
-        if (!tile.v1) for (const name of ['normal', 'uv']) surface.geometry.getAttribute(name)?.onUpload(releaseArray);
+        if (!tile.v1) for (const name of ['normal', 'uv', 'color']) surface.geometry.getAttribute(name)?.onUpload(releaseArray);
       }
       const surface = makeStreetSpace(street, {material: shared.streetMaterials('deck:' + deck.id), geometry: shared.streetGeometry});
       if (deck.blind) {
@@ -713,7 +713,7 @@ export function workerCount() {
 // parent leaves 160–580 MB of garbage in the worker's heap until its collector runs, and the next parent could
 // start on top of it (REPORT.md sections 22 and 26); a fresh worker gives that memory back at once. The
 // replacement loads its script while the other workers build (about 0.8 s on a phone-class CPU).
-export function createTileBuilder({manifest = {}, shared = createSharedResources(manifest), workers: poolSize = workerCount(),
+export function createTileBuilder({manifest = {}, shared = createSharedResources(manifest), workers: poolSize = workerCount(), assemblyFrame,
   generator = GENERATOR, prefetchConcurrency = 16, recycleParentWorkers = false, recycleEvery = 0} = {}) {
   const useWorkers = poolSize > 0 && typeof Worker !== 'undefined';
   const useBaked = bakedParents(manifest, generator);
@@ -731,8 +731,8 @@ export function createTileBuilder({manifest = {}, shared = createSharedResources
   // including when the viewer no longer requests animation frames.
   let movingUntil = 0, resumeTimer;
   const moving = () => performance.now() < movingUntil;
-  const pause = assemblyPause(moving);
-  const assemble = (computed, tile, resources, options) => makeTileAsync(computed, tile, resources, options, pause);
+  const pause = assemblyPause(moving, assemblyFrame);
+  const assemble = (computed, tile, resources, options) => makeTileAsync(computed, tile, resources, options, pause, moving);
   function cameraMoved() {
     if (!useWorkers || disposed) return;
     movingUntil = performance.now() + 180;

@@ -249,3 +249,33 @@ test('a bed sample on the vector bank still joins the profiled shore to dry grou
   const mesh = tileBankSkirt([{rings:[ring],height:()=>2,bankApron:true}], [-2,-2,12,12], ()=>1);
   assert.ok(mesh?.geometry.attributes.position.count > 0);
 });
+
+test('clipped bank steps share samples across a ring vertex and keep wall winding and local heights', () => {
+  const ring = [[-3,0],[6,0],[15,0],[15,12],[-3,12],[-3,0]];
+  const water = [], ground = [];
+  const height = (x, z) => { water.push([x, z]); return x / 2; };
+  const elevation = (x, z) => { ground.push([x, z]); return 3 + x / 2 + z; };
+  const surface = {rings: [ring], bankApron: true, height};
+  const mesh = tileBankSkirt([surface], [0,0,9,1], elevation, [2,4]);
+  assert.deepEqual(water, [[0,0],[3,0],[6,0],[9,0]]);
+  assert.equal(ground.length, 8, 'four wall and four apron points');
+  const {position, normal} = mesh.geometry.attributes;
+  assert.equal(position.count, 3 * 12);
+  assert.deepEqual(position.array.slice(0, 18), new Float32Array([
+    -2,-.75,-4, -2,3.05,-4, 1,.75,-4,
+    1,.75,-4, -2,3.05,-4, 1,4.55,-4,
+  ]));
+  assert.equal(normal.getZ(0), -1);
+  mesh.geometry.dispose();
+});
+
+test('an invalid bank sample skips both adjacent steps without losing the next wall', () => {
+  const ring = [[0,0],[12,0],[12,9],[0,9],[0,0]];
+  const surface = {rings: [ring], bankApron: true, height: x => x === 6 ? NaN : 0};
+  const mesh = tileBankSkirt([surface], [0,0,12,1], x => x < 0 ? NaN : 2);
+  const position = mesh.geometry.attributes.position;
+  assert.equal(position.count, 18, 'first wall without apron, last wall with apron');
+  assert.equal(position.getX(6), 9);
+  assert.ok(position.array.every(Number.isFinite));
+  mesh.geometry.dispose();
+});

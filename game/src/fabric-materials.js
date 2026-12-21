@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import {panelBays, paintPanels} from './panel-blocks.js';
 import {activityMap, darkness, toneAtNight, workplaceLight} from './building-light.js';
-import {nextFrame, textureUploader, uploadRenderer} from './gpu-upload.js';
+import {uploadMaterialArray, uploadRenderer} from './gpu-upload.js';
 
 // Three adjacent bays form one repeat. Their sizes in metres are set by the mesh.
 export const palettes = {
@@ -443,8 +443,7 @@ class LayerArray {
       const renderer = grow ? uploadRenderer() : null;
       if (!renderer) return publish();
       const array = grown();
-      const step = textureUploader(renderer, array);
-      while (!step()) await nextFrame();
+      await uploadMaterialArray(renderer, array);
       return publish(array);
     })();
   }
