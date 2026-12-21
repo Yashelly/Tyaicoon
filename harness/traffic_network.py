@@ -489,7 +489,7 @@ def compile_network(
             )
             if control == "signalHead" and f["id"].startswith("municipal-signal-"):
                 record["sourceId"] = f["id"].removeprefix("municipal-signal-")
-            for key in ("sourceId", "purpose", "bearing", "position", "rotation"):
+            for key in ("sourceId", "purpose", "bearing", "position", "rotation", "regulation"):
                 if props.get(key) is not None:
                     record[key] = props[key]
             if control == "signal":
@@ -626,7 +626,14 @@ def _connect_heads(controls, index):
         return
     points = [Point(index.project(c["xy"])) for c in regulators]
     spatial = STRtree(points)
+    mapped = {c["id"]: c for c in regulators}
     for head in (c for c in controls if c["kind"] == "signalHead"):
+        if regulator := mapped.get(head.get("regulation")):
+            # The head was estimated for this very control (osm_signals.py).
+            head["control"] = regulator["id"]
+            head["binding"] = "Mapped control; lane and phase estimated"
+            regulator.setdefault("heads", []).append(head["id"])
+            continue
         xy = Point(index.project(head["xy"]))
         candidates = sorted(
             (xy.distance(points[i]), i) for i in spatial.query(xy, predicate="dwithin", distance=30)
