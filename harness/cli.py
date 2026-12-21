@@ -206,6 +206,11 @@ def _build_locked(args, config, directory):
         f"{len(scene['vegetation']['features'])} trees"
     )
     print(f"{hits}/{len(rows)} stages cached  |  SHA-256 {scene_hash}")
+    if parking := state.get("_parking"):
+        report = parking["report"]
+        print(f"Parking: {report['lots']} lots, {report['points']} points, {report['entrances']} entrances; "
+              f"{report['with_capacity']} with a capacity, {len(report['unreadable_capacity'])} unreadable, "
+              f"{len(report['incomplete_relations'])} incomplete relations")
     if lights := scene["metrics"].get("airfield_lights"):
         kinds = ", ".join(f"{kind} {count}" for kind, count in lights["byKind"].items())
         statuses = ", ".join(f"{count} {status}" for status, count in lights["byStatus"].items())

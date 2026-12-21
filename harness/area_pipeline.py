@@ -217,3 +217,11 @@ def traffic(context, slots, args):
         from .traffic_network import area_network
 
         slots["_lanes"] = area_network(context, slots["geography"]["features"])
+
+
+@stage("parking", version=1, writes=("_parking",))
+def parking(context, slots, args):
+    if context.config.get("access_sites", False):
+        from .parking import area_parking
+
+        slots["_parking"] = area_parking(context)

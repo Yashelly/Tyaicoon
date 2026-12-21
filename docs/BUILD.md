@@ -478,6 +478,8 @@ These are advanced inputs. Follow the linked loaders for their structures. Keep 
 
 The optional `clock` object takes an ISO `date` and an IANA `timeZone`. The centre of the district provides the default solar coordinates. The `traffic` option builds a directed lane network and turn movements from mapped roads. It does not predict actual congestion. Lane turn markings (`turn:lanes`) apply at the junction with the next street: a driveway or other access road on the way there does not take a marked lane's through movement, and it stays an extra option for the lane marked towards it. Run `./city access-exits <area>` to list street lanes whose only movement still leads into an access road, for example because of an explicit turn restriction.
 
+Set `access_sites` to `true` to collect the [mapped car parks](../harness/parking.py) that minor roads lead to: outlines, storeys, capacities and garage entrances from the OSM extract. The build prints how many have a capacity. Values that are missing or unreadable stay absent. This is the input for estimating traffic on minor roads. The scene does not contain it yet, so the option does not change the scene or the game.
+
 The [game](../game/README.md#seasons) starts spring on March 15, summer on June 1, autumn on September 15 and winter on December 1 by default. To change the calendar, set `experience.seasons` in the area or city profile. Supply all four inclusive starts as distinct `MM-DD` dates that occur every year. Keep the seasons in cyclic order. Any season can span New Year, as summer does in this synthetic example.
 
 ```json
