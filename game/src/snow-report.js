@@ -120,7 +120,7 @@ export function followSnowReports({settings, params, clock = null, fetch = globa
     const current = reading();
     const usable = clock?.live !== false ? current : null;
     if (usable) {
-      setWeather({snow: usable.cover}, {live: true, ...usable});
+      setWeather({snow: usable.cover}, {live: true, provider: settings.provider, ...usable});
       shown = true;
     } else if (shown) {
       clearWeather();

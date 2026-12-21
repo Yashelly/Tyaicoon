@@ -29,8 +29,15 @@ const positive = value => finite(value) && value > 0;
 // Each field's own members: returns the cleaned members, or null when the field is unusable.
 const CHECK = {
   temperature: ({value}) => within(value, -90, 60) ? {value} : null,
-  conditions: ({value, raw}) => CONDITIONS.includes(value) ?
-    {value, ...(typeof raw === 'string' && raw ? {raw} : {})} : null,
+  // A precipitation word may say exactly what falls now (`type`, `intensity`, `shower`), apart from any total.
+  conditions({value, raw, type, intensity, shower}) {
+    if (!CONDITIONS.includes(value)) return null;
+    const falling = FALLING.includes(value);
+    return {value, ...(typeof raw === 'string' && raw ? {raw} : {}),
+      ...(falling && PRECIPITATION_TYPES.includes(type) && sameKind(type, value) ? {type} : {}),
+      ...(falling && INTENSITIES.includes(intensity) ? {intensity} : {}),
+      ...(falling && typeof shower === 'boolean' ? {shower} : {})};
+  },
   precipitation({rate, type, intensity, shower, period}) {
     if (!within(rate, 0, 500)) return null;
     // Nothing fell over the period: a zero total has no type or intensity (what falls now is fallingNow's call).
@@ -127,25 +134,40 @@ export const modelled = (report, name) => report?.[name]?.modelled ?? report?.so
 
 // What is falling now. `precipitation.rate` is the average over its `period` (often the preceding hour), so it can be
 // 0 while rain has just started, and above 0 after the sky has cleared. The conditions word describes the moment of
-// its time, so it decides whenever the report has one; the precipitation's type, when it has one, refines the kind.
-// Only without conditions does a positive rate count as falling. Returns {falling, type, intensity, shower, by} where
+// its time, so it decides whenever the report has one, and its own `type`, `intensity` and `shower` say exactly what
+// falls, whatever the total. Without those, the precipitation's type refines the kind when there was a total of the
+// same family. Only without conditions does a positive rate count as falling. Returns {falling, type, intensity, shower, by} where
 // `by` is the field that decided, or null when the report says nothing either way.
 export function fallingNow(report) {
   const conditions = report?.conditions?.value, precipitation = report?.precipitation;
   if (conditions) {
     if (!FALLING.includes(conditions)) return {falling: false, by: 'conditions'};
-    const own = conditions === 'thunderstorm' ? 'rain' : conditions;
-    const type = precipitation?.type && precipitation.rate > 0 && sameKind(precipitation.type, own) ?
-      precipitation.type : own;
-    return {falling: true, type, ...(precipitation?.rate > 0 ? detail(precipitation) : {}), by: 'conditions'};
+    const now = report.conditions, total = precipitation?.rate > 0 ? precipitation : null;
+    const type = now.type ?? (total?.type && sameKind(total.type, conditions) ? total.type :
+      conditions === 'thunderstorm' ? 'rain' : conditions);
+    const exact = now.type || now.intensity || typeof now.shower === 'boolean';
+    return {falling: true, type, ...detail(exact ? now : total ?? {}), by: 'conditions'};
   }
   if (!precipitation) return null;
   if (precipitation.rate === 0) return {falling: false, by: 'precipitation'};
   return {falling: true, type: precipitation.type ?? 'rain', ...detail(precipitation), by: 'precipitation'};
 }
 
+// Whether a precipitation type belongs under a conditions word: freezing rain under rain, hail under a thunderstorm.
 const KIND = {'freezing-rain': 'rain', 'freezing-drizzle': 'drizzle'};
-const sameKind = (type, conditions) => (KIND[type] ?? type) === conditions || conditions === 'rain' && type === 'hail';
+function sameKind(type, conditions) {
+  const kind = KIND[type] ?? type;
+  if (conditions === 'thunderstorm') return kind === 'rain' || kind === 'hail';
+  return kind === conditions || conditions === 'rain' && type === 'hail';
+}
+
+// A source key not yet in `sources`: the wanted one, else the first free numbered one.
+export function freeKey(sources, wanted) {
+  if (!(wanted in sources)) return wanted;
+  let n = 1;
+  while (`${wanted}${n}` in sources) n += 1;
+  return `${wanted}${n}`;
+}
 const detail = ({intensity, shower}) => ({...(intensity ? {intensity} : {}), ...(typeof shower === 'boolean' ? {shower} : {})});
 
 // A snow provider's reading (snow-report.js) as a report with only `snow`, so snow-only providers keep working.
@@ -162,14 +184,13 @@ export function fromSnowReading(reading, provider = reading?.provider ?? 'synop'
 // Several reports as one: for each field the first report that has it wins. Source keys are renamed where they clash.
 export function mergeReports(...reports) {
   const out = {version: VERSION, sources: {}};
-  reports.filter(Boolean).forEach((report, index) => {
+  reports.filter(Boolean).forEach(report => {
     const names = {};
     for (const name of FIELDS) {
       const field = report[name];
       if (!field || out[name]) continue;
       if (!(field.from in names)) {
-        let key = field.from;
-        if (key in out.sources) key = `${field.from}${index}`;
+        const key = freeKey(out.sources, field.from);
         names[field.from] = key;
         out.sources[key] = {...report.sources[field.from], fields: []};
       }
@@ -221,7 +242,11 @@ function readOpenMeteo(answer, settings) {
   const temperature = get('temperature_2m');
   if (temperature !== null) report.temperature = {value: temperature, ...at};
   const code = get('weather_code'), wmo = wmoWeather(code);
-  if (wmo) report.conditions = {value: wmo.conditions, raw: `wmo:${code}`, ...at};
+  // The code says what falls now, also when the 15-minute total is 0.
+  if (wmo) {
+    report.conditions = {value: wmo.conditions, raw: `wmo:${code}`,
+      ...(wmo.type ? {type: wmo.type, intensity: wmo.intensity, shower: wmo.shower} : {}), ...at};
+  }
   const amount = get('precipitation');
   if (amount !== null && amount >= 0) {
     const rate = round(amount * 3600 / interval);

@@ -114,7 +114,7 @@ Pick stations near the city with the SYNOP station list ([WMO OSCAR/Surface](htt
 
 ## The weather report
 
-Besides snow on the ground, a city can follow a whole weather report: temperature, the current conditions, precipitation, visibility, wind and cloud. [`weather-report.js`](../game/src/weather-report.js) defines its shape, shared by every provider. The viewer keeps the fields that are valid (`liveWeather()` in [weather.js](../game/src/weather.js)) for the weather button. For now it draws only the snow.
+Besides snow on the ground, a city can follow a whole weather report: temperature, the current conditions, precipitation, visibility, wind and cloud. [`weather-report.js`](../game/src/weather-report.js) defines its shape, shared by every provider. The viewer keeps the fields that are valid (`liveWeather()` in [weather.js](../game/src/weather.js)) for the weather button. For now it draws only the snow. The snow in `liveWeather()` is always the snow on the map, with its source: the snow block's reading where a city has one, and none while the calendar shows.
 
 ### Shape
 
@@ -138,7 +138,7 @@ A synthetic example from placeholder station 00101:
 | Field | Members | Units |
 |---|---|---|
 | `temperature` | `value` | °C at 2 m |
-| `conditions` | `value`, `raw` | one of `clear`, `partly-cloudy`, `cloudy`, `fog`, `drizzle`, `rain`, `sleet`, `snow`, `hail` and `thunderstorm`, the most significant now; `raw` is the source's own code, e.g. `wmo:61` or `meteo-lt:rain` |
+| `conditions` | `value`, `raw`, `type`, `intensity`, `shower` | one of `clear`, `partly-cloudy`, `cloudy`, `fog`, `drizzle`, `rain`, `sleet`, `snow`, `hail` and `thunderstorm`, the most significant now; `raw` is the source's own code, e.g. `wmo:61` or `meteo-lt:rain`. With a precipitation word, `type`, `intensity` and `shower` may say exactly what is falling now, e.g. `freezing-rain` for WMO 66 or `hail` for 99. `type` must belong under the word |
 | `precipitation` | `rate`, `type`, `intensity`, `shower`, `period` | mm/h of liquid water: the total over the preceding `period` seconds divided by its length; `type` is one of `rain`, `drizzle`, `snow`, `sleet`, `freezing-rain`, `freezing-drizzle` and `hail`; `intensity` is `light`, `moderate` or `heavy` |
 | `visibility` | `value` | m |
 | `wind` | `speed`, `direction`, `gust`, `period` | m/s at 10 m; degrees the wind blows from (0 north, 90 east), left out when calm or variable; `gust` is the maximum over `period` |
@@ -148,7 +148,7 @@ A synthetic example from placeholder station 00101:
 ### Rules
 
 - **Absent is unknown, zero is a reading.** A field that is absent leaves the calendar in place for it. `snow: {depth: 0, cover: 0, state: "clear"}` clears the snow, `wind: {speed: 0}` is calm and `cloud: {cover: 0}` is a clear sky. `precipitation: {rate: 0}` says nothing fell over its `period`. It does **not** mean that nothing is falling now. See the next rule.
-- **What is falling now** is decided by `fallingNow(report)`. The total is an average over the preceding interval: it can be 0 just after rain has started, and above 0 after the sky has cleared. So the `conditions` word, which describes the moment of its `time`, decides whenever there is one. A precipitation word (`drizzle`, `rain`, `sleet`, `snow`, `hail`, `thunderstorm`) means falling and any other word means not falling, whatever the total. The precipitation's `type` refines the kind when it belongs to the same family, such as `freezing-rain` under `rain`. Only without `conditions` does a positive `rate` count as falling. For example, Vilniaus AMS reported `conditionCode: "rain"` with a zero hourly `precipitation` at 07:00 UTC on 21 December 2026, so rain was falling.
+- **What is falling now** is decided by `fallingNow(report)`. The total is an average over the preceding interval: it can be 0 just after rain has started, and above 0 after the sky has cleared. So the `conditions` word, which describes the moment of its `time`, decides whenever there is one. A precipitation word (`drizzle`, `rain`, `sleet`, `snow`, `hail`, `thunderstorm`) means falling and any other word means not falling, whatever the total. The kind comes from the word's own `type`, `intensity` and `shower`, also when the interval's total is 0. Without them, the precipitation's `type` refines the kind when there was a total of the same family, such as `freezing-rain` under `rain`. Only without `conditions` does a positive `rate` count as falling. For example, Vilniaus AMS reported `conditionCode: "rain"` with a zero hourly `precipitation` at 07:00 UTC on 21 December 2026, so rain was falling.
 - **Each field is checked on its own.** A field is dropped if a value has the wrong type, is out of range or is an unknown word, if its `time` or `from` is missing, or if its source does not list it in `fields`. The rest of the report stays. `conditions: fog` needs no `visibility`. A source that does not measure distance leaves `visibility` out of its `fields`.
 - **Each field expires on its own**, `hours` after its `time`. By default that is 24 hours for snow and 3 for the rest. A field from more than an hour ahead is dropped. The viewer sets a timer for the earliest expiry, so every field drops on time, also between polls and without a city clock.
 
@@ -157,7 +157,7 @@ A synthetic example from placeholder station 00101:
 | Provider | What it gives | Needs |
 |---|---|---|
 | `report` (default) | any service answering this JSON, such as a city's own Worker | `url`, relative to the site or absolute; optional `station`, sent as `?station=` |
-| `open-meteo` | every field, modelled, for one point in one request (`current=temperature_2m,…,snow_depth&wind_speed_unit=ms`). The rate is the 15-minute amount × 4, and the type comes from `weather_code`, or from `rain`/`showers`/`snowfall` when the code says none | nothing; `lat`/`lon` default to the scene's centre. Same terms as the snow provider |
+| `open-meteo` | every field, modelled, for one point in one request (`current=temperature_2m,…,snow_depth&wind_speed_unit=ms`). The rate is the 15-minute amount × 4. `weather_code` gives `conditions` with its type, intensity and showers. Where the code says none, the type of a nonzero amount comes from `rain`/`showers`/`snowfall` | nothing; `lat`/`lon` default to the scene's centre. Same terms as the snow provider |
 
 The snow providers declare `fields: ["snow"]`, and `fromSnowReading` turns their reading into a report with only `snow`. A city with only `experience.weather.snow` works as before. A city with only `experience.weather.report` takes its snow from the report. Where both are set, the snow block gives the snow, so a city can pair observed snow with modelled everything else.
 

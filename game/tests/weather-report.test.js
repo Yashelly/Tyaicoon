@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {providers} from '../src/snow-report.js';
+import {followSnowReports, providers, snowSettings} from '../src/snow-report.js';
 import {CONDITIONS, FIELDS, checkReport, fallingNow, fieldHours, followWeatherReports, freshReport, fromSnowReading,
   mergeReports, modelled, nextExpiry, reportProviders, reportSettings, wmoWeather} from '../src/weather-report.js';
 import {clearWeather, liveWeather, setDefaultWeather, weather, weatherReport} from '../src/weather.js';
@@ -37,7 +37,8 @@ test('Open-Meteo rain fills every field with its time, source and the modelled f
   assert.deepEqual(report.sources.om.fields, FIELDS);
   assert.equal(report.sources.om.attribution, 'Weather data by Open-Meteo.com');
   assert.deepEqual(report.temperature, {value: 7.1, time: omTime, from: 'om'});
-  assert.deepEqual(report.conditions, {value: 'rain', raw: 'wmo:61', time: omTime, from: 'om'});
+  assert.deepEqual(report.conditions,
+    {value: 'rain', raw: 'wmo:61', type: 'rain', intensity: 'light', shower: false, time: omTime, from: 'om'});
   assert.deepEqual(report.precipitation,
     {rate: 0.8, type: 'rain', intensity: 'light', shower: false, period: 900, time: omTime, from: 'om'});
   assert.deepEqual(report.visibility, {value: 2280, time: omTime, from: 'om'});
@@ -185,7 +186,8 @@ test('rain falling now with a zero hourly total: Vilniaus AMS at 07:00 UTC on 21
   // Open-Meteo can give the same: a rain code over a zero 15-minute amount.
   const answer = fixture('open-meteo-weather/rain.json');
   answer.current.precipitation = 0;
-  assert.deepEqual(fallingNow(openMeteo.read(answer, omSettings)), {falling: true, type: 'rain', by: 'conditions'});
+  assert.deepEqual(fallingNow(openMeteo.read(answer, omSettings)),
+    {falling: true, type: 'rain', intensity: 'light', shower: false, by: 'conditions'});
 });
 
 test('a positive total under a sky that has cleared does not keep it raining', () => {
@@ -358,3 +360,82 @@ test('pinned views and cities without a report do not follow one', () => {
   assert.equal(followWeatherReports({settings, params: new URLSearchParams('weather=calendar')}), null);
   assert.equal(followWeatherReports({settings: null, params: new URLSearchParams()}), null);
 });
+
+test('a zero interval total keeps the type the current code gives: freezing rain (66) and hail (99)', () => {
+  for (const [code, type, intensity, shower] of [[66, 'freezing-rain', 'light', false], [99, 'hail', 'heavy', true],
+    [56, 'freezing-drizzle', 'light', false], [86, 'snow', 'heavy', true]]) {
+    for (const amount of [0, 0.05]) {
+      const answer = fixture('open-meteo-weather/rain.json');
+      Object.assign(answer.current, {weather_code: code, precipitation: amount});
+      assert.deepEqual(fallingNow(openMeteo.read(answer, omSettings)),
+        {falling: true, type, intensity, shower, by: 'conditions'}, `${code} with ${amount} mm`);
+    }
+  }
+  // The current type must belong under its word; an unrelated one is left out, the word stays.
+  const at = {time: 1, from: 'a'};
+  const report = checkReport({version: 1, sources: {a: {provider: 'x', fields: FIELDS}},
+    conditions: {value: 'snow', type: 'rain', intensity: 'heavy', ...at}});
+  assert.deepEqual(report.conditions, {value: 'snow', intensity: 'heavy', ...at});
+  assert.deepEqual(checkReport({version: 1, sources: {a: {provider: 'x', fields: FIELDS}},
+    conditions: {value: 'clear', type: 'rain', shower: true, ...at}}).conditions, {value: 'clear', ...at});
+  // The current word's detail wins over the preceding interval's.
+  assert.deepEqual(fallingNow(checkReport({version: 1, sources: {a: {provider: 'x', fields: FIELDS}},
+    conditions: {value: 'thunderstorm', type: 'hail', ...at}, precipitation: {rate: 3, type: 'rain', intensity: 'heavy', ...at}})),
+  {falling: true, type: 'hail', by: 'conditions'});
+});
+
+test('merging never reuses a source key: each field keeps its own provenance', () => {
+  const first = checkReport({version: 1,
+    sources: {a: {provider: 'station', fields: ['temperature']}, a1: {provider: 'model', modelled: true, fields: ['wind']}},
+    temperature: {value: 1, time: 1, from: 'a'}, wind: {speed: 2, time: 1, from: 'a1'}});
+  const second = checkReport({version: 1, sources: {a: {provider: 'snow-station', fields: ['snow']}},
+    snow: {depth: 3, cover: 0.75, state: 'snow', time: 1, from: 'a'}});
+  const merged = mergeReports(first, second);
+  const origin = name => merged.sources[merged[name].from];
+  assert.equal(origin('temperature').provider, 'station');
+  assert.equal(origin('wind').provider, 'model');
+  assert.equal(origin('snow').provider, 'snow-station');
+  assert.equal(modelled(merged, 'wind'), true);
+  assert.equal(modelled(merged, 'temperature'), false);
+  assert.equal(modelled(merged, 'snow'), false);
+  assert.equal(new Set(['temperature', 'wind', 'snow'].map(name => merged[name].from)).size, 3);
+  assert.deepEqual(checkReport(merged), merged);
+});
+
+test('with both providers the live report shows the snow on the map, and the calendar once that reading expires',
+  async () => {
+    setDefaultWeather({snow: 0.3}, {replaceReport: true});
+    const experience = {weather: {snow: {url: '/api/snow', stations: ['00101'], hours: 24, attribution: 'Synthetic SYNOP'},
+      report: {provider: 'open-meteo'}}};
+    const clock = {now: omTime + 600}, observed = omTime - 23 * hour, timers = [];
+    const fake = {setTimeout: (f, ms) => timers.push([f, ms]) - 1, clearTimeout: id => { if (id != null) timers[id] = null; }};
+    const snowFeed = followSnowReports({settings: snowSettings(experience), params: new URLSearchParams(), clock: {live: true},
+      base: 'https://city.test/', now: () => clock.now, timers: fake, events: null,
+      fetch: async () => ({ok: true, json: async () => ({version: 1, attribution: 'Synthetic SYNOP', reading:
+        {station: '00101', time: observed, depth: 10, cover: 1, state: 'snow', group: '47010',
+          source: 'https://example.org/synop.txt'}})})});
+    const reportFeed = followWeatherReports({settings: reportSettings(experience, {lat: 50, lon: 20}),
+      params: new URLSearchParams(), clock: {live: true}, base: 'https://city.test/', now: () => clock.now, timers: fake,
+      events: null, fetch: async () => ({ok: true, json: async () => fixture('open-meteo-weather/rain.json')})});
+    await Promise.all([snowFeed.started, reportFeed.started]);
+    assert.equal(weather.snow, 1);
+    assert.equal(weatherReport().depth, 10);
+    const live = liveWeather();
+    assert.deepEqual(live.snow, {depth: 10, cover: 1, state: 'snow', time: observed, from: 'snow'});
+    assert.equal(live.sources.snow.station, '00101');
+    assert.equal(live.sources.snow.provider, 'synop');
+    assert.equal(modelled(live, 'snow'), false);
+    assert.equal(live.temperature.from, 'om');
+    assert.equal(modelled(live, 'temperature'), true);
+    // The dedicated reading expires: the map shows the calendar, and so does the live report (no snow field).
+    clock.now = observed + 24 * hour;
+    timers.filter(t => t?.[0].name === 'expire').forEach(([f]) => f());
+    assert.equal(weather.snow, 0.3);
+    assert.equal(weatherReport(), null);
+    assert.equal(liveWeather().snow, undefined);
+    assert.equal(liveWeather().temperature.value, 7.1);
+    assert.equal(liveWeather().sources.snow, undefined);
+    snowFeed.stop();
+    reportFeed.stop();
+    assert.equal(liveWeather(), null);
+  });
