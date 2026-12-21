@@ -112,6 +112,22 @@ Pick stations near the city with the SYNOP station list ([WMO OSCAR/Surface](htt
 
 `lat` and `lon` choose the point and default to the centre of the scene. `url` defaults to `https://api.open-meteo.com/v1/forecast`. `attribution` and `source` default to Open-Meteo's. `hours` and `interval` work as above. The model's current value is always recent, so a short window such as 3 hours drops an old answer quickly.
 
+## The weather report (draft)
+
+[`weather-report.js`](../game/src/weather-report.js) defines one report shape for the whole weather, shared by every provider. It is not wired into the viewer yet: only snow on the ground is shown. Every field is optional and carries its own `time` (Unix seconds) and `from`, a key into `sources`. A source names its `provider`, whether it is `modelled`, the `fields` it fills, and `station` or `lat`/`lon`, `source` and `attribution`.
+
+| Field | Members | Units |
+|---|---|---|
+| `temperature` | `value` | °C at 2 m |
+| `conditions` | `value`, `raw` | one of `clear`, `partly-cloudy`, `cloudy`, `fog`, `drizzle`, `rain`, `sleet`, `snow`, `hail`, `thunderstorm`; `raw` is the source's own code |
+| `precipitation` | `rate`, `type`, `intensity`, `shower`, `period` | mm/h liquid equivalent over the preceding `period` seconds; `rain`, `drizzle`, `snow`, `sleet`, `freezing-rain`, `freezing-drizzle`, `hail`; `light`, `moderate`, `heavy` |
+| `visibility` | `value` | m |
+| `wind` | `speed`, `direction`, `gust`, `period` | m/s at 10 m; degrees the wind blows from (0 north, 90 east), none when calm or variable; the gust is the maximum over `period` |
+| `cloud` | `cover` | 0–1 |
+| `snow` | `depth`, `cover`, `state` | snow lying on the ground, as in the snow reading: cm, 0–1, `snow` or `clear` |
+
+A field that is absent is unknown: the calendar stands for it. A zero is a reading: `precipitation: {rate: 0}` is dry, `wind: {speed: 0}` calm. Each broken field is dropped on its own. Each field is valid for its own hours after its time, 24 for snow and 3 for the rest by default. The `open-meteo` report provider asks all fields in one request. The `report` provider reads any service answering this JSON. The snow providers declare `fields: ["snow"]`, and their readings become reports with only `snow` (`fromSnowReading`).
+
 ## What the viewer does
 
 [`snow-report.js`](../game/src/snow-report.js) asks the provider on opening and then every `interval`. It sets the reading's cover with `setWeather` from [weather.js](../game/src/weather.js), so the roofs, ground, trees and ice follow it as they follow the calendar. `weatherReport()` returns the reading in place (time, depth, source and attribution; the station for SYNOP, the point and `modelled: true` for Open-Meteo), or `null` while the calendar shows.
