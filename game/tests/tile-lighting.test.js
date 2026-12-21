@@ -26,6 +26,33 @@ function lighting(project = xy => xy) {
   return createTileLighting({frame: {width: 2000, depth: 2000}, manifest: {}, model});
 }
 
+test('street receivers skip daylight samples and read a second field only during a repaint', () => {
+  const city = lighting(), record = tile('lit', [lamp('post')]);
+  const surface = record.result.group.children[0];
+  surface.material = new THREE.MeshStandardMaterial();
+  city.add(record);
+  const shader = {...THREE.ShaderLib.standard, uniforms: {}};
+  surface.material.onBeforeCompile(shader);
+  assert.match(shader.fragmentShader, /if \(streetPower != 0\.0\) \{[^}]*texture2D\(streetIrradiance,/);
+  assert.match(shader.fragmentShader, /if \(streetBlend != 0\.0\) \{[^}]*mix\([^}]*texture2D\(streetIrradianceNext,/);
+
+  const {streetPower, streetBlend, streetIrradiance, streetIrradianceNext} = shader.uniforms;
+  assert.equal(streetPower.value, 0);
+  assert.equal(city.tick(0), false);
+  city.setIntensity(0.25);
+  assert.equal(streetPower.value, 0.25);
+  city.tick(100);
+  const next = streetIrradianceNext.value;
+  assert.notEqual(streetIrradiance.value, next);
+  assert.equal(streetBlend.value, 0);
+  city.tick(250);
+  assert.ok(streetBlend.value > 0 && streetBlend.value < 1);
+  city.tick(600);
+  assert.equal(streetIrradiance.value, next);
+  assert.equal(streetBlend.value, 0);
+  city.remove(record);
+});
+
 test('all lamp styles fall below the one-metre part filter, but half-metre parents keep heads', () => {
   const styles = ['pendant', 'bowl', 'twin-lantern', 'globe-cluster', 'support', 'suspended', 'railing', 'wall'];
   const lamps = styles.map((style, i) => lamp(i, i, style));

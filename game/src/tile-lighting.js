@@ -346,13 +346,22 @@ function tileIrradianceMaterial(original, field, intensity) {
         '#include <project_vertex>',
         '#include <project_vertex>\n streetXZ=(modelMatrix*vec4(transformed,1.0)).xz;',
       );
+    // Both conditions are uniform across the draw. Daylight needs no light field and a settled tile needs only one.
     shader.fragmentShader =
       'varying vec2 streetXZ; uniform vec4 streetRect; uniform sampler2D streetIrradiance; uniform sampler2D streetIrradianceNext; uniform float streetBlend; uniform float streetPower;\n' +
       shader.fragmentShader.replace(
         '#include <opaque_fragment>',
-        'vec2 streetUv=(streetXZ-streetRect.xy)/streetRect.zw;\noutgoingLight += diffuseColor.rgb * mix(texture2D(streetIrradiance, streetUv).rgb, texture2D(streetIrradianceNext, streetUv).rgb, streetBlend) * streetPower * 1.15;\n#include <opaque_fragment>',
+        `if (streetPower != 0.0) {
+          vec2 streetUv = (streetXZ - streetRect.xy) / streetRect.zw;
+          vec3 streetLight = texture2D(streetIrradiance, streetUv).rgb;
+          if (streetBlend != 0.0) {
+            streetLight = mix(streetLight, texture2D(streetIrradianceNext, streetUv).rgb, streetBlend);
+          }
+          outgoingLight += diffuseColor.rgb * streetLight * streetPower * 1.15;
+        }
+        #include <opaque_fragment>`,
       );
   };
-  mat.customProgramCacheKey = () => originalKey + '-street-irradiance-blend-v1';
+  mat.customProgramCacheKey = () => originalKey + '-street-irradiance-blend-v2';
   return mat;
 }

@@ -17,6 +17,7 @@ import {measureStream} from './perf.js';
 import {createSharedResources, createTileBuilder, wrapV1} from './tile-build.js';
 export {warmTileDownloads} from './tile-build.js';
 import {createTileLighting} from './tile-lighting.js';
+import {streetBatches} from './street-batches.js';
 import {installStaticRanges} from './static-ranges.js';
 import {createOutdoorAdvertising} from './outdoor-advertising.js';
 import {createAirfieldLights} from './airfield-lights.js';
@@ -1895,6 +1896,7 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
   const builder = createTileBuilder({manifest, shared, recycleParentWorkers, recycleEvery, ...(workers == null ? {} : {workers})});
   let render = () => {};
   const advertising = createOutdoorAdvertising({project: frame.project, render: () => render()});
+  const street = manifest.wrapped ? null : streetBatches(scene);
   const signs = createBusinessSigns({project: frame.project, mode: signsMode(globalThis.location?.search, globalThis.__deviceProfile)});
   // Airfield lights (airfield-lights.js): one point layer for every loaded leaf, lit by the clock's night.
   const airfield = createAirfieldLights({scene, manifest, project: frame.project, render: () => render(), profile: globalThis.__deviceProfile,
@@ -1983,6 +1985,8 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
     onChange(event) {
       const result = event.record.result;
       if (event.type === 'added') advertising.add(event.record);
+      if (event.type === 'added') street?.add(event.record);
+      if (event.type === 'removed') street?.remove(event.record);
       if (event.type === 'added') signs.add(event.record);
       if (event.type === 'removed') signs.remove(event.record);
       // A version 1 scene keeps its meshes directly in the scene, as before (clock and street lighting

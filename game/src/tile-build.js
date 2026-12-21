@@ -202,7 +202,7 @@ export function createSharedResources(manifest = {}, options = {}) {
 }
 
 const STREET_KINDS = ['pavement', 'marking', 'kerb', 'asphalt', 'transit', 'wire', 'gravel', 'stone', 'cycle',
-  'concrete', 'earth', 'sand', 'lawn', 'plazaWalk', 'cyclePavers', 'lightSetts', 'platform', 'pole', 'poleBlack', 'stopSign',
+  'concrete', 'earth', 'sand', 'lawn', 'unpaved', 'plazaWalk', 'cyclePavers', 'lightSetts', 'platform', 'pole', 'poleBlack', 'stopSign',
   'shelterRoof', 'signBack', 'signalCase', 'signalLens'];
 export const CANONICAL_MATERIALS = [
   'landmark', ...STREET_KINDS.map(kind => `street|main|${kind}`),
@@ -476,7 +476,7 @@ function* makeTileSteps(computed, tile, shared, {info = tile.v1 ? tileInfo(tile.
       const street = unpackStreet(computed.street, resolve);
       for (const surface of street.surfaces) {
         own.geometries.push(surface.geometry);
-        if (!tile.v1) for (const name of ['normal', 'uv']) surface.geometry.getAttribute(name)?.onUpload(releaseArray);
+        if (!tile.v1) for (const name of ['normal', 'uv', 'color']) surface.geometry.getAttribute(name)?.onUpload(releaseArray);
       }
       streetSpace = makeStreetSpace(street, {material: shared.streetMaterials('main'), geometry: shared.streetGeometry});
       group.add(streetSpace);
@@ -495,7 +495,7 @@ function* makeTileSteps(computed, tile, shared, {info = tile.v1 ? tileInfo(tile.
       const street = unpackStreet(deck.street, resolve, copy);
       for (const surface of street.surfaces) {
         own.geometries.push(surface.geometry);
-        if (!tile.v1) for (const name of ['normal', 'uv']) surface.geometry.getAttribute(name)?.onUpload(releaseArray);
+        if (!tile.v1) for (const name of ['normal', 'uv', 'color']) surface.geometry.getAttribute(name)?.onUpload(releaseArray);
       }
       const surface = makeStreetSpace(street, {material: shared.streetMaterials('deck:' + deck.id), geometry: shared.streetGeometry});
       if (deck.blind) {
