@@ -3,17 +3,18 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 import {appendOrdinaryBuilding} from '../src/building-fabric.js';
+import {validRoofCapRows} from '../src/fabric-roofs.js';
 import {computeTile} from '../src/geometry.js';
 import {wrapV1} from '../src/tile-build.js';
 
 const block = [[10, 20], [50, 20], [50, 44], [10, 44]];
 const units = [[1, 2, 1.4, .8, 0], [-3, 1, 1.6, 1, 30]];
 function build(roof_fixtures, {outer = block, holes = [], family = 'panel-balcony', roof = 'flat',
-  height_m = 15, roof_plan, ...detail} = {}) {
+  height_m = 15, roof_plan, roof_caps, ...detail} = {}) {
   const ring = points => points.map(p => new THREE.Vector2(...p));
   const shape = new THREE.Shape(ring(outer));
   shape.holes = holes.map(hole => new THREE.Path(ring(hole)));
-  const properties = {height_m, roof_plan, fabric: {family, roof, roof_fixtures}};
+  const properties = {height_m, roof_plan, fabric: {family, roof, roof_fixtures, roof_caps}};
   const out = {positions: [], uvs: [], colors: []};
   const part = appendOrdinaryBuilding({id: 'block', properties}, shape, 5, () => 5, out, [6, 4], detail);
   return {...out, part};
@@ -83,24 +84,95 @@ test('malformed, overlapping or overhanging groups fall back as a whole', () => 
   }
 });
 
+const caps = [[-6, -2, .4], [4, -3, 1]];
+
+test('round caps have narrow stems, a shaded underside and a flat snow-bearing lid', () => {
+  const before = build(units);
+  const added = build(units, {roof_caps: caps});
+  const {part, positions, colors} = added;
+  assert.deepEqual({...part, end: before.part.end}, before.part);
+  for (const key of ['positions', 'colors', 'uvs']) {
+    assert.deepEqual(added[key].slice(0, before[key].length), before[key]);
+    assert.ok(added[key].every(Number.isFinite));
+  }
+  assert.equal(part.end - before.part.end, caps.length * 210);
+  for (const [i, [east, north, diameter]] of caps.entries()) {
+    const first = (before.part.end + 210 * i) * 3;
+    const points = Array.from({length: 210}, (_, j) => new THREE.Vector3().fromArray(positions, first + j * 3));
+    const top = 20 - .8 + Math.min(.8, diameter);
+    let up = 0, down = 0;
+    for (const p of points) {
+      const radius = Math.hypot(p.x - 30 - east, p.z + 32 + north);
+      assert.ok(radius <= diameter / 2 + 1e-8);
+      if (p.y === part.roofDeckY) assert.ok(Math.abs(radius - diameter / 4) < 1e-8);
+    }
+    assert.equal(Math.max(...points.map(p => p.y)), top);
+    assert.equal(Math.min(...points.map(p => p.y)), part.roofDeckY);
+    for (let j = 0; j < points.length; j += 3) {
+      const triangle = new THREE.Triangle(...points.slice(j, j + 3));
+      const normal = triangle.getNormal(new THREE.Vector3());
+      assert.ok(triangle.getArea() > 0);
+      if (normal.y > .28) {
+        assert.equal(triangle.a.y, top);
+        assert.ok(normal.y > .99);
+        up++;
+      } else if (normal.y < -.99) {
+        assert.ok(colors[first + 3 * j] < colors[first]);
+        down++;
+      } else assert.equal(Math.abs(normal.y), 0);
+    }
+    assert.equal(up, 10);
+    assert.equal(down, 20);
+  }
+});
+
+test('invalid caps cannot remove existing units or place fittings on an unreviewed roof', () => {
+  const base = build(units);
+  assert.deepEqual(build(undefined, {roof_caps: caps}), build());
+  assert.deepEqual(build([], {roof_caps: caps}), build());
+  const eight = Array.from({length: 8}, (_, i) => [i - 4, -6, .5]);
+  assert.ok(validRoofCapRows(eight));
+  assert.equal(build(units, {roof_caps: eight}).part.end - base.part.end, 8 * 210);
+  for (const rows of [[], null, {}, [null], [...eight, caps[0]], [[0, 0, .39]], [[0, 0, 1.01]],
+    [[0, 0]], [[0, 0, 1, 0]], [[NaN, 0, 1]], [[0, Infinity, .7]], [[0, 0, '1']]]) {
+    assert.equal(validRoofCapRows(rows), false);
+    assert.deepEqual(build(units, {roof_caps: rows}), base);
+  }
+  for (const other of [[1, 2, .6], [-3, 1, .6], [19.5, 0, 1], [4.6, -2.4, .5]]) {
+    assert.deepEqual(build(units, {roof_caps: [caps[1], other]}), base);
+  }
+  const holes = [[[34.2, 29], [34.3, 29], [34.3, 29.1], [34.2, 29.1]]];
+  assert.deepEqual(build(units, {roof_caps: caps, holes}), build(units, {holes}));
+});
+
+test('parent views filter caps by diameter after checking the whole group', () => {
+  for (const [options, count] of [[{dropBelow: .5}, 1], [{dropBelow: 1}, 1], [{dropBelow: 1.5}, 0], [{roofGrid: 4}, 0]]) {
+    const before = build(units, options);
+    const after = build(units, {...options, roof_caps: caps});
+    assert.equal(after.part.end - before.part.end, 210 * count);
+    if (!count) assert.deepEqual(after, before);
+    assert.deepEqual(build(units, {...options, roof_caps: [caps[1], [4, -3, .4]]}), before);
+  }
+});
+
 test('a tile keeps the same material batches and upward normals on the caps for snow', () => {
-  function tile(roof_fixtures) {
+  function tile(roof_fixtures, roof_caps) {
     const ring = [...block, block[0]].map(([x, y]) => [x / 111320, y / 111132]);
     const feature = {id: 'block', type: 'Feature', geometry: {type: 'Polygon', coordinates: [ring]},
-      properties: {height_m: 15, floors: 5, fabric: {family: 'panel-balcony', roof: 'flat', roof_fixtures}}};
+      properties: {height_m: 15, floors: 5, fabric: {family: 'panel-balcony', roof: 'flat', roof_fixtures, roof_caps}}};
     return computeTile(wrapV1({bbox: [0, 0, .001, .001], buildings: {features: [feature]}}));
   }
-  const plain = tile(), reviewed = tile(units);
+  const plain = tile(), reviewed = tile(units, caps);
   assert.deepEqual(reviewed.fabric, plain.fabric);
   assert.deepEqual(reviewed.items.map(i => i.material), plain.items.map(i => i.material));
   const roof = scene => scene.items.find(i => i.material === 'fabric:roof');
-  assert.equal(roof(reviewed).ends[0] - roof(plain).ends[0], units.length * 10 - 18);
+  assert.equal(roof(reviewed).ends[0] - roof(plain).ends[0], units.length * 10 + caps.length * 70 - 18);
   const {position, normal} = roof(reviewed).geometry.attributes;
-  let caps = 0;
+  let up = 0;
   for (let i = 1; i < position.array.length; i += 3) {
-    if (position.array[i] > 14.21 && normal.array[i] > .99) caps++;
+    if (position.array[i] > 14.21 && normal.array[i] > .99) up++;
   }
-  assert.equal(caps, units.length * 6);
+  assert.equal(up, units.length * 6 + caps.length * 30);
 });
 
 test('units cannot cross a recess or cover courtyard edges even when all corners lie on the roof', () => {

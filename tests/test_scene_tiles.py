@@ -409,10 +409,22 @@ class VariantLook(unittest.TestCase):
         self.assertEqual(rest["properties"]["fabric"], dict(roof_fixture_reference=reference))
         self.assertEqual(tiles.merge_feature(render, rest), feature)
 
+    def test_caps_share_the_render_tile_with_fixtures_but_keep_their_own_source(self):
+        fabric = dict(family="panel", roof="flat", roof_fixtures=[[0, 0, 2, 1, 45]],
+                      roof_caps=[[-3, 1, 0.4], [3, -1, 1]])
+        sources = dict(roof_fixture_reference=dict(name="Survey", url="https://example.org/survey"),
+                       roof_cap_reference=dict(name="Elevated view", url="https://example.org/view"))
+        feature = dict(id="way/6", properties=dict(fabric=dict(fabric, **sources)))
+        render, rest = tiles.split_feature("buildings", feature)
+        self.assertEqual(render["properties"]["fabric"], fabric)
+        self.assertEqual(rest["properties"]["fabric"], sources)
+        self.assertEqual(tiles.merge_feature(render, rest), feature)
+
     def test_inspection_only_roof_plan_still_blocks_derived_roof_details(self):
         for colour in ({}, dict(roof_color="#5b646d")):
             with self.subTest(colour=colour):
-                fabric = dict(family="panel", roof="flat", roof_fixtures=[[0, 0, 2, 1, 45]], **colour)
+                fabric = dict(family="panel", roof="flat", roof_fixtures=[[0, 0, 2, 1, 45]],
+                              roof_caps=[[3, 0, 0.7]], **colour)
                 plan = dict(evidence="Reviewed separately")
                 feature = dict(id="way/5", properties=dict(fabric=fabric, roof_plan=plan))
                 render, rest = tiles.split_feature("buildings", feature)

@@ -75,6 +75,9 @@ For flat roofs, can you distinguish repeated equipment from paint, glare and sha
 Check an aligned, dated overhead image and review both a top view and the usual camera angle.
 If the evidence supports only a layout, use [estimated footprints](SCENES.md) in
 `fabric.roof_fixtures`. Keep the source in the inspection record and leave uncertain roofs alone.
+If separate round covers are visible, record their centres and estimated diameters in
+`fabric.roof_caps`. Check their scale against the image resolution and their clearance from
+the other equipment. An overhead view alone cannot establish the height, material or function.
 
 ```sh
 ./city survey ../study/area.json --out ../study/survey

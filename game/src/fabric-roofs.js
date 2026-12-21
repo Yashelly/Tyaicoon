@@ -711,6 +711,16 @@ export function validRoofFixtureRows(rows) {
   return true;
 }
 
+export function validRoofCapRows(rows) {
+  if (!Array.isArray(rows) || !rows.length || rows.length > 8) return false;
+  for (const row of rows) {
+    if (!Array.isArray(row) || row.length !== 3) return false;
+    for (const value of row) if (!Number.isFinite(value)) return false;
+    if (row[2] < .4 || row[2] > 1) return false;
+  }
+  return true;
+}
+
 // A separating edge of either convex polygon rules out contact. A ring segment
 // is a two-point polygon, so the same test catches even a hole inside a unit.
 function touches(a, b) {
@@ -724,9 +734,20 @@ function touches(a, b) {
 // Offsets are east and north in the footprint plane. Validate the entire set
 // before any distance filtering so a change of detail cannot change its validity.
 export function roofFixtures(rows, rings) {
-  if (!validRoofFixtureRows(rows)) return null;
+  return validRoofFixtureRows(rows) ? checkedFootprints(rows, rings) : null;
+}
+
+export function roofCaps(rows, rings, fixtures) {
+  if (!fixtures?.length || !validRoofCapRows(rows)) return null;
+  // The bounding square includes the full overhang. Reject only the optional
+  // caps if they would touch an existing unit, a courtyard or the perimeter.
+  const squares = rows.map(([east, north, diameter]) => [east, north, diameter, diameter, 0]);
+  return checkedFootprints(squares, rings, fixtures);
+}
+
+function checkedFootprints(rows, rings, occupied = []) {
   const origin = new THREE.Box2().setFromPoints(rings[0]).getCenter(new THREE.Vector2());
-  const fixtures = [];
+  const fixtures = occupied.slice();
   for (const [east, north, width, depth, angle] of rows) {
     const centre = new THREE.Vector2(origin.x + east, origin.y + north);
     const radians = THREE.MathUtils.degToRad(angle);
@@ -745,7 +766,7 @@ export function roofFixtures(rows, rings) {
       }
     }
     if (fixtures.some(other => bounds.intersectsBox(other.bounds) && touches(corners, other.corners))) return null;
-    fixtures.push({corners, bounds, width, depth});
+    fixtures.push({centre, corners, bounds, width, depth});
   }
-  return fixtures;
+  return occupied.length ? fixtures.slice(occupied.length) : fixtures;
 }

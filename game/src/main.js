@@ -18,7 +18,7 @@ import {createNightStructures} from './night-structures.js';
 import {createHemisphere, setupSkyLight} from './sky-light.js';
 import {platformPicker} from './transport-stops.js';
 import {derivedRoofColor, facadeName, factRows} from './fabric-materials.js';
-import {validRoofFixtureRows} from './fabric-roofs.js';
+import {validRoofCapRows, validRoofFixtureRows} from './fabric-roofs.js';
 import {entryColors} from './building-fabric.js';
 import * as THREE from 'three';
 import { createCameraRig } from './camera-rig.js';
@@ -604,12 +604,19 @@ function updateInspection(feature, sources, modeledRoof, architecture, partial =
       row('Derived roof color', derivedRoof);
       if (properties.fabric.roof_colour_reference) row('Roof color source', sourceNode(properties.fabric.roof_colour_reference));
     }
-    const {roof_fixtures: fixtures, roof_fixture_reference: reference} = properties.fabric;
+    const {roof_fixtures: fixtures, roof_caps: caps} = properties.fabric;
     if (properties.fabric.roof === 'flat' && properties.roof_plan == null && validRoofFixtureRows(fixtures)) {
+      function roofSource(label, reference) {
+        if (typeof reference?.name === 'string' && reference.name.trim() &&
+            typeof reference.url === 'string' && /^https?:\/\//i.test(reference.url)) {
+          row(label, sourceNode(reference));
+        }
+      }
       row('Estimated roof fixtures', String(fixtures.length));
-      if (typeof reference?.name === 'string' && reference.name.trim() &&
-          typeof reference.url === 'string' && /^https?:\/\//i.test(reference.url)) {
-        row('Roof fixture source', sourceNode(reference));
+      roofSource('Roof fixture source', properties.fabric.roof_fixture_reference);
+      if (validRoofCapRows(caps)) {
+        row('Estimated round caps', String(caps.length));
+        roofSource('Roof cap source', properties.fabric.roof_cap_reference);
       }
     }
     if (!properties.roof_shape) row('Roof model', properties.fabric.roof + ' (estimated from building family)');

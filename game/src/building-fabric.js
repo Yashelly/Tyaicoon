@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import {panelBlock, panelBays} from './panel-blocks.js';
 import {dormantFacadeTint} from './visible-ruins.js';
 import {derivedRoofColor, mappedColor, renderedTones, wallOf} from './fabric-materials.js';
-import {fabricRoof, roofFixtures} from './fabric-roofs.js';
+import {fabricRoof, roofCaps, roofFixtures} from './fabric-roofs.js';
 import {entryIndexAt, entryTriangles} from './feature-ranges.js';
 import {weldEntries, simplifyEntries, simplifierReady} from './geometry-optimize.js';
 
@@ -15,6 +15,35 @@ function seedFor(id) {
   let seed = 2166136261;
   for (const c of String(id)) seed = Math.imul(seed ^ c.charCodeAt(0), 16777619);
   return seed >>> 0;
+}
+
+const capCircle = Array.from({length: 10}, (_, i) =>
+  new THREE.Vector2(Math.cos(i * Math.PI / 5), Math.sin(i * Math.PI / 5)));
+
+// Heights and colours are illustrative. Keep the whole profile inside the
+// reviewed diameter and the existing relief above the flat roof.
+function appendRoofCaps(caps, bottom, eave, dropBelow, vertex) {
+  const stem = new THREE.Color('#85746e'), shade = new THREE.Color('#423b38');
+  const edge = new THREE.Color('#774d40'), rim = new THREE.Color('#b87f65'), cover = new THREE.Color('#ae9280');
+  // Darken the neck under the overhang with vertex colours in the same roof batch.
+  function side(a, b, low, high, from, to) {
+    vertex(a, low, 0, 0, from); vertex(b, low, 0, 0, from); vertex(b, high, 0, 0, to);
+    vertex(a, low, 0, 0, from); vertex(b, high, 0, 0, to); vertex(a, high, 0, 0, to);
+  }
+  for (const {centre, width: diameter} of caps) {
+    if (diameter < dropBelow) continue;
+    const top = eave + Math.min(.8, diameter), lip = top - .5 * diameter;
+    const inner = capCircle.map(dir => centre.clone().addScaledVector(dir, diameter / 4));
+    const outer = capCircle.map(dir => centre.clone().addScaledVector(dir, diameter / 2));
+    for (let i = 0; i < capCircle.length; i++) {
+      const j = (i + 1) % capCircle.length;
+      side(inner[i], inner[j], bottom, lip, stem, shade);
+      // Downward winding keeps the underside dark in winter.
+      for (const p of [inner[i], inner[j], outer[j], inner[i], outer[j], outer[i]]) vertex(p, lip, 0, 0, shade);
+      side(outer[i], outer[j], lip, top, edge, rim);
+      for (const p of [centre, outer[i], outer[j]]) vertex(p, top, 0, 0, cover);
+    }
+  }
 }
 
 // Appends one footprint's walls and roof to shared output arrays and returns the vertex ranges it
@@ -225,6 +254,10 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
       const top = eave + Math.min(.8, depth * .6);
       corners.forEach((p, i) => quad(p, corners[(i + 1) % 4], bottom, bottom, top, top, body));
       for (const i of [0, 1, 2, 0, 2, 3]) vertex(corners[i], top, 0, 0, lid);
+    }
+    if (fabric.roof_caps && !roofGrid && dropBelow <= 1) {
+      const caps = roofCaps(fabric.roof_caps, rings, fixtures);
+      if (caps) appendRoofCaps(caps, bottom, eave, dropBelow, vertex);
     }
   } else if ((plant || stack) && (plant ? 3.3 : 0.82) >= dropBelow) {
     // The incircle stays inside a single roof triangle, including on courtyard footprints.
