@@ -185,24 +185,6 @@ def compile_sites(bbox, lanes, buildings, parking, *, services=None, tags=None, 
     nearest_site, nearest_street = _Nearest(site_lines), _Nearest(street_lines)
     by_node = {n: site_id for site_id, _, nodes, gates in groups for n in nodes - set(gates)}
 
-    # Buildings: the nearest road serves each one. Where that is a street, the building is no destination of a site.
-    served = defaultdict(list)
-    floors, floor_shapes = [], []
-    for feature in buildings:
-        props = feature["properties"]
-        weights = building_use(props, tags.get(feature["id"], {}))
-        footprint = metric(feature["geometry"])
-        if weights is None or "unknown" in weights and footprint.area < MIN_UNKNOWN_M2:
-            continue
-        row = (weights, footprint.area * _storeys(props, values["storeyM"]))
-        floors.append(row)
-        floor_shapes.append(footprint)
-        site = nearest_site(footprint, BUILDING_REACH_M)
-        street = nearest_street(footprint, BUILDING_REACH_M)
-        if site and (not street or site[0] <= street[0]):
-            served[site[1]].append(row)
-    floor_tree = STRtree(floor_shapes)
-
     # Car parks: the site whose lanes run furthest inside the outline, else the nearest one.
     parked, unserved = defaultdict(list), []
     lot_shapes = {lot["id"]: metric(lot["geometry"]) for lot in parking["lots"]}
@@ -226,6 +208,28 @@ def compile_sites(bbox, lanes, buildings, parking, *, services=None, tags=None, 
             unserved.append(record["id"])
         else:
             parked[owner].append((record, geometry))
+
+    # Buildings: the nearest road serves each one, and so does the nearest car park, which may lie between a shop and
+    # its access road. Where a street is as near as both, the building is no destination of a site: a
+    # drive begins on the street, so a front across from its mouth is equally far from the two.
+    nearest_lot = _Nearest([(owner, g) for owner, rows in parked.items() for r, g in rows if "area_m2" in r])
+    served = defaultdict(list)
+    floors, floor_shapes = [], []
+    for feature in buildings:
+        props = feature["properties"]
+        weights = building_use(props, tags.get(feature["id"], {}))
+        footprint = metric(feature["geometry"])
+        if weights is None or "unknown" in weights and footprint.area < MIN_UNKNOWN_M2:
+            continue
+        row = (weights, footprint.area * _storeys(props, values["storeyM"]))
+        floors.append(row)
+        floor_shapes.append(footprint)
+        near = [nearest_site(footprint, BUILDING_REACH_M), nearest_lot(footprint, BUILDING_REACH_M)]
+        site = min(filter(None, near), default=None)
+        street = nearest_street(footprint, BUILDING_REACH_M)
+        if site and (not street or site[0] < street[0]):
+            served[site[1]].append(row)
+    floor_tree = STRtree(floor_shapes)
 
     stated = {}
     way_sites = defaultdict(set)

@@ -147,6 +147,15 @@ class AccessSiteTests(unittest.TestCase):
     def test_a_building_nearer_to_the_street_is_no_destination(self):
         self.assertEqual(self.one(buildings=[building("front", 420, 505, 20, 10)])["rule"], "fallback")
 
+    def test_a_shop_beside_its_car_park_belongs_to_it(self):
+        """The street is nearer to the shop than the drive, but the shop's own car park is nearer still."""
+        rows = [building("shop", 435, 525, 30, 30, "retail"), building("hotel", 380, 460, 40, 30, "hotel", floors=6)]
+        site = self.one(buildings=rows, park=parking([lot(1, 390, 525, 43, 30, capacity=40)]))
+        self.assertEqual((site["uses"], site["assumptions"]), ({"shop": 1}, []))
+
+    def test_a_front_across_from_the_mouth_of_a_drive_is_no_destination(self):
+        self.assertEqual(self.one(buildings=[building("front", 380, 470, 40, 20)])["rule"], "fallback")
+
     def test_a_garage_entrance_takes_the_use_of_the_building_above(self):
         mall = building("mall", 420, 505, 100, 100, "retail")
         site = self.one(buildings=[mall], park=parking(entrances=[spot(20, 400, 560, capacity=800)]))
