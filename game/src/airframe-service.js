@@ -81,6 +81,7 @@ export function resolveAirframe(type) {
 //   nose, tail: f of the nose tip and tail
 //   integralStairs: carries its own airstairs
 //   door1 {f, l, sill}: left forward passenger door; door2: rear left door
+//   door1R {f, l, sill}: the forward right door opposite door1, where a catering truck docks (Estimated: the same fraction of the length)
 //   holdFwd, holdAft {f, l, sill} | null: right hold doors
 //   gpu {f, l} | null: ground-power receptacle, right of the nose; tow {f, l}: nose gear
 //   wing {f0, f1, half}: wing bounding rectangle (f0 behind f1), tailplane likewise
@@ -97,7 +98,7 @@ export function airframeStations(typeOrAirframe) {
     type: a.type, length, fuselage: a.diameter, span: a.span, height: a.height,
     noseGear: a.noseGear, noseOffset: (0.5 - a.noseGear) * length, nose, tail,
     integralStairs: integral.has(a.type),
-    door1: door(d1, half), door2: door(d2, half),
+    door1: door(d1, half), door2: door(d2, half), door1R: door(d1, -half),
     holdFwd: hold(hf), holdAft: hold(ha),
     gpu: small ? null : {f: nose * GPU_NOSE_FRACTION, l: -half},
     tow: {f: 0, l: 0},

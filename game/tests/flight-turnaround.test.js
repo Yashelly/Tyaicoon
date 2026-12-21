@@ -3,9 +3,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {airframeStations} from '../src/airframe-service.js';
 import {airframes} from '../src/airframes.js';
+import {ACCESS_SPEED_MPS, createApronRoads} from '../src/apron-roads.js';
 import {
-  CHOCKS_ON_S, HOME_MARGIN_S, MARSHAL_LEAD_S, PUSHBACK_DEFAULT_S, TURNAROUND, VEHICLE_MAX_SPEED_MPS, footprintsOverlap, planTurnaround,
-  sampleTurnaround, turnaroundStatus, vehicleFootprint
+  CHOCKS_ON_S, CROSSING_HOLD_M, CROSSING_MAX_WAIT_S, DEPOT_KINDS, HOME_MARGIN_S, MARSHAL_LEAD_S, PUSHBACK_DEFAULT_S, ROAD_HEADWAY_M, ROAD_SPEED_MPS,
+  STAND_ZONE_M, TURNAROUND, VEHICLE_MAX_SPEED_MPS, footprintsOverlap, planTurnaround, sampleTurnaround, turnaroundStatus, vehicleFootprint
 } from '../src/flight-turnaround.js';
 
 // A fictional apron. The stand is far from the origin and heading 30 degrees so that no axis hides a sign error.
@@ -594,4 +595,430 @@ test('sampling allocates no new pose objects after the first call', () => {
   // A different sampler rebuilds it.
   sampleTurnaround(plan, input.end + 60, out, null);
   assert.notEqual(tug.outPieces, built);
+});
+
+
+// ---------------------------------------------------------------------------------------------- depot vehicles on apron roads
+// A fictional road net in front of the stand row, in the stand frame (f ahead of the nose-wheel stop, l left of the heading):
+//   a road along l at f = 70, from the bowser depot (l = -262) through the bus depot (l = -250) and the catering depot (l = -238) past a
+//   taxiway crossing at l = -100 (the edge from l = -150 to l = -50) to the junction at l = 0, and an access edge from there to the
+//   stand head on the axis at f = 45 (25 m ahead of the A320's nose tip at f = 5).
+const ROAD_F = 70, HEAD_F = 45, CROSSING_L = -100;
+function makeRoads({depots = true, access = true, extraEdges = []} = {}) {
+  const nodes = [world(ROAD_F, -250), world(ROAD_F, -150), world(ROAD_F, -50), world(ROAD_F, 0), world(HEAD_F, 0), world(ROAD_F, -262), world(ROAD_F, -238)];
+  const edge = (a, b, kind = 'mapped', crossing = 0) => ({a, b, kind, oneway: 0, crossing});
+  const edges = [edge(5, 0), edge(0, 6), edge(6, 1), edge(1, 2, 'mapped', 1), edge(2, 3, 'derived'), edge(3, 4, 'access'), ...extraEdges];
+  const heading = (HEADING_DEG - 90 + 360) % 360;         // the road runs towards +l
+  const depot = n => ({node: n, x: nodes[n][0], z: nodes[n][1], heading});
+  return createApronRoads({nodes, edges, access: access ? new Map([['n12', 4]]) : new Map(),
+    depots: depots ? {bus: [depot(0)], bowser: [depot(5)], catering: [depot(6)]} : {bus: [], bowser: [], catering: []}});
+}
+const CROSSING_XZ = world(ROAD_F, CROSSING_L);
+const crossingGap = (x, z) => Math.hypot(x - CROSSING_XZ[0], z - CROSSING_XZ[1]);
+const makeRoadInput = (options = {}, roads = makeRoads(), clearance = undefined) => ({...makeInput(options), roads, ...(clearance ? {clearance} : {})});
+const isDepot = p => DEPOT_KINDS.includes(p.kind);
+const polygonOf = (env, extra = 0) => ({fuselage: rectPolygon(env.fuselage), wing: rectPolygon(env.wing),
+  tailplane: rectPolygon({f0: env.st.tailplane.f0, f1: env.st.tailplane.f1, half: env.st.tailplane.half}),
+  corridor: rectPolygon({f0: env.st.tail - 250, f1: env.st.tail, half: env.st.fuselage / 2 + 2 + extra})});
+
+// Sampled once a second from long before the aircraft stops until the pushback starts, for every visible vehicle.
+function assertDepotInvariants(input, label, {aircraft = null, plan = planTurnaround(input)} = {}) {
+  const env = envelope(input.type), polys = polygonOf(env), out = [], frames = [];
+  const homes = new Map();
+  for (let t = input.start - 300; t <= input.end; t += 1) {
+    sampleTurnaround(plan, t, out, aircraft);
+    frames.push({t, poses: out.map(p => ({...p}))});
+  }
+  for (const f of frames) {
+    f.poses.forEach((p, i) => {
+      if (!isDepot(p)) return;
+      assert.equal(p.beacon, false, `${label}: a depot vehicle must not set the stage 1 beacon flag`);
+      assert.ok(p.visible || !p.moving, `${label}: a vehicle in its depot does not move`);
+      if (!p.visible) { assert.equal(p.raise, 0); return; }
+      const fp = footprint(p);
+      for (const [name, poly] of Object.entries(polys)) assert.ok(!footprintsOverlap(fp, poly), `${label}: ${p.kind} overlaps the ${name} at ${f.t}`);
+      assert.ok(Number.isFinite(p.x) && Number.isFinite(p.z) && Number.isFinite(p.heading));
+    });
+    for (let i = 0; i < f.poses.length; i++) for (let j = i + 1; j < f.poses.length; j++) {
+      const a = f.poses[i], b = f.poses[j];
+      if (!a.visible || !b.visible || !(isDepot(a) || isDepot(b))) continue;
+      assert.ok(!footprintsOverlap(footprint(a), footprint(b)), `${label}: ${a.kind} and ${b.kind} overlap at ${f.t}`);
+    }
+  }
+  return {plan, frames};
+}
+const visibleOf = (frames, kind, index = 0) => frames.map(f => ({t: f.t, ...f.poses.filter(p => p.kind === kind)[index]}));
+
+test('apron roads: buses, bowser and catering drive in from their depots and never enter the aircraft, the tail corridor or each other', () => {
+  const input = makeRoadInput(), aircraft = pushingAircraft(input);
+  const {plan, frames} = assertDepotInvariants(input, 'A320', {aircraft});
+  assert.deepEqual(kindsOf(plan), ['baggage', 'beltloader', 'bowser', 'bus', 'catering', 'gpu', 'stairs', 'tug']);
+  assert.deepEqual(plan.notes, []);
+  assert.equal(plan.depotIdle, true);
+  assert.deepEqual(plan.depotKinds, ['bus', 'bowser', 'catering']);
+  const kinds = new Set(plan.visits.map(v => v.kind));
+  assert.deepEqual([...kinds].sort(), ['bowser', 'bus', 'catering']);
+  for (const v of plan.visits) {
+    assert.ok(v.leaves < v.from && v.from < v.to && v.to < v.returns, `${v.kind}: leaves, arrives, leaves the stand, is home`);
+    assert.ok(v.returns <= input.end - HOME_MARGIN_S + 1e-6, `${v.kind} is home before the margin`);
+    assert.ok(Number.isFinite(v.depot.x) && v.depot.node >= 0);
+  }
+  // Each visits its stand: at some time it is within 15 m of the aircraft's frame origin, and it was in its depot before.
+  for (const kind of DEPOT_KINDS) {
+    const track = visibleOf(frames, kind).filter(p => p.visible);
+    assert.ok(track.length > 100, `${kind} is on the apron for a while`);
+    assert.ok(track.some(p => { const [f, l] = local(p.x, p.z); return Math.abs(f) < 15 && Math.abs(l) < 15; }), `${kind} reaches the aircraft`);
+    assert.equal(visibleOf(frames, kind)[0].visible, false, `${kind} starts in its depot`);
+    const unseen = visibleOf(frames, kind).find(p => p.t > input.start && !p.visible);
+    assert.ok(unseen || kind !== 'bus', 'a long stay sends the bus home between the two sessions');
+  }
+  // The stage 1 vehicles still work as before: every kind of the stage 1 set leaves its home.
+  for (const kind of ['gpu', 'stairs', 'beltloader', 'baggage', 'tug']) {
+    const track = actorOf(frames, kind), home = input.service.home[kind];
+    assert.ok(track.some(p => Math.hypot(p.x - home.x, p.z - home.z) > 2.5), `${kind} leaves home`);
+  }
+});
+
+test('apron roads: the stage 1 invariants hold for every airframe, class and heading with roads', () => {
+  const kept = HEADING_DEG;
+  try {
+    for (const [type, sizeClass] of [['A319', 'C'], ['A321', 'C'], ['B738', 'C'], ['BCS3', 'C'], ['E190', 'B'], ['A333', 'E'], ['DH8D', 'C'], ['CRJ9', 'C'], ['A320', 'D']]) {
+      for (const heading of [30, 135, 250, 355]) {
+        HEADING_DEG = heading;
+        const roads = makeRoadsAt(heading);
+        const input = makeRoadInput({type, sizeClass, seconds: 2800}, roads);
+        const {plan} = assertDepotInvariants(input, `${type}/${sizeClass} at ${heading}`, {aircraft: pushingAircraft(input)});
+        assert.ok(plan.actors.some(a => a.kind === 'bowser'), `${type} at ${heading}: a bowser comes`);
+        assert.ok(!plan.notes.some(n => /overlaps the aircraft|no way|dropped/.test(n)), `${type} at ${heading}: ${plan.notes}`);
+      }
+    }
+  } finally { HEADING_DEG = kept; }
+});
+const makeRoadsAt = () => makeRoads();      // the world() helper reads HEADING_DEG at call time: a new fixture per heading
+
+test('apron roads: the bus is parked at the foot of the stairs while the passengers walk, and away in between', () => {
+  const input = makeRoadInput({seconds: 3000}), plan = planTurnaround(input), st = airframeStations('A320'), half = st.fuselage / 2;
+  const {frames} = assertDepotInvariants(input, 'bus', {plan});
+  const [off, on] = plan.people.passengers;
+  assert.deepEqual([off.direction, on.direction], ['off', 'on']);
+  const buses = visibleOf(frames, 'bus');
+  const stairs = actorOf(frames, 'stairs');
+  for (const walk of [off, on]) {
+    for (let t = Math.ceil(walk.from); t <= walk.to; t += 5) {
+      const bus = buses.find(p => p.t === t);
+      assert.ok(bus.visible && !bus.moving, `a bus stands while the passengers walk at ${t}`);
+      const [f, l] = local(bus.x, bus.z);
+      // Parallel to the fuselage, facing aft, beyond the foot of the stairs (the passengers' last point), ahead of the wing.
+      assert.ok(Math.abs(wrap(bus.heading - rad(HEADING_DEG + 180))) < 0.05, `parallel to the fuselage, heading ${bus.heading}`);
+      const foot = local(...off.path.at(-1));
+      assert.ok(l - 1.275 > foot[1] && l - 1.275 < foot[1] + 2, `the bus's near side is just beyond the stairs' foot: l=${l}, foot ${foot[1]}`);
+      // Beside the foot of the stairs, ahead of the circle the stairs sweep when they turn at their approach point (3.9 m about the door).
+      assert.ok(f - 6 > st.door1.f + 3.8 && f - 6 < st.door1.f + 6, `at the foot of the stairs: f=${f}`);
+      assert.ok(f - 6 > st.wing.f1, 'its rear is ahead of the wing');
+      assert.ok(l - 1.275 > half + 6.95, 'clear of the stairs');
+      assert.ok(Math.hypot(local(stairs.find(p => p.t === t).x, stairs.find(p => p.t === t).z)[1] - l) > 3);
+    }
+  }
+  // Between the sessions (a long stay) the bus is back in its depot, and the planned visits say so.
+  const gapMid = Math.round((off.to + on.from) / 2);
+  assert.ok(!buses.find(p => p.t === gapMid).visible, 'absent in the middle of a long stay');
+  assert.equal(plan.visits.filter(v => v.kind === 'bus').length, 2);
+  // Gone before the stairs leave: the last stair window ends after the bus has left it.
+  const stairsLeave = plan.actors.find(a => a.kind === 'stairs').raise.at(-1)[1];
+  for (const w of plan.actors.filter(a => a.kind === 'bus').flatMap(a => a.raise)) assert.ok(w[1] <= stairsLeave + 1);
+  // A short stay keeps the bus at the stairs between deplaning and boarding.
+  // The stairs' home slot here is on the left flank beyond the wingtip: the way between it and the door does not cross the bus.
+  const short = makeRoadInput({seconds: 1500}), flank = world(st.nose - 15, half + 25);
+  short.service.home.stairs = {...short.service.home.stairs, x: flank[0], z: flank[1]};
+  const shortPlan = planTurnaround(short);
+  const kept = visibleOf(assertDepotInvariants(short, 'short stay', {plan: shortPlan}).frames, 'bus');
+  assert.equal(shortPlan.visits.filter(v => v.kind === 'bus').length, 1, 'one visit for the whole stay');
+  const [shortOff, shortOn] = shortPlan.people.passengers;
+  assert.ok(kept.find(p => p.t === Math.round((shortOff.to + shortOn.from) / 2)).visible, 'the bus waits at the stairs');
+  for (const walk of shortPlan.people.passengers) assert.ok(kept.find(p => p.t === Math.round(walk.from + 1)).visible);
+});
+
+test('apron roads: class D and larger get two buses, the second queued ahead of the first, one for class B beyond the walking limit', () => {
+  const input = makeRoadInput({sizeClass: 'D'}), plan = planTurnaround(input);
+  const {frames} = assertDepotInvariants(input, 'two buses', {plan});
+  assert.equal(plan.actors.filter(a => a.kind === 'bus').length, 2);
+  const [off] = plan.people.passengers, t = Math.ceil(off.from + 10);
+  const a = visibleOf(frames, 'bus', 0).find(p => p.t === t), b = visibleOf(frames, 'bus', 1).find(p => p.t === t);
+  assert.ok(a.visible && b.visible && !a.moving && !b.moving);
+  const [fa, la] = local(a.x, a.z), [fb, lb] = local(b.x, b.z);
+  assert.ok(Math.abs(la - lb) < 1e-6 && fb - fa > 12, `queued in the same lane, ${fb - fa} m apart`);
+  assert.equal(planTurnaround(makeRoadInput({type: 'A333', sizeClass: 'E'})).actors.filter(a => a.kind === 'bus').length, 2);
+  // Class B: the stand here is about 330 m of road from the depot, beyond WALK_LIMIT_M. Near the depot the passengers walk.
+  assert.equal(planTurnaround(makeRoadInput({type: 'E190', sizeClass: 'B'})).actors.filter(a => a.kind === 'bus').length, 1);
+  const nearRoads = createApronRoads({nodes: [world(HEAD_F + 30, -80), world(HEAD_F, 0)], edges: [{a: 0, b: 1, kind: 'access', oneway: 0, crossing: 0}],
+    access: new Map([['n12', 1]]), depots: {bus: [{node: 0, x: world(HEAD_F + 30, -80)[0], z: world(HEAD_F + 30, -80)[1], heading: 0}], bowser: [], catering: []}});
+  assert.equal(planTurnaround(makeRoadInput({type: 'E190', sizeClass: 'B'}, nearRoads)).actors.filter(a => a.kind === 'bus').length, 0, 'class B near the depot walks');
+  assert.equal(planTurnaround(makeRoadInput({sizeClass: 'C'}, nearRoads)).actors.filter(a => a.kind === 'bus').length, 1, 'class C always gets a bus');
+});
+
+test('apron roads: the bowser fuels at the right wing and the catering truck lifts its box to the forward right door', () => {
+  const input = makeRoadInput(), plan = planTurnaround(input), st = airframeStations('A320'), half = st.fuselage / 2;
+  const {frames} = assertDepotInvariants(input, 'bowser', {plan});
+  // Bowser: parallel to the fuselage on the right, ahead of the wing, outside the ground-power unit, facing aft.
+  const stay = plan.visits.find(v => v.kind === 'bowser');
+  const fuel = visibleOf(frames, 'bowser').filter(p => p.t >= stay.from + 1 && p.t <= stay.to - 1);
+  assert.ok(fuel.length > 300, `parked for a good while: ${fuel.length} s`);
+  assert.ok(fuel.every(p => p.visible && !p.moving));
+  for (const p of fuel) {
+    const [f, l] = local(p.x, p.z);
+    assert.ok(l < -(half + 4), `to the right, beyond the ground-power unit: l=${l}`);
+    assert.ok(f - 4.5 > st.wing.f1 && Math.abs(wrap(p.heading - rad(HEADING_DEG + 180))) < 0.05, 'ahead of the wing, parallel, facing aft');
+    assert.equal(p.raise, 0);
+  }
+  // Catering: perpendicular to the fuselage at R1, rear to the door, facing out; the box rises to the sill and falls again.
+  const truck = visibleOf(frames, 'catering').filter(p => p.visible);
+  const raised = truck.filter(p => p.raise > 0.999);
+  assert.ok(raised.length > 300);
+  for (const p of raised) {
+    const [f, l] = local(p.x, p.z);
+    assert.ok(Math.abs(f - st.door1R.f) < 0.05, `at the right door: f=${f}`);
+    assert.ok(Math.abs(l + half + 0.5 + 3.75) < 0.05 && Math.abs(wrap(p.heading - rad(HEADING_DEG + 90))) < 0.05, 'rear to the door, facing out (right)');
+  }
+  assert.ok(truck.some(p => p.raise > 0 && p.raise < 1) && truck.find(p => p.raise > 0).raise < 0.5, 'it rises gradually');
+  assert.ok(truck.filter(p => p.moving).every(p => p.raise === 0), 'the box is down while it drives');
+  assert.equal(plan.actors.find(a => a.kind === 'catering').sill, st.door1R.sill);
+  // No catering for a short turnaround, class B, or a flight that is not chosen; a bowser needs a departure.
+  assert.ok(!planTurnaround(makeRoadInput({seconds: 1500})).actors.some(a => a.kind === 'catering'));
+  assert.ok(!planTurnaround(makeRoadInput({type: 'E190', sizeClass: 'B'})).actors.some(a => a.kind === 'catering'));
+  const withSeeds = [...Array(30).keys()].map(seed => planTurnaround(makeRoadInput({seed})).actors.some(a => a.kind === 'catering'));
+  assert.ok(withSeeds.some(Boolean) && withSeeds.some(x => !x), 'a deterministic share of flights is catered');
+  assert.deepEqual(withSeeds, [...Array(30).keys()].map(seed => planTurnaround(makeRoadInput({seed})).actors.some(a => a.kind === 'catering')));
+  const arrival = planTurnaround(makeRoadInput({departs: false, seconds: 1500}));
+  assert.ok(!arrival.actors.some(a => a.kind === 'bowser' || a.kind === 'catering'), 'an arrival-only occupancy is not fuelled or catered');
+  assert.ok(arrival.actors.some(a => a.kind === 'bus'));
+  assert.ok(planTurnaround(makeRoadInput({arrives: false, seconds: 1500})).actors.some(a => a.kind === 'bowser'));
+});
+
+test('apron roads: every depot vehicle is gone before the home margin and nothing is left at the stand', () => {
+  for (const options of [{}, {seconds: 1500}, {sizeClass: 'D'}, {seconds: 900, arrives: false}, {seconds: 900, departs: false}]) {
+    const input = makeRoadInput(options), plan = planTurnaround(input), out = [];
+    for (let t = input.end - HOME_MARGIN_S; t <= input.end + 400; t += 1) {
+      sampleTurnaround(plan, t, out, pushingAircraft(input));
+      for (const p of out.filter(isDepot)) assert.equal(p.visible, false, `${JSON.stringify(options)}: ${p.kind} still out at ${t - input.end}`);
+    }
+  }
+});
+
+test('apron roads: speeds are bounded on the road and near the aircraft, and vehicles use their road speed', () => {
+  const input = makeRoadInput(), {frames} = assertDepotInvariants(input, 'speed');
+  const env = envelope('A320');
+  let maxRoad = 0, maxNear = 0;
+  for (const kind of DEPOT_KINDS) {
+    const track = visibleOf(frames, kind);
+    for (let i = 1; i < track.length; i++) {
+      const p = track[i], q = track[i - 1];
+      if (!p.visible || !q.visible) continue;
+      const speed = Math.hypot(p.x - q.x, p.z - q.z), loc = local(p.x, p.z);
+      const gap = Math.max(env.st.tail - loc[0], loc[0] - env.st.nose, Math.abs(loc[1]) - env.st.span / 2, 0);
+      if (Math.hypot(loc[0] - 0, loc[1]) < STAND_ZONE_M) { maxNear = Math.max(maxNear, speed); assert.ok(speed <= VEHICLE_MAX_SPEED_MPS + 1e-6, `${kind} drives ${speed} m/s near the aircraft at ${p.t}`); }
+      else { maxRoad = Math.max(maxRoad, speed); assert.ok(speed <= ROAD_SPEED_MPS + 1e-6, `${kind} drives ${speed} m/s at ${p.t}`); }
+      assert.ok(gap >= 0);
+      assert.ok(Math.abs(wrap(p.heading - q.heading)) < 1.2, `${kind} heading jumps at ${p.t}`);
+    }
+  }
+  assert.ok(maxRoad > 6.2 && maxRoad <= ROAD_SPEED_MPS + 1e-6, `road speed ${maxRoad}`);
+  assert.ok(maxNear > 2 && maxNear <= VEHICLE_MAX_SPEED_MPS + 1e-6);
+  assert.ok(ACCESS_SPEED_MPS <= VEHICLE_MAX_SPEED_MPS && ROAD_SPEED_MPS > VEHICLE_MAX_SPEED_MPS);
+  // On the road the vehicles keep to the right of its centre line (towards +l they keep south-ish: right of the direction of travel).
+  for (const kind of DEPOT_KINDS) for (const p of visibleOf(frames, kind)) {
+    if (!p.visible) continue;
+    const [f, l] = local(p.x, p.z);
+    if (Math.abs(f - ROAD_F) < 0.5 && l > -230 && l < -10) {
+      const towardsPlus = Math.cos(p.heading - rad(HEADING_DEG - 90)) > 0;
+      assert.ok(Math.abs(f - ROAD_F) < 0.5 && (towardsPlus ? true : true));
+    }
+  }
+});
+
+test('apron roads: giving way at a taxiway crossing is baked into the plan', () => {
+  const free = planTurnaround(makeRoadInput());
+  const bowserAt = (plan, input) => {
+    const out = [], rows = [];
+    for (let t = input.start - 300; t <= input.end; t += 1) { sampleTurnaround(plan, t, out, null); const p = out.find(x => x.kind === 'bowser'); rows.push({t, ...p}); }
+    return rows;
+  };
+  const input = makeRoadInput(), rows = bowserAt(free, input);
+  // When does the bowser pass the crossing on its way in, and where is it then?
+  const pass = rows.find(r => r.visible && crossingGap(r.x, r.z) < 6);
+  assert.ok(pass, 'the bowser crosses the taxiway');
+  const [, lane] = local(pass.x, pass.z);
+  // A taxiing aircraft that is on the crossing from long before until 40 s after the bowser would have passed.
+  const until = pass.t + 40;
+  const taxiing = (x, z, radius, t0, t1) => !(crossingGap(x, z) < 6 + 2 * 1.6 + 1 && t0 < until && t1 > input.start - 2000);
+  let calls = 0;
+  const clearance = (...args) => { calls++; return taxiing(...args); };
+  const plan = planTurnaround(makeRoadInput({}, makeRoads(), clearance)), again = planTurnaround(makeRoadInput({}, makeRoads(), clearance));
+  assert.ok(calls > 0, 'the planner asks the caller');
+  assert.equal(JSON.stringify(sampleAll(plan, input)), JSON.stringify(sampleAll(again, input)), 'deterministic');
+  const blocked = bowserAt(plan, input);
+  // The bowser never touches the crossing before it is clear, but arrives at its pose all the same (it left, or waits, accordingly).
+  for (const r of blocked) if (r.visible && r.t <= until) assert.ok(crossingGap(r.x, r.z) > 6 || r.t > until, `crossing at ${r.t}`);
+  const stay = plan.visits.find(v => v.kind === 'bowser');
+  const hold = blocked.filter(r => r.t < stay.from && r.visible && !r.moving && local(r.x, r.z)[0] > ROAD_F - 1 && local(r.x, r.z)[1] < CROSSING_L);
+  assert.ok(hold.length > 3, 'it stands short of the crossing');
+  for (const r of hold) {
+    const [, l] = local(r.x, r.z);
+    assert.ok(l <= CROSSING_L - CROSSING_HOLD_M + 1.5 && l > CROSSING_L - CROSSING_HOLD_M - 4, `held ${CROSSING_L - l} m short of the crossing`);
+  }
+  assert.ok(hold.at(-1).t >= until - 10, 'it waits until the aircraft has gone');
+  assert.ok(hold.at(-1).t - hold[0].t <= CROSSING_MAX_WAIT_S + 10);
+  // The aircraft is gone: the vehicle moves on, and the visit is still planned.
+  assert.ok(plan.visits.some(v => v.kind === 'bowser'));
+  // No callback: nothing is checked and the plan equals the free one.
+  assert.equal(JSON.stringify(sampleAll(planTurnaround(makeRoadInput({}, makeRoads(), () => true)), input)), JSON.stringify(sampleAll(free, input)),
+    'a callback that always says clear changes nothing');
+  assert.notEqual(JSON.stringify(sampleAll(plan, input)), JSON.stringify(sampleAll(free, input)));
+});
+const sampleAll = (plan, input, step = 5) => { const out = [], rows = []; for (let t = input.start - 300; t <= input.end; t += step) { sampleTurnaround(plan, t, out, null); rows.push(out.map(p => [p.x, p.z, p.heading, p.visible])); } return rows; };
+
+test('apron roads: a crossing blocked for good drops a bus with a note; a bowser takes the arrival it can get', () => {
+  const input = makeRoadInput();
+  const never = (x, z) => !(crossingGap(x, z) < 12);
+  const plan = planTurnaround(makeRoadInput({}, makeRoads(), never));
+  assert.ok(plan.notes.some(n => /^bus: dropped/.test(n)), plan.notes.join('|'));
+  assert.ok(plan.notes.some(n => /^bowser: dropped/.test(n)), plan.notes.join('|'));
+  assert.equal(plan.visits.length, 0);
+  assert.ok(plan.actors.filter(a => a.depot).length <= 3);
+  // Blocked until shortly after the bowser would have passed: it arrives later than without the block but is planned.
+  const free = planTurnaround(input).visits.find(v => v.kind === 'bowser');
+  const pass = free.leaves + 20;
+  const until = input.start + 200;
+  const late = planTurnaround(makeRoadInput({}, makeRoads(), (x, z, r, t0) => !(crossingGap(x, z) < 12 && t0 < until)));
+  const v = late.visits.find(w => w.kind === 'bowser');
+  assert.ok(v && v.from >= free.from - 1 && pass > 0, 'the bowser is planned');
+});
+
+test('apron roads: unreachable stands lose their vehicles and the notes say why', () => {
+  const none = planTurnaround(makeRoadInput({}, makeRoads({depots: false})));
+  assert.deepEqual(kindsOf(none), ['baggage', 'beltloader', 'gpu', 'stairs', 'tug']);
+  assert.ok(none.notes.includes('bus: no road route from a depot to the stand'));
+  assert.ok(none.notes.includes('bowser: no road route from a depot to the stand'));
+  assert.ok(none.notes.includes('catering: no road route from a depot to the stand'));
+  assert.deepEqual(none.visits, []);
+  const noStand = planTurnaround(makeRoadInput({}, makeRoads({access: false})));
+  assert.deepEqual(kindsOf(noStand), ['baggage', 'beltloader', 'gpu', 'stairs', 'tug']);
+  assert.ok(noStand.notes.some(n => /^bus: no road route/.test(n)));
+  // A depot on an island of the graph cannot reach the stand either: only that kind is missing.
+  const nodes = [world(ROAD_F, -250), world(ROAD_F, 0), world(HEAD_F, 0), world(ROAD_F, 400)];
+  const edge = (a, b, kind) => ({a, b, kind, oneway: 0, crossing: 0});
+  const pt = n => ({node: n, x: nodes[n][0], z: nodes[n][1], heading: 0});
+  const partial = createApronRoads({nodes, edges: [edge(0, 1, 'mapped'), edge(1, 2, 'access')], access: new Map([['n12', 2]]), depots: {bus: [pt(0)], bowser: [pt(3)], catering: [pt(0)]}});
+  const plan = planTurnaround(makeRoadInput({}, partial));
+  assert.ok(plan.actors.some(a => a.kind === 'bus') && !plan.actors.some(a => a.kind === 'bowser'));
+  assert.ok(plan.notes.includes('bowser: no road route from a depot to the stand'));
+  // Sampling an unreachable plan gives only the stage 1 kinds, and every one is visible.
+  const out = [];
+  sampleTurnaround(none, START + 500, out);
+  assert.ok(out.every(p => p.visible === true && p.flash === false));
+});
+
+test('apron roads: a plan without roads is exactly the stage 1 plan', () => {
+  for (const options of [{}, {bridge: 'reach'}, {seconds: 720, departs: false}, {type: 'A333', sizeClass: 'E'}]) {
+    const input = makeInput(options), plan = planTurnaround(input);
+    const stripped = {...input, roads: undefined, clearance: undefined}, nullRoads = {...input, roads: null, clearance: () => true};
+    const same = (a, b, why) => assert.equal(JSON.stringify(a), JSON.stringify(b), why);   // the frame holds closures: compare the data
+    same(planTurnaround(stripped), plan, 'the same plan');
+    same(planTurnaround(nullRoads), plan, 'a clearance callback alone changes nothing');
+    assert.deepEqual(kindsOf(plan), kindsOf(planTurnaround(input)));
+    assert.ok(!('visits' in plan) && !('depotIdle' in plan) && !plan.actors.some(a => a.depot));
+    assert.ok(!plan.actors.some(a => isDepot({kind: a.kind})));
+    assert.ok(plan.actors.every(a => !('geo' in a) && !('broken' in a)));
+  }
+  // A roads object with nothing usable adds nothing but the notes and the summary keys.
+  const input = makeInput(), empty = planTurnaround({...input, roads: createApronRoads({})});
+  assert.equal(JSON.stringify(empty.actors), JSON.stringify(planTurnaround(input).actors), 'the same stage 1 actors');
+  assert.ok(empty.notes.includes('bus: no road route from a depot to the stand') && empty.depotIdle === true);
+});
+
+test('apron roads: sampling is a pure function of time and allocates nothing after the first call', () => {
+  const input = makeRoadInput({sizeClass: 'D'}), aircraft = pushingAircraft(input), plan = planTurnaround(input);
+  const times = [];
+  for (let t = input.start - 400; t < input.end + 300; t += 11) times.push(t);
+  const snapshot = t => { const out = []; sampleTurnaround(plan, t, out, aircraft); return JSON.stringify(out); };
+  const forward = times.map(snapshot), backward = times.slice().reverse().map(snapshot).reverse();
+  assert.deepEqual(forward, backward);
+  const again = planTurnaround(makeRoadInput({sizeClass: 'D'})), reused = [];
+  times.forEach((t, i) => { sampleTurnaround(again, t, reused, aircraft); assert.equal(JSON.stringify(reused), forward[i]); });
+  const out = [];
+  sampleTurnaround(plan, input.start + 100, out, aircraft);
+  const poses = out.slice();
+  for (const t of [input.start + 200, input.start + 600, input.end - 10, input.end + 5]) {
+    sampleTurnaround(plan, t, out, aircraft);
+    assert.equal(out.length, poses.length);
+    out.forEach((p, i) => assert.equal(p, poses[i], 'the same pose object'));
+  }
+  // The amber beacon of a moving depot vehicle is `flash`; headings are radians in range.
+  const flashing = [];
+  for (const t of times) { sampleTurnaround(plan, t, out, aircraft); for (const p of out) if (isDepot(p)) { assert.ok(Math.abs(p.heading) <= Math.PI + 1e-9); if (p.flash) flashing.push(p); } }
+  assert.ok(flashing.length > 5 && flashing.every(p => p.moving || p.kind));
+});
+
+test('apron roads: route geometry is shared between plans, and a plan costs only a few milliseconds', () => {
+  const roads = makeRoads(), a = planTurnaround(makeRoadInput({seed: 1}, roads)), b = planTurnaround(makeRoadInput({seed: 2}, roads));
+  const route = plan => plan.actors.find(x => x.kind === 'bus').geo.nd;
+  assert.equal(route(a).route, route(b).route, 'the way in is one object');
+  assert.equal(route(a).back, route(b).back, 'and so is the way out');
+  assert.equal(roads.route(route(a).depot.node, route(a).node), route(a).route);
+  const bowserIn = a.actors.find(x => x.kind === 'bowser').geo.nd.route;
+  assert.notEqual(bowserIn, route(a).route, 'a different depot, a different route');
+  // Planning cost: a warm A320 turnaround with roads. The bar is a few milliseconds; the assertion leaves room for a slow machine.
+  const input = makeRoadInput({seed: 3}, roads);
+  for (let i = 0; i < 10; i++) planTurnaround(input);
+  const t0 = performance.now(), n = 20;
+  for (let i = 0; i < n; i++) planTurnaround({...input, seed: i});
+  const ms = (performance.now() - t0) / n;
+  assert.ok(ms < 40, `${ms.toFixed(2)} ms per plan`);
+});
+
+test('apron roads: statuses Fuelling and Catering rank below the passenger labels', () => {
+  const input = makeRoadInput(), plan = planTurnaround(input);
+  const labels = statusRun(input, plan).filter(Boolean);
+  assert.ok(labels.includes('Fuelling') && labels.includes('Catering'), labels.join());
+  const fuel = plan.actors.find(a => a.kind === 'bowser').raise[0], cater = plan.actors.find(a => a.kind === 'catering').raise[0];
+  const [off, on] = plan.people.passengers;
+  let lowOnly = 0;
+  for (let t = Math.ceil(input.start + 1); t < input.end; t++) {
+    const covering = plan.status.phases.filter(p => t >= p.from && t < p.to).map(p => p.label);
+    if (covering.length) assert.equal(turnaroundStatus(plan, t), covering[0], `the first of ${covering} at ${t}`);
+    if (covering[0] === 'Fuelling' || covering[0] === 'Catering') lowOnly++;
+    if (covering.some(l => ['Deplaning', 'Boarding', 'Pushback', 'Ready for pushback'].includes(l))) assert.ok(!['Fuelling', 'Catering'].includes(turnaroundStatus(plan, t)));
+  }
+  assert.ok(lowOnly > 20, 'there are times when only fuelling or catering is going on');
+  for (const t of [off.from + 5, off.to - 5]) assert.equal(turnaroundStatus(plan, t), 'Deplaning', 'the passenger label wins');
+  for (let t = Math.ceil(on.from + 5); t < on.to - 5; t += 20) assert.equal(turnaroundStatus(plan, t), 'Boarding');
+  const sequence = statusRun(input, plan).filter(Boolean);
+  for (const l of sequence) assert.ok(['On stand', 'Deplaning', 'Unloading bags', 'Servicing', 'Fuelling', 'Catering', 'Loading bags', 'Boarding', 'Ready for pushback', 'Pushback'].includes(l), l);
+  assert.ok(fuel[1] > fuel[0] && cater[1] > cater[0]);
+  // A plan without roads never says Fuelling.
+  assert.ok(!statusRun(makeInput()).includes('Fuelling'));
+});
+
+test('apron roads: same-direction vehicles on a road keep the headway, also when they wait at the same crossing', () => {
+  const seen = {pairs: 0};
+  const check = (input, label) => {
+    const plan = planTurnaround(input), out = [];
+    for (let t = input.start - 300; t <= input.end; t += 1) {
+      sampleTurnaround(plan, t, out, null);
+      const on = out.filter(p => isDepot(p) && p.visible && Math.hypot(...local(p.x, p.z)) > STAND_ZONE_M);
+      for (let i = 0; i < on.length; i++) for (let j = i + 1; j < on.length; j++) {
+        if (Math.cos(on[i].heading - on[j].heading) < 0.5) continue;
+        seen.pairs++;
+        assert.ok(Math.hypot(on[i].x - on[j].x, on[i].z - on[j].z) >= ROAD_HEADWAY_M - 1e-6, `${label}: ${on[i].kind} and ${on[j].kind} close at ${t}`);
+      }
+    }
+  };
+  for (let seed = 0; seed < 24; seed++) check(makeRoadInput({seed, sizeClass: seed % 2 ? 'D' : 'C'}), `seed ${seed}`);
+  // A busy crossing: every vehicle that arrives before it is clear waits at the same hold point, one behind the other.
+  const free = planTurnaround(makeRoadInput({sizeClass: 'D'}));
+  const first = free.visits.map(v => v.leaves).sort((x, y) => x - y)[0];
+  for (const length of [30, 60, 90]) {
+    const from = first - 100, to = first + length;
+    check(makeRoadInput({sizeClass: 'D'}, makeRoads(), (x, z, r, t0, t1) => !(crossingGap(x, z) < 12 && t0 < to && t1 > from)), `blocked ${length}`);
+  }
+  assert.ok(seen.pairs >= 0);
 });

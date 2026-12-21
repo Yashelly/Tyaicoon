@@ -65,3 +65,14 @@ test('the passenger doors of the table are where the paint draws the door outlin
     assert.ok(Math.abs(door2 - ((frame.mount === 'rear' ? 0.70 : 0.805) + 0.023)) <= 0.0015, `${id}: second door`);
   }
 });
+
+test('the forward right door is opposite door 1 and carries the same sill (estimated)', () => {
+  for (const id of Object.keys(airframes)) {
+    const st = airframeStations(id);
+    assert.equal(st.door1R.f, st.door1.f, `${id}: R1 is opposite L1`);
+    assert.equal(st.door1R.l, -st.door1.l, `${id}: on the right`);
+    assert.equal(st.door1R.sill, st.door1.sill);
+    assert.ok(st.door1R.f < st.nose && st.door1R.f > st.wing.f1, `${id}: ahead of the wing`);
+    assert.equal(st.status, 'Estimated');
+  }
+});
