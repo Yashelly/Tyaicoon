@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import {subdivideTriangle} from './roofs.js';
 import {weather} from './weather.js';
-import {bankMaterial} from './shoreline.js';
+import {TERRAIN_WATER_LIFT, bankMaterial} from './shoreline.js';
 import {bankSections} from './city-ranges.js';
 
 export function pointInRings(x, y, rings) {
@@ -174,7 +174,7 @@ function* waterSteps(layer, model, scene, datum, summer, fixedFrame, ground) {
         const edge = nearestProfile(x, z);
         return THREE.MathUtils.lerp(edge.a[2], edge.b[2], fractionAlong(x, z, edge));
       }
-      if (!planeOrigin) return terrain(x, z) + .22;
+      if (!planeOrigin) return terrain(x, z) + TERRAIN_WATER_LIFT;
       const [ox, oz] = planeOrigin;
       return level.elevation - datum + (x-ox)*level.east - (z-oz)*level.north;
     };

@@ -6,7 +6,7 @@ import { computeStreetSpace } from './street-space.js';
 import { adDimensions } from './outdoor-advertising.js';
 import { computeVegetation, packVegetation } from './vegetation.js';
 import { surface } from './terrain-palette.js';
-import { cutShorelines } from './shoreline.js';
+import { cutShorelines, shoreFloors } from './shoreline.js';
 import { plazaLayout } from './plaza-material.js';
 import { ordinaryBuilding, appendOrdinaryBuilding, createBuildingBatches } from './building-fabric.js';
 import { weldEntries } from './geometry-optimize.js';
@@ -396,7 +396,9 @@ export function computeTile(tile, info = {}, {decksOnly = false} = {}) {
   // The tile's ground, cut along its water surfaces (shoreline.js), with the bank faces of the cut.
   function addGround(geometry) {
     const refined = refineTerrain(geometry, localHeightDetail, project, elevation);
-    const {ground, bank} = cutShorelines(refined, tile.shorelines, project, (info.lowWater ?? datum) - datum - 10);
+    // Each piece of shore gets its bank down below the water drawn along it, sloped or on the terrain.
+    const floors = tile.shorelines?.length ? shoreFloors(tile.shorelines, info.waters, {project, datum, elevation, ground: refined}) : [];
+    const {ground, bank} = cutShorelines(refined, tile.shorelines, project, floors);
     if (ground.attributes.position.count) {
       out.mesh(ground, use('tile:landcover'), {receiveShadow: true, user: {lightingReceiver: 'ground'}});
     } else landCover = null;

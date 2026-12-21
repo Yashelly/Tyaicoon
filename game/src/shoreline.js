@@ -20,11 +20,84 @@ export function bankMaterial() {
 const EPS = 1e-6;
 const ROW_M = 32;
 
+// A water surface without a level of its own lies this far above the terrain under it (hydrography.js).
+export const TERRAIN_WATER_LIFT = .22;
+// How far the bank faces reach below the lowest drawn water along their piece of shore.
+const BELOW_WATER_M = 1;
+
+// What a tile needs to know about the drawn height of one water surface record (hydrography.js waterSteps `height`),
+// kept by tileInfo: its lon/lat bounds and either its profile's lowest point, its plane, or neither (on the terrain).
+export function waterSurface({geometry, properties: {level} = {}}) {
+  let west = Infinity, south = Infinity, east = -Infinity, north = -Infinity;
+  for (const rings of geometry.type === 'MultiPolygon' ? geometry.coordinates : [geometry.coordinates]) {
+    for (const ring of rings) for (const [lon, lat] of ring) {
+      west = Math.min(west, lon); south = Math.min(south, lat);
+      east = Math.max(east, lon); north = Math.max(north, lat);
+    }
+  }
+  const surface = {bbox: [west, south, east, north]};
+  // As drawn: a profile with at least one segment, else a plane through `origin`, else the terrain itself.
+  const profile = level?.profile ?? [];
+  if (profile.some((p, i) => i && (p[0] !== profile[i - 1][0] || p[1] !== profile[i - 1][1]))) {
+    surface.low = Math.min(...profile.map(p => p[2]));
+  } else if (level?.origin) {
+    Object.assign(surface, {origin: level.origin, elevation: level.elevation, east: level.east ?? 0, north: level.north ?? 0});
+  }
+  return surface;
+}
+
+// For each shoreline piece of a tile, a height below the water drawn along it (hydrography.js), for the lower end of
+// its bank faces. A plane is lowest at a vertex of the piece's own outline, and a profile never dips below its
+// lowest point. Water on the terrain follows heights sampled at its own vertices, so the tile takes the lowest
+// terrain it has under and around the piece: the ground mesh and the outline. `surfaces`: waterSurface records;
+// `elevation(x, z)` and `ground` (its mesh) in the tile frame, heights above `datum`.
+export function shoreFloors(shorelines, surfaces = [], {project, datum = 0, elevation, ground}) {
+  const position = ground?.attributes.position, index = ground?.index;
+  function lowestTerrain(points, [x0, z0, x1, z1]) {
+    let low = Infinity;
+    for (const [x, z] of points) low = Math.min(low, elevation?.(x, z) ?? Infinity);
+    const count = position ? index?.count ?? position.count : 0;
+    for (let i = 0; i < count; i += 3) {
+      const a = index ? index.getX(i) : i, b = index ? index.getX(i + 1) : i + 1, c = index ? index.getX(i + 2) : i + 2;
+      const ax = position.getX(a), bx = position.getX(b), cx = position.getX(c);
+      if (Math.max(ax, bx, cx) < x0 || Math.min(ax, bx, cx) > x1) continue;
+      const az = position.getZ(a), bz = position.getZ(b), cz = position.getZ(c);
+      if (Math.max(az, bz, cz) < z0 || Math.min(az, bz, cz) > z1) continue;
+      low = Math.min(low, position.getY(a), position.getY(b), position.getY(c));
+    }
+    return low;
+  }
+  return (shorelines ?? []).map(shape => {
+    const lonLat = (shape.type === 'MultiPolygon' ? shape.coordinates : [shape.coordinates]).flat(2);
+    const lons = lonLat.map(p => p[0]), lats = lonLat.map(p => p[1]);
+    const west = Math.min(...lons), east = Math.max(...lons), south = Math.min(...lats), north = Math.max(...lats);
+    const points = lonLat.map(project);
+    let low = Infinity, matched = false, onTerrain = false;
+    for (const s of surfaces) {
+      const [w, so, e, n] = s.bbox;
+      if (w > east || e < west || so > north || n < south) continue;
+      matched = true;
+      if (s.low !== undefined) low = Math.min(low, s.low - datum);
+      else if (s.origin) {
+        const [ox, oz] = project(s.origin);
+        for (const [x, z] of points) low = Math.min(low, s.elevation - datum + (x - ox) * s.east - (z - oz) * s.north);
+      } else onTerrain = true;
+    }
+    // A piece no record covers is taken as water on the terrain, the renderer's default.
+    if (onTerrain || !matched) {
+      const xs = points.map(p => p[0]), zs = points.map(p => p[1]);
+      low = Math.min(low, lowestTerrain(points, [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)]) + TERRAIN_WATER_LIFT);
+    }
+    return low - BELOW_WATER_M;
+  });
+}
+
 // Index by north-south band. A horizontal ray only needs the edges in its band.
 // Keep each polygon's parity separate, since adjacent leaves have overlapping halos.
-function shoreIndex(shorelines, project) {
+function shoreIndex(shorelines, project, floor) {
   const rows = new Map();
-  for (const shape of shorelines) {
+  for (const [n, shape] of shorelines.entries()) {
+    const low = Array.isArray(floor) ? floor[n] : floor;
     for (const rings of shape.type === 'MultiPolygon' ? shape.coordinates : [shape.coordinates]) {
       const bands = new Map();
       for (const ring of rings) {
@@ -34,7 +107,7 @@ function shoreIndex(shorelines, project) {
           const [u, v] = project(point);
           const length = Math.hypot(u - x, v - z);
           if (length > EPS) {
-            const edge = {x, z, u, v, nx: (v - z) / length, nz: (x - u) / length,
+            const edge = {x, z, u, v, low, nx: (v - z) / length, nz: (x - u) / length,
               left: Math.min(x, u), right: Math.max(x, u), top: Math.min(z, v), bottom: Math.max(z, v)};
             for (let k = Math.floor(edge.top / ROW_M); k <= Math.floor(edge.bottom / ROW_M); k++) {
               if (!bands.has(k)) bands.set(k, []);
@@ -92,12 +165,12 @@ function split(piece, edge) {
 }
 
 // geometry: the tile's ground (position, normal, uv; indexed or not), consumed. shorelines: GeoJSON Polygon or
-// MultiPolygon water surfaces, projected with `project`. floor: a height below every water surface, for the hidden
-// lower end of the bank faces. Returns {ground, bank}: the dry ground, unindexed, and the bank faces (absent when
-// the tile has no shore).
+// MultiPolygon water surfaces, projected with `project`. floor: a height below the water drawn along them, for the
+// hidden lower end of the bank faces: one for all, or one per shoreline (shoreFloors). Returns {ground, bank}: the
+// dry ground, unindexed, and the bank faces (absent when the tile has no shore).
 export function cutShorelines(geometry, shorelines, project, floor) {
   if (!shorelines?.length) return {ground: geometry};
-  const rows = shoreIndex(shorelines, project);
+  const rows = shoreIndex(shorelines, project, floor);
   const {position, normal, uv} = geometry.attributes;
   const read = i => [position.getX(i), position.getY(i), position.getZ(i),
     normal.getX(i), normal.getY(i), normal.getZ(i), uv.getX(i), uv.getY(i)];
@@ -121,9 +194,10 @@ export function cutShorelines(geometry, shorelines, project, floor) {
       // A triangle clipped at a tile corner can have two identical vertices.
       if (Math.hypot(Math.fround(a[0]) - Math.fround(b[0]), Math.fround(a[2]) - Math.fround(b[2])) < EPS) continue;
       const mx = (a[0] + b[0]) / 2, mz = (a[2] + b[2]) / 2;
-      if (!edges.some(e => mx >= e.left - EPS && mx <= e.right + EPS && mz >= e.top - EPS && mz <= e.bottom + EPS &&
-        Math.abs(distance(e, a)) < EPS && Math.abs(distance(e, b)) < EPS)) continue;
-      const bottom = Math.min(floor, a[1] - 1, b[1] - 1);
+      const shore = edges.find(e => mx >= e.left - EPS && mx <= e.right + EPS && mz >= e.top - EPS && mz <= e.bottom + EPS &&
+        Math.abs(distance(e, a)) < EPS && Math.abs(distance(e, b)) < EPS);
+      if (!shore) continue;
+      const bottom = Math.min(Number.isFinite(shore.low) ? shore.low : Infinity, a[1] - BELOW_WATER_M, b[1] - BELOW_WATER_M);
       walls.push(a[0],a[1],a[2], a[0],bottom,a[2], b[0],b[1],b[2],
         b[0],b[1],b[2], a[0],bottom,a[2], b[0],bottom,b[2]);
     }

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
-import {computeTile} from '../src/geometry.js';
+import {computeTile, terrainSampler, tileFrame} from '../src/geometry.js';
+import {installWater} from '../src/hydrography.js';
 import {mergeTiles, parentInfo} from '../src/hlod.js';
 import {createSharedResources, tileInfo} from '../src/tile-build.js';
 import {terrainParcels} from '../src/land-cover.js';
@@ -167,4 +168,72 @@ test('a tile entirely under water has no ground and no bank', () => {
   const {ground, bank} = cutShorelines(plate(), [{type: 'Polygon', coordinates: [[[-1, -1], [21, -1], [21, 21], [-1, 21], [-1, -1]]]}], local, -10);
   assert.equal(ground.attributes.position.count, 0);
   assert.equal(bank, undefined);
+});
+
+// The dry bank of a tile against the water wall the renderer draws (hydrography.js), both in the tile's frame:
+// for every lower corner of a bank face, how far it stays below the drawn water at that point of the shore.
+function bankBelowWater(manifest, tile, ground) {
+  const info = {...tileInfo(manifest), indexed: false};
+  const out = computeTile(tile, info);
+  const meshes = [];
+  const model = {project: tileFrame(tile, info).project, elevation: ground};
+  const water = installWater(manifest.hydrography, model, {add: m => meshes.push(m)}, manifest.terrain.datum_m, false);
+  const wall = meshes.find(m => !water.pickable.includes(m)).geometry.attributes.position.array;
+  const tops = [];
+  for (let i = 0; i < wall.length; i += 18) tops.push([wall[i + 3], wall[i + 4], wall[i + 5], wall[i + 15], wall[i + 16], wall[i + 17]]);
+  const waterTop = (x, z) => {
+    for (const [px, py, pz, qx, qy, qz] of tops) {
+      const length = Math.hypot(qx - px, qz - pz);
+      const t = ((x - px) * (qx - px) + (z - pz) * (qz - pz)) / length ** 2;
+      if (t < -1e-6 || t > 1 + 1e-6) continue;
+      if (Math.abs((x - px) * (qz - pz) - (z - pz) * (qx - px)) / length > 1e-3) continue;
+      return py + t * (qy - py);
+    }
+  };
+  const bank = vertices(out, 'geo:bank');
+  const margins = [];
+  for (let i = 0; i < bank.length; i += 18) for (const k of [3, 15]) {
+    const top = waterTop(bank[i + k], bank[i + k + 2]);
+    assert.ok(top !== undefined, 'every bank face stands on the drawn shore');
+    margins.push(top - bank[i + k + 1]);
+  }
+  for (const mesh of meshes) { mesh.geometry.dispose(); mesh.material.dispose(); }
+  return margins;
+}
+
+test('the dry bank reaches below a sloping river along the whole outline of a tile far from its reference point', () => {
+  // A 16 km reach, 100 m at its midpoint and falling 1.5 m per km eastwards; the last 500 m tile stands at 92 m,
+  // above the water there (88.75 to 88 m), but below the reference level.
+  const size = 500, length = 16000;
+  const bounds = [...at(0, size), ...at(length, 0)];
+  const river = polygon([[0, 200], [length, 200], [length, 240], [0, 240], [0, 200]]);
+  const level = {origin: at(length / 2, 220), elevation: 100, east: -.0015, north: 0};
+  const manifest = {origin: [0, 0], bbox: bounds, tile_size_m: size,
+    terrain: {datum_m: 100, lattices: [{bbox: bounds, columns: 33, rows: 2}]},
+    hydrography: {version: 1, features: [{geometry: river, properties: {role: 'surface', waterType: 'river', level}}]}};
+  const column = length / size - 1, tileBounds = [...at(column * size, size), ...at(length, 0)];
+  const tile = {column, row: 0, bbox: tileBounds, shorelines: [river],
+    terrain: {bbox: tileBounds, columns: 2, rows: 2, elevations: [92, 92, 92, 92]}};
+  const margins = bankBelowWater(manifest, tile, () => -8);
+  assert.ok(margins.length >= 4);
+  for (const margin of margins) assert.ok(margin >= .999, `bank ends ${margin.toFixed(2)} m below the water`);
+});
+
+test('the dry bank reaches below a pond drawn on the terrain where its bank rises between low corners', () => {
+  // A 40 x 20 m pond without a level of its own: drawn 0.22 m above the terrain at its corners (80 m), while the
+  // ground along the middle of its long bank stands at 85 m, above the 100 m datum's fixed allowance.
+  const bounds = [...at(0, 40), ...at(60, 0)];
+  const elevations = [];
+  for (let row = 0; row < 9; row++) for (let column = 0; column < 13; column++) {
+    elevations.push(row === 2 && column >= 3 && column <= 9 ? 85 : 80);
+  }
+  const grid = {bbox: bounds, columns: 13, rows: 9, elevations};
+  const pond = polygon([[10, 10], [50, 10], [50, 30], [10, 30], [10, 10]]);
+  const manifest = {origin: [0, 0], bbox: bounds, tile_size_m: 64, terrain: {datum_m: 100, lattices: [grid]},
+    hydrography: {version: 1, features: [{geometry: pond, properties: {role: 'surface', waterType: 'pond'}}]}};
+  const tile = {column: 0, row: 0, bbox: bounds, terrain: grid, shorelines: [pond]};
+  const sampler = terrainSampler(grid, tileFrame(tile, tileInfo(manifest)).unproject, 100);
+  const margins = bankBelowWater(manifest, tile, sampler.elevation);
+  assert.ok(margins.length >= 4);
+  for (const margin of margins) assert.ok(margin >= .999, `bank ends ${margin.toFixed(2)} m below the water`);
 });
