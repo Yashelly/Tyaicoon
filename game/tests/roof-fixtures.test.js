@@ -65,6 +65,21 @@ test('parallel diagonal units can share bounding boxes without overlapping', () 
   assert.equal(part.end - part.surfaceStart, 6 + 2 * 30);
 });
 
+test('checked units can cross triangulation seams on a broad stepped roof', () => {
+  const outer = Array.from({length: 11}, (_, i) => [i * 4, i % 2])
+    .concat(Array.from({length: 11}, (_, i) => [40 - i * 4, 12 + i % 2]));
+  const plain = build(undefined, {outer});
+  const near = build(units, {outer});
+  assert.equal(near.part.end - near.part.surfaceStart, 20 * 3 + units.length * 30);
+  assert.equal(plain.part.end - plain.part.surfaceStart, 20 * 3);
+  assert.equal(near.part.roofDeckY, plain.part.roofDeckY - .8);
+  const far = build(units, {outer, dropBelow: 6, roofGrid: 8});
+  assert.equal(far.part.roofDeckY, near.part.roofDeckY);
+  assert.equal(far.part.end - far.part.surfaceStart, 20 * 3);
+  assert.deepEqual(build([units[0], units[0]], {outer}), plain);
+  assert.deepEqual(build(units, {outer, roof_plan: {runs: []}}), build(undefined, {outer, roof_plan: {runs: []}}));
+});
+
 test('roof plans, pitched roofs, short, narrow and ineligible buildings keep their original fittings', () => {
   for (const options of [{roof_plan: {runs: [{rise_m: .45}]}}, {roof: 'gabled', family: 'brick'},
     {height_m: 7}, {outer: [[0, 0], [20, 0], [20, 5], [0, 5]]}, {family: 'service'}]) {

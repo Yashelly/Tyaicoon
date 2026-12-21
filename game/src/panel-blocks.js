@@ -204,6 +204,63 @@ function clipCell(cell, start, end) {
   return [cell[0] + width * start, cell[0] + width * end];
 }
 
+// On this five-storey plan the two stairs sit in the quarter-point recesses.
+// The longest uninterrupted edge can be the blank end of the building.
+function reliefEntrances(outline, axis) {
+  const points = outline.map(p => new THREE.Vector2(axis.dot(p), axis.cross(p)));
+  const box = new THREE.Box2().setFromPoints(points);
+  if (box.max.y - box.min.y > box.max.x - box.min.x) {
+    axis = new THREE.Vector2(-axis.y, axis.x);
+    for (const p of points) p.set(p.y, -p.x);
+    box.setFromPoints(points);
+  }
+  const {x: length, y: width} = box.getSize(new THREE.Vector2());
+  const epsilon = 1e-8; // Rotation can move an exact boundary by a few floating-point units.
+  if (length < 31 - epsilon || length > 35 + epsilon || width < 14.4 - epsilon || width > 16.7 + epsilon) return null;
+
+  const near = [], far = [];
+  for (const fraction of [.06, .25, .5, .75, .94]) {
+    const x = box.min.x + fraction * length, cuts = [];
+    for (let i = 0; i < points.length; i++) {
+      const a = points[i], b = points[(i + 1) % points.length];
+      if ((a.x > x) !== (b.x > x)) cuts.push({side:i, y:a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x)});
+    }
+    if (cuts.length !== 2) return null;
+    cuts.sort((a, b) => a.y - b.y);
+    near.push(cuts[0]);
+    far.push(cuts[1]);
+  }
+  function recessed(cuts, sign) {
+    const [a,b,c,d,e] = cuts.map(p => p.y * sign);
+    return Math.min(a - b, c - b, c - d, e - d) >= .55 - epsilon;
+  }
+  const low = recessed(near, -1), high = recessed(far, 1);
+  if (low === high) return null;
+  const face = high ? far : near;
+  const stairs = [face[1].side, face[3].side];
+  // A cut on a short return cannot carry the door between two apartment bays.
+  if (stairs[0] === stairs[1] ||
+      stairs.some(i => Math.abs(points[(i + 1) % points.length].x - points[i].x) < 3 * 1.57)) return null;
+  const normal = new THREE.Vector2(-axis.y, axis.x).multiplyScalar(high ? 1 : -1);
+  const entrances = stairs.map(i => outline[i].clone().lerp(outline[(i + 1) % outline.length], .5));
+  return {normal, entrances, length, width, stairs};
+}
+
+function panelPlan(ring, family, levels) {
+  const fronts = ring.length > 3 ? straightFronts(ring) : null;
+  const outline = fronts?.outline ?? ring;
+  const sides = outline.map((a, i) => outline[(i + 1) % outline.length].clone().sub(a));
+  const axis = sides.reduce((u, v) => v.lengthSq() > u.lengthSq() ? v : u).clone().normalize();
+  const profile = family === 'panel-relief' && levels === 5 ? reliefEntrances(outline, axis) : null;
+  return {fronts, outline, sides, axis, profile};
+}
+
+// Expose the same decision to offline footprint and camera reviews.
+export function panelReliefProfile(ring, family, levels) {
+  if (ring.length < 3) return null;
+  return panelPlan(ring, family, levels).profile;
+}
+
 // Compute in footprint space while the tile is built. Only the walls use texture
 // coordinates. Horizontal surfaces and entrance canopies share the roof batch.
 export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, vertex,
@@ -213,10 +270,7 @@ export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, ve
   const highTower = tower && levels === 12;
   const storey = (top - sill) / levels, sign = THREE.ShapeUtils.isClockWise(ring) ? -1 : 1;
   const detailed = drop < .5 && storey > 2.1 && levels > 1;
-  const fronts = ring.length > 3 ? straightFronts(ring) : null;
-  const outline = fronts?.outline ?? ring;
-  const sides = outline.map((a, i) => outline[(i + 1) % outline.length].clone().sub(a));
-  const axis = sides.reduce((u, v) => v.lengthSq() > u.lengthSq() ? v : u).clone().normalize();
+  const {fronts, outline, sides, axis, profile} = panelPlan(ring, family, levels);
   const stepped = family === 'panel-relief' || (tower || renovated) && outline.length > 4;
   const projections = sides.map((edge, i) => {
     if (early || edge.length() < 2.7 || edge.length() > 7.6) return false;
@@ -231,11 +285,21 @@ export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, ve
   const mappedCores = cores.some(Boolean);
   const caps = [], doors = [];
   const shade = tint.clone().multiplyScalar(.62);
-  function face(a, b, low, high, cell, offset, color = tint) {
+  function face(a, b, low, high, cell, offset, color = tint, v0 = low, v1 = high) {
     const u = offset + cell[0] / 384, v = offset + cell[1] / 384;
     const y = sill + low * storey, z = sill + high * storey;
-    vertex(a, y, u, low, color); vertex(b, y, v, low, color); vertex(b, z, v, high, color);
-    vertex(a, y, u, low, color); vertex(b, z, v, high, color); vertex(a, z, u, high, color);
+    vertex(a, y, u, v0, color); vertex(b, y, v, v0, color); vertex(b, z, v, v1, color);
+    vertex(a, y, u, v0, color); vertex(b, z, v, v1, color); vertex(a, z, u, v1, color);
+  }
+  // Two landings per storey above the door. Crop the existing stair window so
+  // its proportions and night mask survive the half-storey spacing.
+  function stairWindows(a, b, cell, key) {
+    const head = .81, count = 2 * levels - 1, step = (levels - head) / count;
+    face(a, b, 0, head, cell, key, tint, .83, .96);
+    for (let j = 0; j < count; j++) {
+      const floor = Math.floor((j + 1) / 2);
+      face(a, b, head + j * step, head + (j + 1) * step, cell, key, tint, floor + .26, floor + .81);
+    }
   }
   // Only a separately painted parapet needs a cut between the glass and the
   // opaque part of each storey. Keep ordinary runs of glazing in one quad.
@@ -252,21 +316,23 @@ export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, ve
     const along = (span ? sides[index].clone() : b.clone().sub(a)).normalize();
     const out = new THREE.Vector2(along.y * sign, -along.x * sign);
     const alignment = along.dot(axis);
-    const n = Math.max(1, Math.round(length / panelBays[family]));
-    const gable = !stepped && Math.abs(alignment) < .6;
+    const front = exterior && profile ? out.dot(profile.normal) : 0;
+    const n = Math.max(1, Math.round(length / (front > .72 ? 3.9 : panelBays[family])));
+    const gable = profile && exterior ? Math.abs(front) < .6 && length >= 2.7 : !stepped && Math.abs(alignment) < .6;
     const raised = exterior && projections[index];
     const core = exterior && cores[index];
-    const entrySide = exterior && (tower ? index === stairSide :
+    const entrySide = exterior && (profile ? profile.stairs.includes(index) : tower ? index === stairSide :
       core || !mappedCores && alignment > .72 && length >= (stepped ? 6 : 12));
     const sections = tower ? 1 : Math.max(1, Math.round(length / (early ? 14.4 : levels >= 8 ? 23 : 18)));
     // Keep an odd number of bays on the stair face to centre the opening.
     const centreStair = tower && !stepped && entrySide && n % 2 === 0;
-    const columns = core ? 1 : centreStair ? n + 1 : n;
+    const columns = profile && entrySide ? 3 : core ? 1 : centreStair ? n + 1 : n;
     const from = span ? span.start / length * columns : 0;
     const to = span ? span.end / length * columns : columns;
     const solid = gable || length < (stepped ? 2.7 : 2.15);
     function hasDeck(i, distance) {
       if (!exterior || solid || levels <= 1 || storey <= 2.1) return false;
+      if (profile) return front < -.72 && (raised || columns >= 3 && (i === 0 || i === columns - 1));
       if (stepped) return raised || columns >= 3 && (i === 0 || columns >= 5 && i === columns - 1);
       if (tower) {
         const atEnd = Math.min(i, columns - 1 - i);
@@ -280,7 +346,7 @@ export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, ve
     for (let i = Math.max(0, Math.floor(from) - 1); i < to; i++) {
       const k = Math.floor((i + .5) * sections / columns);
       const center = Math.floor((k + .5) * columns / sections);
-      const stair = entrySide && (tower ? i === center : !gable && (core || i === center && !raised));
+      const stair = entrySide && (profile || tower ? i === center : !gable && (core || i === center && !raised));
       const distance = Math.abs(i - center);
       const flank = highTower && gable && distance === 1;
       const deck = !stair && hasDeck(i, distance);
@@ -294,7 +360,9 @@ export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, ve
       const hash = Math.imul((seed ^ Math.imul(key + 1, 0x9e3779b1)) >>> 0, 0x45d9f3b) >>> 0;
       if (stair) {
         const cell = clipCell(tower || renovated || loggia && levels >= 8 ? screen : landing, start, end);
-        if (tower && detailed) {
+        if (profile) {
+          stairWindows(p, q, cell, key);
+        } else if (tower && detailed) {
           const l = p.clone().addScaledVector(out, -.48), r = q.clone().addScaledVector(out, -.48);
           if (left) face(p, l, 0, levels, concrete, key, shade);
           face(l, r, 0, levels, cell, key);
@@ -387,7 +455,9 @@ export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, ve
       const middle = a.clone().lerp(b, .5);
       const dir = b.clone().sub(a).normalize();
       const base = elevation(middle.x, -middle.y);
-      const head = Math.min(top, sill + storey * .81);
+      // The foundation can be a storey high on the downhill side. Size the
+      // door and canopy from the pavement while staying below the first landing.
+      const head = Math.min(top, sill + storey * .81, base + 2.55);
       if (head < base + 1.4) continue;
       function strip(width, depth, y, z, color) {
         const c = middle.clone().addScaledVector(out, depth);

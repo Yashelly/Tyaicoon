@@ -231,6 +231,14 @@ The optional panel families default to a flat roof. Keep the structural fact `wa
 
 These are estimates of a facade. A storey count alone cannot identify a building series. Mapped wall colour and roof finishes take priority over the defaults.
 
+On five-storey `panel-relief` blocks the tile generator checks for a pair of recessed stairwells.
+The plan must be 31–35 m long and 14.4–16.7 m wide. Exactly one long face must step inward
+by at least 0.55 m at both quarter points relative to the centre and ends. The two recesses
+receive entrances and half-landing windows. Loggias face the other way and the end walls
+stay blank. Ambiguous plans keep their usual layout. This is a geometric estimate, independent
+of street names, the first vertex and ring direction. For all five families the door height
+is measured from the local pavement to avoid stretching doors on exposed foundations.
+
 When a survey records plaster over a panel wall, a city adapter can set `fabric.wall_finish` to `"plaster"` before tiling. This works with `panel-balcony`, `panel-loggia`, `panel-relief` and `panel-tower`. It covers concrete joints and aggregate while preserving the original windows, projecting or recessed balconies, relief and stair screens. Keep the wall and finish facts separate. Plaster alone does not establish that insulation or new glazing was installed.
 
 The render tile carries the finish and `fabric.wall_color`. A mapped `finish.wall_color` still takes priority. The distant shell uses the smooth `rendered` texture with the same base colour. Without a finish the original concrete surface remains.

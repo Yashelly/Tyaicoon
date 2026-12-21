@@ -46,6 +46,17 @@ function appendRoofCaps(caps, bottom, eave, dropBelow, vertex) {
   }
 }
 
+// A polygon entirely inside a strip of width 6 m has area at most three
+// times its perimeter. Count courtyards too so narrow wings stay protected.
+function broadRoof(rings) {
+  let area = 0, perimeter = 0;
+  for (const [i, ring] of rings.entries()) {
+    area += (i ? -1 : 1) * Math.abs(THREE.ShapeUtils.area(ring));
+    for (let j = 0; j < ring.length; j++) perimeter += ring[j].distanceTo(ring[(j + 1) % ring.length]);
+  }
+  return area > 3 * perimeter;
+}
+
 // Appends one footprint's walls and roof to shared output arrays and returns the vertex ranges it
 // wrote: walls are [start, wallEnd), the roof and its fittings [wallEnd, end). Normals are not written;
 // the geometry is non-indexed, so computeVertexNormals gives face normals, except on irregular hip
@@ -100,7 +111,13 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
   const white = new THREE.Color(dormantFacadeTint(feature.properties));
   const cap = Math.min(rendered ? 0.3 : 0.25, height * 0.06);
   const plastered = isPanelBlock && family !== 'panel-renovated' && fabric.wall_finish === 'plaster';
-  const plant = !plan && flat && clearance > 3 && height > 7 && (isPanelBlock || ['office', 'panel', 'hall', 'rendered'].includes(family));
+  const canFitPlant = !plan && flat && height > 7 && (isPanelBlock || ['office', 'panel', 'hall', 'rendered'].includes(family));
+  // The generic unit needs a 3 m incircle in one triangle. A stepped roof can
+  // have only thin triangles even where several checked units fit across seams.
+  // Keep the same eave height at every LOD, including parents that omit the units.
+  const checkLayout = canFitPlant && fabric.roof_fixtures && isPanelBlock && clearance <= 3;
+  const layout = checkLayout && broadRoof(rings) && roofFixtures(fabric.roof_fixtures, rings);
+  const plant = canFitPlant && (clearance > 3 || !!layout);
   // A city that builds without chimneys says so in its defaults (`fabric.chimney: false`).
   const stack = !flat && clearance > 1.4 && height > 4 && fabric.chimney !== false && ['plaster', 'brick', 'timber', 'shopfront'].includes(family);
   const relief = Math.max(plant ? .8 : 0, ...(plan?.runs ?? []).map(run => run.rise_m));
@@ -243,7 +260,7 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
       vertex(p, flat ? y - cap * 0.6 : y, u / 2.4, v / 2.4, roofColor);
     }
   }
-  const fixtures = plant && dropBelow <= 5 && fabric.roof_fixtures && roofFixtures(fabric.roof_fixtures, rings);
+  const fixtures = plant && dropBelow <= 5 && fabric.roof_fixtures && (layout || roofFixtures(fabric.roof_fixtures, rings));
   if (fixtures) {
     // Keep these in the roof batch for the same material and seasonal pass.
     // Only the footprints are supplied. Fit the caps within the existing relief.

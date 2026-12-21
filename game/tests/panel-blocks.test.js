@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import {appendOrdinaryBuilding} from '../src/building-fabric.js';
 import {facadeName, palettes, paintFacade, renderedTones, wallOf} from '../src/fabric-materials.js';
 import {computeTile} from '../src/geometry.js';
-import {panelBays} from '../src/panel-blocks.js';
+import {panelBays, panelReliefProfile} from '../src/panel-blocks.js';
 import {createSharedResources, makeTile, wrapV1} from '../src/tile-build.js';
 
 const rectangle = [[0, 0], [58, 0], [58, 12], [0, 12]];
@@ -14,14 +14,14 @@ const survey = Array.from({length:9}, (_,i) => i * 7.25);
 const splitRectangle = [...survey.map(x => [x,0]), ...survey.map(x => [58-x,12])];
 const families = Object.keys(panelBays);
 const originalDesigns = families.filter(family => family !== 'panel-renovated');
-function build(family, coords = rectangle, {gable_color, balcony_color, entrance_color, roof_color, roof_plan, finish, vacant_treatment, id = 'slab-1', ...options} = {}, floors = 5, holes = [], wall_color = '#c4c0b9') {
+function build(family, coords = rectangle, {gable_color, balcony_color, entrance_color, roof_color, roof_plan, finish, vacant_treatment, id = 'slab-1', elevation = () => 0, ...options} = {}, floors = 5, holes = [], wall_color = '#c4c0b9') {
   const ring = data => data.map(p => new THREE.Vector2(...p));
   const footprint = new THREE.Shape(ring(coords));
   for (const hole of holes) footprint.holes.push(new THREE.Path(ring(hole)));
   const properties = {height_m: floors * 2.85, floors, finish, roof_plan, vacant_treatment,
     fabric: {family, wall_color, gable_color, balcony_color, entrance_color, roof_color, roof: 'flat'}};
   const out = {positions: [], uvs: [], colors: []};
-  const part = appendOrdinaryBuilding({id, properties}, footprint, 0, () => 0, out, [0,0], options);
+  const part = appendOrdinaryBuilding({id, properties}, footprint, 0, elevation, out, [0,0], options);
   const walls = [];
   for (let i = 0; i < part.wallEnd; i++) walls.push(out.positions.slice(i * 3, i * 3 + 3));
   return {...out, part, walls};
@@ -393,6 +393,100 @@ function assertSameFacade(whole, split, family) {
   assert.ok(doors(whole).length > 0);
   assert.deepEqual(doors(split), doors(whole));
 }
+
+// The 14.4 m end walls are both longer than any individual front or rear span.
+const pairedEntries = [[0,0],[4,0],[4,1.3],[12,1.3],[12,0],[20,0],[20,1.3],[28,1.3],[28,0],[32,0],
+  [32,14.4],[30,14.4],[30,15.6],[18,15.6],[18,14.4],[14,14.4],[14,15.6],[2,15.6],[2,14.4],[0,14.4]];
+
+test('paired stairs follow the recessed side after rotation, reversal and survey cuts', () => {
+  const origin = new THREE.Vector2(38, -164);
+  for (const angle of [0, .63, 1.94]) for (const clockwise of [false, true]) {
+    const ring = pairedEntries.map(([x,y]) => new THREE.Vector2(x,y).rotateAround(new THREE.Vector2(), angle).add(origin));
+    if (clockwise) ring.reverse();
+    const split = ring.flatMap((p,i) => [p, p.clone().lerp(ring[(i+1) % ring.length], .5)]);
+    const local = p => p.clone().sub(origin).rotateAround(new THREE.Vector2(), -angle);
+    for (const outline of [ring, split]) {
+      const {normal, entrances, length, width} = panelReliefProfile(outline, 'panel-relief', 5);
+      assert.ok(Math.abs(length - 32) < 1e-8 && Math.abs(width - 15.6) < 1e-8);
+      assert.ok(normal.distanceTo(new THREE.Vector2(Math.sin(angle), -Math.cos(angle))) < 1e-8);
+      for (const x of [8, 24]) assert.ok(entrances.some(p => local(p).distanceTo(new THREE.Vector2(x, 1.3)) < 1e-8));
+      for (const dropBelow of [0, .5]) {
+        const result = build('panel-relief', outline.map(p => p.toArray()), {dropBelow});
+        assert.equal(doors(result).length, 2);
+        const stair = verticesInCell(result, 332, 382), glazing = verticesInCell(result, 129, 255);
+        assert.ok(stair.length > 0 && glazing.length > 0);
+        for (const [x,,z] of stair) {
+          const p = local(new THREE.Vector2(x, -z));
+          assert.ok(Math.abs(p.y - 1.3) < 1e-8 && Math.min(Math.abs(p.x - 8), Math.abs(p.x - 24)) < 1.34);
+        }
+        for (const [x,,z] of glazing) assert.ok(local(new THREE.Vector2(x, -z)).y > 14);
+        for (let i = 0; i < result.part.wallEnd; i += 6) {
+          const [a, b] = result.walls.slice(i, i + 2).map(([x,,z]) => local(new THREE.Vector2(x, -z)));
+          if (Math.abs(a.x - b.x) > 1e-8 || Math.min(Math.abs(a.x), Math.abs(a.x - 32)) > 1e-8) continue;
+          for (let j = 0; j < 6; j++) {
+            const u = (result.uvs[(i+j)*2] % 1) * 384;
+            assert.ok(u > 4 && u < 18, 'blank ends sample the solid concrete strip');
+          }
+        }
+      }
+    }
+  }
+});
+
+test('the two entrances have nine landing windows each and keep their canopy and light cells', () => {
+  const whole = build('panel-relief', pairedEntries);
+  const split = pairedEntries.flatMap(([x,y], i) => {
+    const [u,v] = pairedEntries[(i+1) % pairedEntries.length];
+    return [[x,y], [(x+u)/2,(y+v)/2]];
+  });
+  assertSameFacade(whole, build('panel-relief', split), 'panel-relief');
+  const landings = new Map();
+  for (let i = 0; i < whole.part.wallEnd; i += 6) {
+    const cell = Math.floor(whole.uvs[2 * i] * 3);
+    const u = (whole.uvs[2 * i] % 1) * 384;
+    for (let j = 0; j < 6; j++) assert.equal(Math.floor(whole.uvs[2 * (i+j)] * 3), cell);
+    if (u > 332 && u < 382 && whole.uvs[2*i+5] - whole.uvs[2*i+1] > .5) {
+      landings.set(cell, (landings.get(cell) ?? 0) + 1);
+    }
+  }
+  assert.deepEqual([...landings.values()], [9,9]);
+  const fittings = whole.positions.slice(whole.part.wallEnd * 3, whole.part.surfaceStart * 3);
+  for (const x of [8, 24]) {
+    assert.ok(fittings.some((n, i) => i % 3 === 0 && Math.abs(n - (x - 1.57/2)) < 1e-6 && Math.abs(fittings[i+2] + 1.21) < 1e-6));
+    assert.ok(fittings.some((n, i) => i % 3 === 0 && Math.abs(n - (x - 8/6)) < 1e-6 && Math.abs(fittings[i+2]) < 1e-6));
+  }
+  assert.equal(doors(build('panel-relief', pairedEntries, {roofGrid:4, dropBelow:1})).length, 0);
+});
+
+test('a tall foundation does not stretch downhill doors to the height of two storeys', () => {
+  for (const family of families) {
+    const shape = family === 'panel-relief' ? pairedEntries : rectangle;
+    const {part, positions} = build(family, shape, {elevation: () => -3.2});
+    let found = 0;
+    for (let i = part.wallEnd * 3; i < part.surfaceStart * 3; i += 18) {
+      const width = Math.hypot(positions[i+3] - positions[i], positions[i+5] - positions[i+2]);
+      if (Math.abs(width - 1.57) > 1e-6 || positions[i+7] <= positions[i+1]) continue;
+      assert.equal(positions[i+1], -3.2);
+      assert.ok(Math.abs(positions[i+7] - positions[i+1] - 2.43) < 1e-6);
+      found++;
+    }
+    assert.ok(found > 0, family);
+  }
+});
+
+test('the paired stair profile excludes other sizes, designs and ambiguous recesses', () => {
+  const match = (plan, family = 'panel-relief', floors = 5) =>
+    panelReliefProfile(plan.map(p => new THREE.Vector2(...p)), family, floors);
+  for (const family of families.filter(f => f !== 'panel-relief')) assert.equal(match(pairedEntries, family), null);
+  assert.equal(match(pairedEntries, 'panel-relief', 9), null);
+  assert.equal(match(pairedEntries.map(([x,y]) => [x * 1.12, y])), null);
+  assert.equal(match(pairedEntries.map(([x,y]) => [x, y * .9])), null);
+  assert.equal(match(pairedEntries.map(([x,y]) => [x, y === 1.3 && x < 15 ? .54 : y])), null);
+  assert.ok(match(pairedEntries.map(([x,y]) => [x, y === 1.3 ? .55 : y])));
+  assert.equal(match(pairedEntries.map(([x,y]) => [x === 4 ? 7 : x === 12 ? 9 : x, y])), null);
+  const half = pairedEntries.slice(0, 10);
+  assert.equal(match([...half, ...half.map(([x,y]) => [32-x, 15.6-y])]), null);
+});
 
 test('eight short edges per long side retain the bays and painted ends of a 58 x 12 m slab', () => {
   for (const family of families) for (const dropBelow of [0, .5]) {

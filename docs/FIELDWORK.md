@@ -79,6 +79,11 @@ If separate round covers are visible, record their centres and estimated diamete
 `fabric.roof_caps`. Check their scale against the image resolution and their clearance from
 the other equipment. An overhead view alone cannot establish the height, material or function.
 
+For repeated apartment plans, compare both long faces from the street. Check recesses, stair
+windows and doors against the footprint before using the same entrance rule elsewhere.
+When a host generates approximate rooftop units, label the layout as synthetic in the inspection
+record. Keep the references and exact outlines of reviewed roofs separate.
+
 ```sh
 ./city survey ../study/area.json --out ../study/survey
 ./city municipal discover survey "market" --builds ../study
