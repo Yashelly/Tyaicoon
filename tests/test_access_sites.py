@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Traffic of minor roads from what they serve, on a fictional street with driveways."""
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
 from shapely.geometry import Point, box, mapping
 
-from harness.access_sites import compile_sites, load_defaults, review, review_text
+from harness.access_sites import DEFAULTS, USES, compile_sites, hourly, hours_text, load_defaults, review, review_text
 from harness.area_pipeline import AREA, scene_of
 from harness.context import BuildContext
 from test_parking import Extract
@@ -222,7 +223,7 @@ class AccessSiteTests(unittest.TestCase):
 
     def test_every_default_names_its_status_and_basis(self):
         model = load_defaults({})
-        for row in [*model["rates"].values(), *model["values"].values()]:
+        for row in [*model["rates"].values(), *model["values"].values(), *model["patterns"].values()]:
             self.assertIn(row["status"], {"Derived", "Estimated", "Synthetic"})
             self.assertTrue(row["basis"])
         self.assertIn("Guess", model["values"]["noParkingFactor"]["basis"])
@@ -241,6 +242,11 @@ class AccessSiteTests(unittest.TestCase):
             (dict(defaults=dict(values=dict(noParking=1))), "unknown key"),
             (dict(defaults=dict(values=dict(areaPerSpaceM2=0))), "positive"),
             (dict(defaults=dict(rates=dict(mall={}))), "not a known use"),
+            (dict(defaults=dict(patterns=dict(mall={}))), "not a known use"),
+            (dict(defaults=dict(patterns=dict(shop=dict(arrivals=[1] * 24)))), "together"),
+            (dict(defaults=dict(patterns=dict(shop=dict(arrivals=[1] * 23, departures=[1] * 24)))), "24 hourly"),
+            (dict(defaults=dict(patterns=dict(shop=dict(arrivals=[0] * 24, departures=[1] * 24)))), "all zero"),
+            (dict(defaults=dict(patterns=dict(shop=dict(week=[1, 1])))), "a Saturday and a Sunday"),
             (dict(sites=[dict(row, way=99)]), "belongs to 0 sites"),
             (dict(sites=[dict(row, source="")]), "needs a source"),
             (dict(sites=[dict(row, arrivals_per_day=-1)]), "non-negative"),
@@ -250,7 +256,77 @@ class AccessSiteTests(unittest.TestCase):
                 self.compile(settings=settings)
 
 
+class PatternTests(unittest.TestCase):
+    def setUp(self):
+        self.model = load_defaults({})
+
+    def day(self, use, weekday, number=100):
+        return [hourly(dict(arrivalsByUse={use: number}), self.model, weekday, h) for h in range(24)]
+
+    def test_every_printed_curve_adds_up_to_a_day(self):
+        patterns = json.loads(DEFAULTS.read_text())["patterns"]
+        self.assertEqual(set(patterns), set(USES))
+        for use, pattern in patterns.items():
+            for part in (pattern, pattern.get("weekend", pattern)):
+                for key in ("arrivals", "departures"):
+                    self.assertEqual(len(part[key]), 24)
+                    self.assertAlmostEqual(sum(part[key]), 100, places=6, msg=(use, key))
+
+    def test_a_week_averages_the_daily_number_and_every_car_leaves(self):
+        for use in USES:
+            days = [self.day(use, weekday) for weekday in range(7)]
+            self.assertAlmostEqual(sum(a for day in days for a, _ in day), 700, delta=0.5, msg=use)
+            for day in days:
+                self.assertAlmostEqual(sum(a for a, _ in day), sum(d for _, d in day), delta=0.05, msg=use)
+
+    def test_no_car_park_holds_more_cars_than_spaces(self):
+        """The turnover of a space and the hours of its use have to fit together."""
+        for use in USES:
+            for weekday in (0, 5, 6):
+                standing, low, high = 0, 0, 0
+                for arrived, left in self.day(use, weekday, self.model["rates"][use]["perSpace"]):
+                    standing += arrived - left
+                    low, high = min(low, standing), max(high, standing)
+                self.assertLessEqual(high - low, 1, (use, weekday))
+
+    def test_each_kind_of_place_has_its_own_day(self):
+        def total(use, weekday, first, last, side=0):
+            return sum(row[side] for row in self.day(use, weekday)[first:last])
+
+        self.assertGreater(total("work", 0, 6, 12), 2 * total("work", 0, 12, 20))  # fills in the morning
+        self.assertGreater(total("work", 0, 15, 20, 1), total("work", 0, 6, 12, 1))  # empties in the evening
+        self.assertGreater(total("housing", 0, 6, 10, 1), total("housing", 0, 6, 10) * 3)
+        self.assertGreater(total("housing", 0, 16, 20), total("housing", 0, 16, 20, 1) * 1.5)
+        self.assertGreater(total("shop", 5, 12, 17), total("shop", 0, 12, 17))  # a Saturday afternoon
+        self.assertGreater(min(a for a, _ in self.day("hotel", 0)), 0)  # a trickle all day
+        self.assertLess(max(a for a, _ in self.day("hotel", 0)), 10)
+
+    def test_a_mixed_site_adds_the_hours_of_its_uses(self):
+        mixed = hourly(dict(arrivalsByUse=dict(work=60, housing=40)), self.model, 1, 8)
+        parts = self.day("work", 1, 60)[8], self.day("housing", 1, 40)[8]
+        self.assertAlmostEqual(mixed[0], parts[0][0] + parts[1][0])
+        self.assertAlmostEqual(mixed[1], parts[0][1] + parts[1][1])
+
+    def test_a_city_curve_is_scaled_and_drops_the_generic_weekend(self):
+        change = dict(arrivals=[0] * 12 + [5] + [0] * 11, departures=[0] * 13 + [7] + [0] * 10, week=[2, 2, 2])
+        self.model = load_defaults(dict(defaults=dict(patterns=dict(shop=change))))
+        self.assertEqual((self.day("shop", 0)[12], self.day("shop", 6)[13]), ((100, 0), (0, 100)))
+        self.assertEqual(self.model["patterns"]["shop"]["status"], "City")
+
+
 class ReviewTests(unittest.TestCase):
+    def test_uses_share_the_arrivals_after_reductions_and_the_cap(self):
+        sites = {s["ways"][0]: s for s in self.network()["accessSites"]["sites"]}
+        for site in sites.values():
+            self.assertAlmostEqual(sum(site["arrivalsByUse"].values()), site["arrivalsPerDay"], delta=0.1)
+        self.assertEqual((sites[12]["arrivalsByUse"], sites[11]["arrivalsByUse"]), ({"shop": 300}, {"public": 1}))
+
+    def test_hours_of_one_site(self):
+        network = self.network()
+        text = hours_text(review(network, way=13), network["accessSites"]["defaults"])
+        self.assertEqual(len(text.splitlines()), 28)
+        self.assertRegex(text.splitlines()[-1], r"^day +21\.\d / +21\.\d")
+
     def network(self, **options):
         """Way 10 has flats, 11 nothing, 12 an overstated tower, 13 an office car park with a mapped capacity."""
         lanes = DRIVEWAY + both(11, 1, 21, (200, 500), (200, 440)) + both(12, 3, 22, (600, 500), (600, 560))

@@ -14,6 +14,9 @@ arrivals of an average day:
    car park gets no fewer than its floor area gives.
 5. `fallback`: nothing is known.
 
+The day of a site follows the patterns of its uses: `hourly` gives the arrivals and departures of any hour of the week.
+Both add up to the same number over a day, so the cars standing on a site follow from them.
+
 An emergency access gets none. The rates and guesses live in access_demand.json. Each site lists the assumptions
 behind its number, so a review can find every site that rests on one of them. The numbers are estimates of a typical
 day, never an observation.
@@ -73,11 +76,55 @@ def _positive(value, where, zero=True):
     return value
 
 
+def _curve(values, where):
+    if not isinstance(values, list) or len(values) != 24:
+        raise ValueError(f"{where} needs 24 hourly values")
+    total = sum(_positive(v, where) for v in values)
+    if not total:
+        raise ValueError(f"{where} must not be all zero")
+    return [round(v * 100 / total, 4) for v in values]
+
+
+def _read_patterns(patterns, changes):
+    """The patterns with the city's replacements, each curve scaled to 100% and each week to an average of 1."""
+    for use, change in changes.items():
+        if use not in patterns or set(change) - {"arrivals", "departures", "weekend", "week", "basis"}:
+            raise ValueError(f"access_sites.defaults.patterns.{use} is not a known use with known keys")
+        if ("arrivals" in change) != ("departures" in change):
+            raise ValueError(f"access_sites.defaults.patterns.{use} needs arrivals and departures together")
+        if "arrivals" in change:
+            patterns[use].pop("weekend", None)  # the generic weekend does not belong to the city's own days
+        patterns[use].update({"basis": "City profile"} | change, status="City")
+    for use, pattern in patterns.items():
+        where = f"access_sites.defaults.patterns.{use}"
+        for part, name in ((pattern, where), (pattern.get("weekend"), f"{where}.weekend")):
+            if part is not None:
+                for key in ("arrivals", "departures"):
+                    part[key] = _curve(part.get(key), f"{name}.{key}")
+        week = pattern["week"]
+        if not isinstance(week, list) or len(week) != 3 or not sum(_positive(v, f"{where}.week") for v in week):
+            raise ValueError(f"{where}.week needs the level of a working day, a Saturday and a Sunday")
+        mean = (5 * week[0] + week[1] + week[2]) / 7
+        pattern["week"] = [round(v / mean, 4) for v in week]
+
+
+def hourly(site, model, weekday, hour):
+    """Arrivals and departures of a site in one hour. `weekday` counts from Monday, 0, as the weekly city demand does."""
+    arrivals = departures = 0.0
+    for use, number in site["arrivalsByUse"].items():
+        pattern = model["patterns"][use]
+        curves = pattern.get("weekend", pattern) if weekday >= 5 else pattern
+        level = number * pattern["week"][max(0, weekday - 4)] / 100
+        arrivals += level * curves["arrivals"][hour]
+        departures += level * curves["departures"][hour]
+    return arrivals, departures
+
+
 def load_defaults(settings):
     """The generic values with the city's replacements, which are marked as the city's own."""
     model = json.loads(DEFAULTS.read_text())
     changes = settings.get("defaults", {})
-    if unknown := set(changes) - {"rates", "values"}:
+    if unknown := set(changes) - {"rates", "values", "patterns"}:
         raise ValueError(f"access_sites.defaults has unknown keys: {', '.join(sorted(unknown))}")
     for use, rate in changes.get("rates", {}).items():
         if use not in model["rates"] or set(rate) - {"perSpace", "per100M2", "basis"}:
@@ -90,6 +137,7 @@ def load_defaults(settings):
             raise ValueError(f"access_sites.defaults.values has an unknown key: {key}")
         _positive(value, f"access_sites.defaults.values.{key}", zero=key not in {"areaPerSpaceM2", "storeyM"})
         model["values"][key] = dict(value=value, status="City", basis="City profile")
+    _read_patterns(model["patterns"], changes.get("patterns", {}))
     return model
 
 
@@ -323,7 +371,7 @@ def compile_sites(bbox, lanes, buildings, parking, *, services=None, tags=None, 
         uses = _shares(area)
         if not uses and "drive-through" in kinds:
             uses = {"shop": 1.0}
-        capped = False
+        capped, by = False, {}
         if row := stated.get(site_id):
             rule, status, arrivals = "city", "City", row["arrivals_per_day"]
             uses = _shares(row.get("uses", {})) or uses
@@ -335,31 +383,34 @@ def compile_sites(bbox, lanes, buildings, parking, *, services=None, tags=None, 
                 uses = {"public": 1.0}
                 assumptions.add("unknown-use-as-public")
             rule, status = ("parking-area", "Estimated") if guessed else ("parking-capacity", "Derived")
-            by_space = {use: spaces * share * rates[use]["perSpace"] for use, share in uses.items()}
+            by = {use: spaces * share * rates[use]["perSpace"] for use, share in uses.items()}
             if "use-of-neighbours" not in assumptions:
                 for use in DROP_OFF_USES & set(uses) & set(area):
                     at_the_door = area[use] / 100 * rates[use]["per100M2"]
-                    if at_the_door > by_space[use]:
-                        by_space[use] = at_the_door
+                    if at_the_door > by[use]:
+                        by[use] = at_the_door
                         assumptions.add("drop-off-by-floor-area")
-            arrivals = sum(by_space.values())
+            arrivals = sum(by.values())
             if guessed:
                 assumptions.add("areaPerSpaceM2")
             if assumptions and status == "Derived":
                 status = "Estimated"
         elif area:
             rule, status = "buildings", "Estimated"
-            by_rate = {use: m2 / 100 * rates[use]["per100M2"] for use, m2 in area.items()}
+            by = {use: m2 / 100 * rates[use]["per100M2"] for use, m2 in area.items()}
             if not unsized and set(area) - DROP_OFF_USES:
-                by_rate = {use: n if use in DROP_OFF_USES else n * values["noParkingFactor"] for use, n in by_rate.items()}
+                by = {use: n if use in DROP_OFF_USES else n * values["noParkingFactor"] for use, n in by.items()}
                 assumptions.add("noParkingFactor")
-            arrivals = sum(by_rate.values())
+            arrivals = sum(by.values())
             if arrivals > values["buildingsCapPerDay"]:
                 arrivals, capped = values["buildingsCapPerDay"], True
                 assumptions.add("buildingsCapPerDay")
         else:
             rule, status, arrivals = "fallback", "Synthetic", values["fallbackPerDay"]
             assumptions = {"fallbackPerDay"}
+        # What each use brings, for its hours. A site nobody describes gets the daytime visits of `public`.
+        by = by or {use: share * arrivals for use, share in (uses or {"public": 1}).items()}
+        scale = arrivals / (sum(by.values()) or 1)
         site = dict(
             id=site_id,
             ways=ways,
@@ -368,6 +419,7 @@ def compile_sites(bbox, lanes, buildings, parking, *, services=None, tags=None, 
             status=status,
             arrivalsPerDay=round(arrivals, 1),
             uses={use: round(share, 3) for use, share in uses.items()},
+            arrivalsByUse={use: round(by[use] * scale, 2) for use in USES if by.get(use)},
             assumptions=sorted(assumptions),
         )
         if spaces:
@@ -489,4 +541,16 @@ def review_text(found):
         lines.append(f"{s['arrivalsPerDay']:>8g}/day  " + "  |  ".join(parts))
     if lost := found["report"]["parkingWithoutSite"]:
         lines += ["", f"Car parks no access road reaches ({len(lost)})", *(f"  {key}" for key in lost)]
+    return "\n".join(lines)
+
+
+def hours_text(found, model):
+    """Arrivals and departures of each site by hour, on a working day, a Saturday and a Sunday."""
+    lines = []
+    for s in found["sites"]:
+        lines += ["", f"{s['id']}  |  {s['rule']}  |  arrivals / departures by hour", f"{'':7}{'Mon-Fri':>15}{'Sat':>15}{'Sun':>15}"]
+        table = [[hourly(s, model, day, hour) for day in (0, 5, 6)] for hour in range(24)]
+        for hour, row in enumerate(table):
+            lines.append(f"{hour:02}-{hour + 1:02}  " + "".join(f"{a:7.1f} /{d:6.1f}" for a, d in row))
+        lines.append("day    " + "".join(f"{sum(r[i][0] for r in table):7.1f} /{sum(r[i][1] for r in table):6.1f}" for i in range(3)))
     return "\n".join(lines)

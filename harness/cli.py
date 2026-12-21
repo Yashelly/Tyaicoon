@@ -342,6 +342,7 @@ def main():
             sub.add_argument("--assumption", help="Only sites resting on this assumption, for example noParkingFactor.")
             sub.add_argument("--way", type=int, help="Only the sites of this OSM way.")
             sub.add_argument("--json", action="store_true", help="Print every field as JSON.")
+            sub.add_argument("--hours", action="store_true", help="With --way, add arrivals and departures by hour.")
         if command == "water":
             for role in ("surface", "channel"):
                 sub.add_argument(f"--expect-{role}", action="append", default=[], metavar="TYPE",
@@ -422,12 +423,17 @@ def main():
                 found = access_only_exits(traffic["lanes"], traffic["movements"])
                 print(json.dumps(dict(count=len(found), lanes=found), indent=2))
             elif args.command == "minor-roads":
-                from .access_sites import review, review_text
+                from .access_sites import hours_text, review, review_text
+
+                if args.hours and (args.way is None or args.json):
+                    raise ValueError("--hours needs --way, and does not combine with --json")
 
                 ref = json.loads(path.read_text()).get("trafficNetwork")
                 network = json.loads((path.parent / ref["file"]).read_text()) if ref else {}
                 found = review(network, rule=args.rule, assumption=args.assumption, way=args.way)
                 print(json.dumps(found, indent=2, ensure_ascii=False) if args.json else review_text(found))
+                if args.hours:
+                    print(hours_text(found, network["accessSites"]["defaults"]))
             elif args.command == "export-tiles":
                 export(path, args.out, args.city)
             elif args.command == "package":
