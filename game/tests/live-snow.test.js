@@ -26,7 +26,14 @@ test('snow groups: the depth, the share of ground covered and an explicit zero',
   assert.deepEqual(snowGroup('46003'), {depth: 3, cover: 0.75, state: 'snow', group: '46003'});
   assert.deepEqual(snowGroup('4/015'), {depth: 15, cover: 1, state: 'snow', group: '4/015'});
   assert.deepEqual(snowGroup('4/998'), {depth: null, cover: 0.5, state: 'snow', group: '4/998'});
-  assert.deepEqual(snowGroup('40997'), {depth: 0, cover: 0.25, state: 'snow', group: '40997'});
+  // Without a state the depth decides (snow-depth.js): under 0.5 cm is clear, then a ramp to full cover at 5 cm.
+  assert.deepEqual(snowGroup('40997'), {depth: 0, cover: 0, state: 'clear', group: '40997'});
+  assert.deepEqual(snowGroup('4/001'), {depth: 1, cover: 0.25 + 0.75 / 9, state: 'snow', group: '4/001'});
+  assert.equal(snowGroup('40003').cover, 0.25 + 0.75 * 2.5 / 4.5);
+  assert.equal(snowGroup('4/005').cover, 1);
+  // The observed state wins over the depth.
+  assert.equal(snowGroup('41030').cover, 0.25);
+  assert.equal(snowGroup('47001').cover, 1);
   assert.deepEqual(snowGroup('31001'), {depth: 0, cover: 0, state: 'clear', group: '31001'});
   // Silent: the ground state not given, the depth not measurable or missing.
   for (const group of ['3/001', '3////', '40999', '4////', '4/999', '40///', '4/000', '21061', '5////'])

@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {coverOfDepth, SNOW_FIRST_COVER, SNOW_FULL_CM, SNOW_TRACE_CM} from '../src/snow-depth.js';
 import {followSnowReports, liveSnowWanted, providers, snowRequest, snowSettings, validReading} from '../src/snow-report.js';
 import {clearWeather, setDefaultWeather, setWeather, weather, weatherReport} from '../src/weather.js';
 
@@ -145,8 +146,13 @@ test('open-meteo: modelled depth gives the cover, an explicit zero clears, anyth
   assert.deepEqual(read('snow'), {provider: 'open-meteo', lat: 50, lon: 10, time: Date.UTC(2026, 0, 20, 14, 45) / 1000,
     depth: 12, cover: 1, state: 'snow', modelled: true, source: 'https://open-meteo.com/',
     attribution: 'Weather data by Open-Meteo.com'});
-  assert.equal(read('trace').cover, 0.25);
+  // 0.3 cm is under the ramp: clear, the depth kept.
+  assert.equal(read('trace').cover, 0);
+  assert.equal(read('trace').state, 'clear');
   assert.equal(read('trace').depth, 0.3);
+  assert.equal(read('thin').depth, 2);
+  assert.equal(read('thin').cover, 0.5);
+  assert.equal(read('thin').state, 'snow');
   assert.equal(read('clear').cover, 0);
   assert.equal(read('clear').state, 'clear');
   for (const name of ['missing', 'feet', 'error']) assert.equal(read(name), null, name);
@@ -166,4 +172,10 @@ test('open-meteo: the same follower applies the reading and falls back to the ca
   feed.stop();
   assert.equal(weather.snow, 0.6);
   assert.ok(Object.keys(providers).includes('synop'));
+});
+
+test('the depth ramp: nothing under 0.5 cm, a quarter from there, rising to the whole ground at 5 cm', () => {
+  assert.deepEqual([SNOW_TRACE_CM, SNOW_FIRST_COVER, SNOW_FULL_CM], [0.5, 0.25, 5]);
+  for (const [depth, cover] of [[0, 0], [0.49, 0], [0.5, 0.25], [2, 0.5], [2.75, 0.625], [5, 1], [80, 1], [NaN, 0], [-1, 0]])
+    assert.equal(coverOfDepth(depth), cover, String(depth));
 });

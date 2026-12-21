@@ -14,7 +14,7 @@ the snow cover state E' and depth sss in cm.
 | 00104 | 12 UTC only: `41998`, cover under half, not continuous | snow, a quarter of the ground |
 | 00105 | 06 UTC `47010`, corrected (`CCA`) to `47012` in a later file | snow, 12 cm |
 | 00106 | 12 UTC silent, 06 UTC `48005` | snow, 5 cm, from 06 UTC |
-| 00107 | 06 UTC in a bulletin with wind in knots (day 20 + 50): `40997` | under 0.5 cm, a quarter of the ground |
+| 00107 | 06 UTC in a bulletin with wind in knots (day 20 + 50): `40997` | under 0.5 cm without a state: clear |
 | 00108 | `NIL` | missing |
 | 00109 | `55042 20000 30123 40999`: radiation groups after the 5 group | silent |
 | 00110 | 12 UTC on the 19th, received late: `47030` | stale (27 hours old) |

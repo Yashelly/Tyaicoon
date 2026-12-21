@@ -7,7 +7,8 @@ with made-up values for a fictional point, used by `game/tests/snow-report.test.
 | File | Content | Expected |
 |---|---|---|
 | `snow.json` | 0.12 m | snow, 12 cm, all ground covered |
-| `trace.json` | 0.003 m | snow, 0.3 cm, a quarter of the ground |
+| `thin.json` | 0.02 m | snow, 2 cm, half the ground (on the depth ramp) |
+| `trace.json` | 0.003 m | 0.3 cm, under the ramp: clear |
 | `clear.json` | 0.00 m | explicit zero: clears the snow |
 | `missing.json` | `null` | no reading: the calendar |
 | `feet.json` | a unit other than metres | no reading |

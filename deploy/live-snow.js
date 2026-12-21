@@ -24,31 +24,30 @@
 // the SYNOP group read. A station's status is "snow", "clear", "silent" (reports, none about snow), "stale" (only
 // reports older than the window) or "missing" (none in the files read).
 
+import {coverOfDepth} from '../game/src/snow-depth.js';
+
 export const FEED = 'https://opendata.dwd.de/weather/weather_reports/synoptic/international/';
 export const ATTRIBUTION = 'Snow cover: Deutscher Wetterdienst (DWD), SYNOP reports, CC BY 4.0';
 
 // The share of ground covered, from the state of the ground with snow (WMO code table 0975): 1 and 5 less than half,
-// 2 and 6 at least half but not all, 3, 4 and 7-9 all of it. 0 (mostly ice) and "/" leave the cover to the depth.
+// 2 and 6 at least half but not all, 3, 4 and 7-9 all of it. 0 (mostly ice) and "/" leave the cover to the depth
+// (coverOfDepth, game/src/snow-depth.js).
 const COVER = {1: 0.25, 2: 0.75, 3: 1, 4: 1, 5: 0.25, 6: 0.75, 7: 1, 8: 1, 9: 1};
 
 // One group of section 3 -> {depth, cover, state, group}, or null when it says nothing about the snow on the ground.
 // Depth (code table 3889): 001-996 cm, 997 less than 0.5 cm, 998 cover not continuous, 999 measurement impossible.
+// A depth whose cover comes out as 0 (less than 0.5 cm without a state) is a clear reading.
 export function snowGroup(group) {
   if (!/^[34][0-9/]{4}$/.test(group)) return null;
   const state = group[1];
   if (group[0] === '3') return /\d/.test(state) ? {depth: 0, cover: 0, state: 'clear', group} : null;
   const code = /^\d{3}$/.test(group.slice(2)) ? Number(group.slice(2)) : null;
   let depth = null, cover = COVER[state] ?? null;
-  if (code >= 1 && code <= 996) {
-    depth = code;
-    cover ??= 1;
-  } else if (code === 997) {
-    depth = 0;
-    cover ??= 0.25;
-  } else if (code === 998) {
-    cover ??= 0.5;
-  }
-  return cover === null ? null : {depth, cover, state: 'snow', group};
+  if (code >= 1 && code <= 996) depth = code;
+  else if (code === 997) depth = 0;
+  else if (code === 998) cover ??= 0.5;
+  if (depth !== null) cover ??= coverOfDepth(depth);
+  return cover === null ? null : {depth, cover, state: cover > 0 ? 'snow' : 'clear', group};
 }
 
 // The snow said by one report (its groups after the station number), or null. Section 3 follows "333" and keeps its

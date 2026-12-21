@@ -51,12 +51,25 @@ An answer, with illustrative values:
 | `reading` | `null` when no station has a valid reading: the viewer keeps the calendar |
 | `reading.station`, `.time` | the WMO station that gave it and the observation time (Unix seconds) |
 | `reading.cover` | the share of the ground covered, 0–1; the viewer's snow amount |
-| `reading.depth` | centimetres; 0 for an explicit zero or less than 0.5 cm, `null` where only the cover is known |
-| `reading.state` | `snow` or `clear` (explicit zero) |
+| `reading.depth` | centimetres; 0 for ground without snow or less than 0.5 cm, `null` where only the cover is known |
+| `reading.state` | `snow`, or `clear` for an explicit zero: ground without snow, or under 0.5 cm without a state |
 | `reading.group`, `.source`, `.attribution` | the SYNOP group read, the file it came from and the licence line |
 | `stations[].status` | `snow`, `clear`, `silent` (reports, none about snow), `stale` (only reports older than the window) or `missing` |
 
-The cover comes from E': a quarter for less than half the ground (1 and 5), three quarters for at least half (2 and 6) and all of it for 3, 4 and 7–9. Where E' is missing or 0, the depth decides: 1 cm or more covers all of it, a cover that is not continuous half and less than 0.5 cm a quarter.
+The cover comes from E': a quarter for less than half the ground (1 and 5), three quarters for at least half (2 and 6) and all of it for 3, 4 and 7–9. Where E' is missing or 0, the depth decides through the depth ramp below. A cover reported as not continuous (998) without a state is half. The observed state always wins over the depth.
+
+### From depth to cover
+
+A thin layer lies in patches, and a modelled one even more so: 1–2 cm in a model is usually patchy snow outside. Where nothing but a depth tells how much ground is white, [`snow-depth.js`](../game/src/snow-depth.js) ramps the cover:
+
+| Depth | Cover |
+|---|---|
+| under 0.5 cm (`SNOW_TRACE_CM`) | 0, a clear reading |
+| 0.5 cm | 0.25 (`SNOW_FIRST_COVER`) |
+| 0.5–5 cm | rising linearly, e.g. 0.5 at 2 cm |
+| 5 cm (`SNOW_FULL_CM`) or more | 1 |
+
+The ramp is used for all of Open-Meteo's readings, and for SYNOP only where the state E' is missing or 0 (ground mostly covered with ice).
 
 Settings, all optional: `FEED` (another directory in the same text format), `ATTRIBUTION`, `CACHE`, `ORIGINS`, `STATIONS` and `HOURS` (used when a request names none), `TERMS`, `SLOT` and `MAX_FILES`. A city with another source of snow observations writes the same JSON.
 
@@ -71,7 +84,7 @@ Settings, all optional: `FEED` (another directory in the same text format), `ATT
  "current": {"time": "2026-12-21T18:30", "interval": 900, "snow_depth": 0.00}}
 ```
 
-A depth of 0 is an explicit zero. Above 0, 1 cm or more covers all the ground and less covers a quarter of it. A missing value, another unit or an error is no reading.
+The [depth ramp](#from-depth-to-cover) gives the cover. A depth under 0.5 cm, including 0, is an explicit zero. A missing value, another unit or an error is no reading.
 
 The [terms](https://open-meteo.com/en/terms) allow the free API for non-commercial use only, under 10,000 calls a day, 5,000 an hour and 600 a minute. Those limits apply to each viewer, because the browser makes the call. At the default interval a viewer makes 48 calls a day. Commercial sites need an API key and the customer endpoint, which can be set as `url`. The data is licensed under [CC BY 4.0](https://open-meteo.com/en/licence). A link to Open-Meteo must stand next to where the data is shown. The default attribution, "Weather data by Open-Meteo.com" linked to https://open-meteo.com/, goes into the credits.
 
@@ -107,4 +120,4 @@ Pick stations near the city with the SYNOP station list ([WMO OSCAR/Surface](htt
 - It holds only while the clock is live, which is the default on opening. A clock moved to another hour or day shows the calendar until **Now** is pressed.
 - Pinned views keep the calendar: `?season=`, `?snow=`, `?date=`, `?time=`, screenshots (`?shots=1`), benchmarks and survey mode. `?weather=calendar` turns the live reading off.
 
-The offline tests use synthetic bulletins in DWD's layout, `game/tests/fixtures/synop-snow/`: an explicit zero, snow, a missing, silent and stale station, a correction, wind in knots and radiation groups that look like snow groups. Synthetic Open-Meteo answers in `game/tests/fixtures/open-meteo-snow/` cover snow, a trace, an explicit zero, a missing value, another unit and an error.
+The offline tests use synthetic bulletins in DWD's layout, `game/tests/fixtures/synop-snow/`: an explicit zero, snow, a missing, silent and stale station, a correction, wind in knots and radiation groups that look like snow groups. Synthetic Open-Meteo answers in `game/tests/fixtures/open-meteo-snow/` cover snow, a thin layer on the ramp, a trace, an explicit zero, a missing value, another unit and an error.

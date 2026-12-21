@@ -4,11 +4,10 @@
 // provider unreachable, the calendar's snow stands.
 import {clearWeather, setWeather} from './weather.js';
 import {fixedView} from './season.js';
+import {coverOfDepth} from './snow-depth.js';
 
 const MIN_INTERVAL = 300;
 
-// The share of the ground covered for a depth in cm: 1 cm or more covers it all, less a quarter, 0 is clear.
-export const coverOfDepth = depth => depth >= 1 ? 1 : depth > 0 ? 0.25 : 0;
 
 // A provider turns the city's settings into a request and the answer into a reading
 // {time, depth, cover, state, source, ...}, or null when the answer says nothing about snow on the ground.
@@ -55,9 +54,9 @@ export const providers = {
       if (answer?.current_units?.snow_depth !== 'm' || !Number.isFinite(metres) || metres < 0) return null;
       const time = /^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(at ?? '') ? Date.parse(at + 'Z') / 1000 : NaN;
       if (!Number.isFinite(time)) return null;
-      const depth = Math.round(metres * 1000) / 10;
+      const depth = Math.round(metres * 1000) / 10, cover = coverOfDepth(depth);
       return {provider: 'open-meteo', lat: answer.latitude, lon: answer.longitude, time, depth,
-        cover: coverOfDepth(depth), state: depth > 0 ? 'snow' : 'clear', modelled: true,
+        cover, state: cover > 0 ? 'snow' : 'clear', modelled: true,
         source: settings.source, attribution: settings.attribution};
     },
   },
