@@ -336,6 +336,14 @@ export function mappedColor(value) {
   return null;
 }
 
+// A flat roof can have a sampled colour without a roof plan or a mapped finish.
+export function derivedRoofColor({fabric, finish, roof_plan}) {
+  const color = fabric?.roof_color;
+  if (typeof color !== 'string' || fabric.roof !== 'flat' || roof_plan != null
+      || finish?.roof_color != null || finish?.roof_material != null) return null;
+  return /^#[0-9a-f]{6}$/i.test(color) ? color.toLowerCase() : null;
+}
+
 const facadeKey = (family, wall, finish) => finish ? family + wall + '/' + finish : family + wall;
 
 // One texture array per surface: layer i of the facade array is the i-th distinct family, wall colour and finish,

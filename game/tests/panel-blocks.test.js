@@ -14,12 +14,12 @@ const survey = Array.from({length:9}, (_,i) => i * 7.25);
 const splitRectangle = [...survey.map(x => [x,0]), ...survey.map(x => [58-x,12])];
 const families = Object.keys(panelBays);
 const originalDesigns = families.filter(family => family !== 'panel-renovated');
-function build(family, coords = rectangle, {gable_color, balcony_color, entrance_color, finish, vacant_treatment, id = 'slab-1', ...options} = {}, floors = 5, holes = [], wall_color = '#c4c0b9') {
+function build(family, coords = rectangle, {gable_color, balcony_color, entrance_color, roof_color, roof_plan, finish, vacant_treatment, id = 'slab-1', ...options} = {}, floors = 5, holes = [], wall_color = '#c4c0b9') {
   const ring = data => data.map(p => new THREE.Vector2(...p));
   const footprint = new THREE.Shape(ring(coords));
   for (const hole of holes) footprint.holes.push(new THREE.Path(ring(hole)));
-  const properties = {height_m: floors * 2.85, floors, finish, vacant_treatment,
-    fabric: {family, wall_color, gable_color, balcony_color, entrance_color, roof: 'flat'}};
+  const properties = {height_m: floors * 2.85, floors, finish, roof_plan, vacant_treatment,
+    fabric: {family, wall_color, gable_color, balcony_color, entrance_color, roof_color, roof: 'flat'}};
   const out = {positions: [], uvs: [], colors: []};
   const part = appendOrdinaryBuilding({id, properties}, footprint, 0, () => 0, out, [0,0], options);
   const walls = [];
@@ -199,6 +199,31 @@ test('end paint respects mapped colour and only applies to detailed panel ends',
   }
   for (const invalid of ['#abc', 'red', {}, ['#123456']]) {
     assert.deepEqual(build('panel-loggia', rectangle, {gable_color:invalid}), build('panel-loggia'));
+  }
+});
+
+test('a sampled roof tint changes just the flat deck, keeping the plant and eaves at each detail level', () => {
+  const roof_color = '#5B646D';
+  const linear = new THREE.Color(roof_color).toArray();
+  for (const family of families) for (const options of [{}, {dropBelow:.5}, {dropBelow:1, roofGrid:4}]) {
+    const plain = build(family, rectangle, options);
+    const tinted = build(family, rectangle, {...options, roof_color});
+    const first = plain.part.surfaceStart * 3;
+    // Two triangles cover the rectangle. All later vertices belong to the rooftop equipment.
+    assert.ok(plain.colors.length > first + 18);
+    for (let i = first; i < first + 18; i += 3) plain.colors.splice(i, 3, ...linear);
+    assert.deepEqual(tinted, plain);
+  }
+});
+
+test('derived roof colour neither overwrites roof evidence nor accepts CSS shorthands and names', () => {
+  const draw = opts => build('panel-tower', rectangle, opts);
+  for (const roof_color of ['#ddd', 'grey', '#aabbccff', '529200', '#12345z', 12345, ['#abcdef']]) {
+    assert.deepEqual(draw({roof_color}), draw({}));
+  }
+  for (const opts of [{roof_plan:{color:'#fedcba'}}, {roof_plan:{runs:[]}},
+                      {finish:{roof_color:'white'}}, {finish:{roof_material:'metal'}}]) {
+    assert.deepEqual(draw({...opts, roof_color:'#13579b'}), draw(opts));
   }
 });
 

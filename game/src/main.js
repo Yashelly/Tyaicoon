@@ -17,7 +17,7 @@ import {setBuildingTime} from './building-light.js';
 import {createNightStructures} from './night-structures.js';
 import {createHemisphere, setupSkyLight} from './sky-light.js';
 import {platformPicker} from './transport-stops.js';
-import {facadeName, factRows} from './fabric-materials.js';
+import {derivedRoofColor, facadeName, factRows} from './fabric-materials.js';
 import {entryColors} from './building-fabric.js';
 import * as THREE from 'three';
 import { createCameraRig } from './camera-rig.js';
@@ -597,6 +597,11 @@ function updateInspection(feature, sources, modeledRoof, architecture, partial =
       row('Mapped wall material', properties.finish.wall_material);
       row('Mapped roof material', properties.finish.roof_material);
       row('Finish source', knownSource(properties.finish.source));
+    }
+    const derivedRoof = derivedRoofColor(properties);
+    if (derivedRoof) {
+      row('Derived roof color', derivedRoof);
+      if (properties.fabric.roof_colour_reference) row('Roof color source', sourceNode(properties.fabric.roof_colour_reference));
     }
     if (!properties.roof_shape) row('Roof model', properties.fabric.roof + ' (estimated from building family)');
   }

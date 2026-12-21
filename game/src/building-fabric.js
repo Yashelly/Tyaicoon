@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import {panelBlock, panelBays} from './panel-blocks.js';
 import {dormantFacadeTint} from './visible-ruins.js';
-import {mappedColor, renderedTones, wallOf} from './fabric-materials.js';
+import {derivedRoofColor, mappedColor, renderedTones, wallOf} from './fabric-materials.js';
 import {fabricRoof} from './fabric-roofs.js';
 import {entryIndexAt, entryTriangles} from './feature-ranges.js';
 import {weldEntries, simplifyEntries, simplifierReady} from './geometry-optimize.js';
@@ -45,7 +45,8 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
   const roofFinish = plan?.finish ?? (finish.roof_material === 'roof_tiles' ? 'tile' : finish.roof_material ? 'metal'
     : fabric.roof_finish ?? (flat ? 'felt' : (family === 'academic-court' || ['plaster', 'brick', 'shopfront'].includes(family) && (seed >>> 12) % 6) ? 'tile' : 'metal'));
   const palette = roofFinish === 'felt' ? felt : roofFinish === 'tile' ? tile : sheet;
-  const roofColor = new THREE.Color(mappedColor(finish.roof_color) ?? plan?.color ?? palette[(seed >>> 8) % palette.length]);
+  const roofColor = new THREE.Color(mappedColor(finish.roof_color) ?? plan?.color
+    ?? derivedRoofColor(feature.properties) ?? palette[(seed >>> 8) % palette.length]);
   // A rendered block's parapet and eave band are a near-neutral cap tone and its plinth a muted grey-brown, both
   // derived from the wall (renderedTones). The bands sample the wall texture at its corner and multiply it by their
   // vertex colour, so the colour is the tone divided by the wall, which makes the tone the colour that is seen.

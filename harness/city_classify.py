@@ -91,6 +91,11 @@ def roof_color(props, family, roof, identifier):
         return to_hex(mapped), kind, "Observed"
     if plan.get("color"):
         return to_hex(plan["color"]), kind, "Derived"
+    if (roof == "flat" and props.get("roof_plan") is None
+            and finish.get("roof_color") is None and finish.get("roof_material") is None):
+        chosen = mapped_color((props.get("fabric") or {}).get("roof_color"))
+        if chosen and chosen.startswith("#"):
+            return chosen, kind, "Derived"
     return palette[(seed >> 8) % len(palette)], kind, "Synthetic"
 
 

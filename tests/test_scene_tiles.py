@@ -385,6 +385,21 @@ class VariantLook(unittest.TestCase):
         self.assertEqual(rest["properties"]["fabric"], dict(context="mixed", rule="variant-row"))
         self.assertEqual(tiles.merge_feature(render, rest), feature)
 
+    def test_sampled_roof_colour_renders_but_its_source_stays_in_the_inspection_record(self):
+        reference = dict(name="Test orthophoto", url="https://example.org/roof")
+        fabric = dict(family="panel", roof="flat", roof_color="#5b646d")
+        feature = dict(id="way/3", properties=dict(fabric=dict(fabric, roof_colour_reference=reference)))
+        render, rest = tiles.split_feature("buildings", feature)
+        self.assertEqual(render["properties"]["fabric"], fabric)
+        self.assertEqual(rest["properties"]["fabric"], dict(roof_colour_reference=reference))
+        self.assertEqual(tiles.merge_feature(render, rest), feature)
+
+        feature["properties"]["roof_plan"] = {"evidence": "Reviewed separately"}
+        render, rest = tiles.split_feature("buildings", feature)
+        self.assertNotIn("roof_color", render["properties"]["fabric"])
+        self.assertNotIn("roof_plan", render["properties"])
+        self.assertEqual(tiles.merge_feature(render, rest), feature)
+
     def test_panel_finishes_reach_the_renderer_without_changing_the_structural_fact(self):
         fabric = dict(family="panel-loggia", roof="flat", wall_finish="plaster",
                       wall_color="#e6ddcc", gable_color="#ad6247", balcony_color="#e5ddc8", entrance_color="#d2a856")
