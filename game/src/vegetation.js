@@ -441,21 +441,53 @@ function grow(mesh, tp, state, count) {
 // Culling margin before a shown tree is dropped (hysteresis): a tree joins when its bounding sphere
 // touches the view, and leaves only when it is this far outside it.
 const KEEP_MARGIN_M = 20;
-// Large tiles already group trees by nearby source features. Keep consecutive
-// indices together so culling never changes insertion order or picking IDs.
-const BLOCK_SIZE = 64;
+// A run of adjacent feature IDs can span a whole tile. Index the source
+// slots by location once, sharing the permutation across all crown levels.
+// The instance buffers, feature IDs and LOD arrays stay in their original order.
+const _grids = new WeakMap();
+function treeGrid(trees) {
+  const cached = _grids.get(trees);
+  if (cached) return cached;
+  const n = trees.length, side = Math.min(64, Math.ceil(Math.sqrt(n / 80)));
+  let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+  for (const t of trees) {
+    x0 = Math.min(x0, t.x); x1 = Math.max(x1, t.x);
+    z0 = Math.min(z0, t.z); z1 = Math.max(z1, t.z);
+  }
+  const sx = side / (x1 - x0 || 1), sz = side / (z1 - z0 || 1);
+  const cell = t => Math.min(side - 1, Math.floor((t.x - x0) * sx)) +
+    side * Math.min(side - 1, Math.floor((t.z - z0) * sz));
+  const ends = new Uint32Array(side * side), ids = new Uint32Array(n);
+  for (const t of trees) ends[cell(t)]++;
+  let total = 0;
+  for (let i = 0; i < ends.length; i++) {
+    const count = ends[i];
+    ends[i] = total;
+    total += count;
+  }
+  for (let i = 0; i < n; i++) ids[ends[cell(trees[i])]++] = i;
+  let blocks = 0;
+  for (let i = 0; i < ends.length; i++) {
+    if (ends[i] > (blocks ? ends[blocks - 1] : 0)) ends[blocks++] = ends[i];
+  }
+  const grid = {ids, ends: ends.subarray(0, blocks)};
+  _grids.set(trees, grid);
+  return grid;
+}
+const _crossing = [];
 function blockVisibility(boxes, offset, planes) {
   const x0 = boxes[offset], y0 = boxes[offset + 1], z0 = boxes[offset + 2];
   const x1 = boxes[offset + 3], y1 = boxes[offset + 4], z1 = boxes[offset + 5];
-  let inside = 1;
+  _crossing.length = 0;
   for (let k = 0; k < planes.length; k++) {
     const {normal, constant} = planes[k], {x, y, z} = normal;
     if (x * (x < 0 ? x0 : x1) + y * (y < 0 ? y0 : y1) + z * (z < 0 ? z0 : z1) + constant < 0) return -1;
-    if (inside && x * (x < 0 ? x1 : x0) + y * (y < 0 ? y1 : y0) + z * (z < 0 ? z1 : z0) + constant < 0) inside = 0;
+    if (x * (x < 0 ? x1 : x0) + y * (y < 0 ? y1 : y0) + z * (z < 0 ? z1 : z0) + constant < 0) _crossing.push(planes[k]);
   }
-  return inside;
+  return _crossing.length ? 0 : 1;
 }
 let _touched = new Int32Array(0);
+let _changes = new Int32Array(0);
 function clearInstances(mesh) {
   const state = _state.get(mesh);
   state.inside = false;
@@ -479,7 +511,10 @@ function fill(mesh, tp, flags, planes = null, moved = true) {
   if (changed) state.active = flags?.includes(1);
   // A part created while the camera is still needs its first culling pass.
   state.version = planes ? tp.version : -1;
-  if (!state.active) return clearInstances(mesh);
+  if (!state.active) {
+    if (changed) clearInstances(mesh);
+    return;
+  }
   // A wholly visible group keeps exactly the flagged instances as the view moves.
   const inside = planes?.length === 0;
   if (inside && state.inside && !changed) return;
@@ -495,47 +530,71 @@ function fill(mesh, tp, flags, planes = null, moved = true) {
     mesh.instanceColor?.array.copyWithin(to * 3, from * 3, from * 3 + 3);
     _touched[touched++] = to;
   };
-  const leaving = [], joining = [];
+  // Two bit sets put changes back into source order before swap-removing
+  // and appending. Only changed bits need to be visited in each word.
+  const words = Math.ceil(tp.n / 32);
+  if (_changes.length < 2 * words) _changes = new Int32Array(2 * words);
+  let leaving = 0, joining = 0;
   const boxes = planes && tp.boxes;
   // Each camera has independent slots and history. Only a crossing block
   // needs individual sphere tests, including its per-tree exit margin.
   const history = boxes && (state.blocks ??= new Int8Array(boxes.length / 6));
-  const stride = boxes ? BLOCK_SIZE : tp.n;
-  for (let start = 0, block = 0; start < tp.n; start += stride, block++) {
+  const grid = boxes && tp.grid;
+  for (let start = 0, block = 0, end; start < tp.n; start = end, block++) {
+    end = grid ? grid.ends[block] : tp.n;
     const side = boxes ? blockVisibility(boxes, block * 6, planes) : 0;
     if (history) {
       if (side && side === history[block] && (side < 0 || !changed)) continue;
       history[block] = side;
     }
-    const end = Math.min(start + stride, tp.n);
-    for (let i = start; i < end; i++) {
+    const checks = side ? null : boxes ? _crossing : planes;
+    for (let j = start; j < end; j++) {
+      const i = grid ? grid.ids[j] : j;
       const shown = slot[i] >= 0;
-      let want = side >= 0 && Boolean(flags[i]);
-      if (want && !side && planes) {
+      let want = side >= 0 && flags[i] !== 0;
+      if (want && checks) {
         const x = sp[i * 4], y = sp[i * 4 + 1], z = sp[i * 4 + 2], r = sp[i * 4 + 3] + (shown ? KEEP_MARGIN_M : 0);
-        for (let k = 0; k < planes.length && want; k++) {
-          const {normal, constant} = planes[k];
+        for (let k = 0; k < checks.length && want; k++) {
+          const {normal, constant} = checks[k];
           want = normal.x * x + normal.y * y + normal.z * z + constant >= -r;
         }
       }
-      if (want !== shown) (want ? joining : leaving).push(i);
+      if (want !== shown) {
+        _changes[(want ? words : 0) + (i >>> 5)] |= 1 << (i & 31);
+        if (want) joining++;
+        else leaving++;
+      }
     }
   }
-  if (!leaving.length && !joining.length) return;
-  for (const tree of leaving) {
-    const at = slot[tree], last = count - 1;
-    if (at !== last) move(last, at);
-    slot[tree] = -1;
-    count--;
+  if (!leaving && !joining) return;
+  for (let word = 0; leaving && word < words; word++) {
+    let bits = _changes[word];
+    _changes[word] = 0;
+    while (bits) {
+      const tree = word * 32 + 31 - Math.clz32(bits & -bits);
+      bits &= bits - 1;
+      const at = slot[tree], last = count - 1;
+      if (at !== last) move(last, at);
+      slot[tree] = -1;
+      count--;
+      leaving--;
+    }
   }
-  if (count + joining.length > state.order.length) grow(mesh, tp, state, count + joining.length);
+  if (count + joining > state.order.length) grow(mesh, tp, state, count + joining);
   const matrices = mesh.instanceMatrix.array, colors = mesh.instanceColor?.array;
-  for (const tree of joining) {
-    matrices.set(tp.src.subarray(tree * 16, tree * 16 + 16), count * 16);
-    if (colors) colors.set(tp.colors.subarray(tree * 3, tree * 3 + 3), count * 3);
-    state.order[count] = tree;
-    slot[tree] = count;
-    _touched[touched++] = count++;
+  for (let word = 0; joining && word < words; word++) {
+    let bits = _changes[word + words];
+    _changes[word + words] = 0;
+    while (bits) {
+      const tree = word * 32 + 31 - Math.clz32(bits & -bits);
+      bits &= bits - 1;
+      for (let i = 0; i < 16; i++) matrices[count * 16 + i] = tp.src[tree * 16 + i];
+      if (colors) for (let i = 0; i < 3; i++) colors[count * 3 + i] = tp.colors[tree * 3 + i];
+      state.order[count] = tree;
+      slot[tree] = count;
+      _touched[touched++] = count++;
+      joining--;
+    }
   }
   mesh.count = count;
   mesh.visible = count > 0;
@@ -546,11 +605,14 @@ function fill(mesh, tp, flags, planes = null, moved = true) {
     return;
   }
   // Upload only the touched instances, merged into runs.
-  const runs = _touched.subarray(0, touched).sort();
-  for (let a = 0; a < runs.length; ) {
+  const runs = touched > 1 ? _touched.subarray(0, touched).sort() : _touched;
+  // Removing the tail only changes the draw count. A version bump without
+  // any update ranges would make Three upload the *entire* backing buffer.
+  if (!touched || runs[0] >= count) return;
+  for (let a = 0; a < touched; ) {
     let b = a;
-    // Merge runs separated by small gaps: one call re-sending a few unchanged instances is cheaper.
-    while (b + 1 < runs.length && runs[b + 1] <= runs[b] + 8) b++;
+    // Bridge at most 2 KiB of matrix data to avoid two tiny WebGL transfers.
+    while (b + 1 < touched && runs[b + 1] <= runs[b] + 32) b++;
     if (runs[a] < count) {
       const end = Math.min(runs[b], count - 1);
       mesh.instanceMatrix.addUpdateRange(runs[a] * 16, (end - runs[a] + 1) * 16);
@@ -681,15 +743,18 @@ function addPart(group, state, tp) {
   // Enclose the same rounded spheres as fill(), including trees kept just
   // outside the view. New detail and shadow parts can only widen the box.
   const bounds = new THREE.Box3();
-  // One box per 64 trees, shared by all passes. Keep full precision when
+  // One box per occupied grid cell, shared by all passes. Keep full precision when
   // adding the radius to a large coordinate at the edge of a frustum.
-  if (tp.n >= 4 * BLOCK_SIZE) tp.boxes = new Float64Array(Math.ceil(tp.n / BLOCK_SIZE) * 6);
-  const stride = tp.boxes ? BLOCK_SIZE : tp.n;
-  for (let start = 0, offset = 0; start < tp.n; start += stride, offset += 6) {
+  if (tp.n >= 160) {
+    tp.grid = treeGrid(tp.trees);
+    tp.boxes = new Float64Array(tp.grid.ends.length * 6);
+  }
+  for (let start = 0, offset = 0, end; start < tp.n; start = end, offset += 6) {
     bounds.makeEmpty();
     let radius = 0;
-    const end = Math.min(start + stride, tp.n) * 4;
-    for (let i = start * 4; i < end; i += 4) {
+    end = tp.grid ? tp.grid.ends[offset / 6] : tp.n;
+    for (let j = start; j < end; j++) {
+      const i = (tp.grid ? tp.grid.ids[j] : j) * 4;
       bounds.expandByPoint(_sphere.center.fromArray(tp.spheres, i));
       radius = Math.max(radius, tp.spheres[i + 3]);
     }
@@ -1311,10 +1376,12 @@ function* impostorLevels(group, state, cells, resources) {
       const allFar = closest > Math.max(limit, shadowReach, span / midScale + M, span / farScale - M);
       if (allFar && item.allFar) continue;
       item.allFar = allFar;
-      let changed = false;
+      // These parts share a tree list but have independent flags. A distant
+      // fade crossing does not invalidate branches, sprays or shadow slots.
+      let nearChanged = false, midChanged = false, impostorChanged = false, shadowChanged = false;
       if (allFar) {
         near.fill(0); mid.fill(0); shadow.fill(0); impostor.fill(1);
-        changed = true;
+        nearChanged = midChanged = impostorChanged = shadowChanged = true;
       } else {
         const {trees, crowns} = item;
         const checkNear = item.live && closest <= limit;
@@ -1324,21 +1391,23 @@ function* impostorLevels(group, state, cells, resources) {
             const t = trees[i], dx = t.x - eye.x, dz = t.z - eye.z;
             if (Math.abs(dx) <= limit && Math.abs(dz) <= limit) dN = Math.hypot(dx, t.y + 5 - eye.y, dz);
           }
-          const dC = scratch.fromArray(crowns, 4 * i).distanceTo(eye);
+          const dx = crowns[4 * i] - eye.x, dy = crowns[4 * i + 1] - eye.y, dz = crowns[4 * i + 2] - eye.z;
+          const dC = Math.sqrt(dx * dx + dy * dy + dz * dz);
           const pixels = crowns[4 * i + 3] * pxScale;
           const isNear = dN <= nearEnd ? 1 : 0;
           const isMid = dN >= midStart && dC <= pixels / midScale + M ? 1 : 0;
           const isImpostor = dC >= pixels / farScale - M ? 1 : 0;
           const isShadow = !isMid && !isNear && dC <= shadowReach ? 1 : 0;
-          if (near[i] !== isNear || mid[i] !== isMid || impostor[i] !== isImpostor || shadow[i] !== isShadow) changed = true;
-          near[i] = isNear;
-          mid[i] = isMid;
-          impostor[i] = isImpostor;
-          shadow[i] = isShadow;
+          if (near[i] !== isNear) { near[i] = isNear; nearChanged = true; }
+          if (mid[i] !== isMid) { mid[i] = isMid; midChanged = true; }
+          if (impostor[i] !== isImpostor) { impostor[i] = isImpostor; impostorChanged = true; }
+          if (shadow[i] !== isShadow) { shadow[i] = isShadow; shadowChanged = true; }
         }
       }
-      if (!changed) continue;
-      for (const tp of [item.distant, item.branches, item.sprays, item.impostor, item.shadow]) if (tp) touch(tp);
+      if (nearChanged && item.branches) { touch(item.branches); touch(item.sprays); }
+      if (midChanged) touch(item.distant);
+      if (impostorChanged) touch(item.impostor);
+      if (shadowChanged) touch(item.shadow);
     }
   }
   return {update, items: data};

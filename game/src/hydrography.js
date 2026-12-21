@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {subdivideTriangle} from './roofs.js';
 import {weather} from './weather.js';
+import {bankSections} from './city-ranges.js';
 
 export function pointInRings(x, y, rings) {
   let inside = false;
@@ -142,7 +143,7 @@ function* waterSteps(layer, model, scene, datum, summer, fixedFrame, ground, pro
   const terrain = (x, z) => building ? ground(x, z) : model.elevation(x, z);
   const records = layer.features.filter(f => !f.properties.underground);
   const surfaces = [], pickable = [], time = {value:0}, materials = new Map(), boats = [];
-  const banks = [];
+  const banks = [], sections = bankSections();
   const channels = records.filter(f => f.properties.role === 'channel').map(f => ({
     f, edges: segments(f.geometry.coordinates.map(model.project)),
   }));
@@ -178,6 +179,7 @@ function* waterSteps(layer, model, scene, datum, summer, fixedFrame, ground, pro
     };
     surfaces.push({rings, bounds: surfaceBounds(rings), height, bankApron: profile.length > 0});
     // Close the vertical face between the locally horizontal water and the shoreline cut in the terrain.
+    let previousRing;
     for (const ring of rings) for (const edge of segments(ring)) {
       // A clipped river may meet lower terrain beyond the detailed surface.
       // Continue the existing vertical face beneath long, axis-aligned cuts
@@ -199,6 +201,8 @@ function* waterSteps(layer, model, scene, datum, summer, fixedFrame, ground, pro
       let a = bankAt(0);
       for (let i=1;i<=steps;i++) {
         const b = bankAt(i);
+        sections.segment(banks.length / 3, a, b, previousRing !== ring);
+        previousRing = ring;
         banks.push(a.x,a.bottom,a.z, a.x,a.top,a.z, b.x,b.bottom,b.z,
           b.x,b.bottom,b.z, a.x,a.top,a.z, b.x,b.top,b.z);
         a = b;
@@ -239,6 +243,7 @@ function* waterSteps(layer, model, scene, datum, summer, fixedFrame, ground, pro
     geometry.setAttribute('position',new THREE.Float32BufferAttribute(banks,3));
     geometry.computeVertexNormals();
     const bank = new THREE.Mesh(geometry,new THREE.MeshStandardMaterial({color:'#726c54',side:THREE.DoubleSide}));
+    sections.install(bank);
     bank.receiveShadow=true; scene.add(bank);
   }
   // Channel samples are only metres apart, but the surfaces span the whole city.

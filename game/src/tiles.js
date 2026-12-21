@@ -23,7 +23,7 @@ import {createOutdoorAdvertising} from './outdoor-advertising.js';
 import {createAirfieldLights} from './airfield-lights.js';
 import {createAirfieldObjects} from './airfield-objects.js';
 import {createBusinessSigns, signsMode} from './business-signs.js';
-import {sharedUploads, needsTextureUpload, requestFrame, setUploadRenderer, SLICE_BYTES, textureUploader} from './gpu-upload.js';
+import {motionFrames, sharedUploads, needsTextureUpload, requestFrame, setUploadRenderer, SLICE_BYTES, textureUploader} from './gpu-upload.js';
 import {compileTile, tileGeometryUploader, tileTextures} from './gpu-streaming.js';
 import {buildQuadtree, nodeKey, pixelScale, selectNodes} from './hlod.js';
 import {startScan} from './building-scan.js';
@@ -1893,7 +1893,9 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
   const listeners = [];
   let model = null;
   const shared = createSharedResources(manifest);
-  const builder = createTileBuilder({manifest, shared, recycleParentWorkers, recycleEvery, ...(workers == null ? {} : {workers})});
+  const pacing = motionFrames();
+  const builder = createTileBuilder({manifest, shared, recycleParentWorkers, recycleEvery, assemblyFrame: pacing.request,
+    ...(workers == null ? {} : {workers})});
   let render = () => {};
   const advertising = createOutdoorAdvertising({project: frame.project, render: () => render()});
   const street = manifest.wrapped ? null : streetBatches(scene);
@@ -1911,7 +1913,7 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
   let gpu = null;
   // The next calm frame: uploads wait while frames take long (the GPU is behind, e.g. after a camera jump), as
   // any upload then stalls until it catches up (100–150 ms tasks for a 77 kB buffer). At most ten frames.
-  const uploads = ordered ? null : sharedUploads();
+  const uploads = ordered ? null : sharedUploads(pacing.request);
   const frameDone = previous => new Promise(resolve => {
     let last = previous, waited = 0;
     const step = now => {
@@ -2073,7 +2075,10 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
       // without the camera moving.
       const now = performance.now();
       if (lastProjection !== null && key !== lastProjection && !ordered && workers == null &&
-          (ceilingBytes ?? Infinity) === Infinity && !manifest.wrapped) builder.cameraMoved();
+          (ceilingBytes ?? Infinity) === Infinity && !manifest.wrapped) {
+        builder.cameraMoved();
+        pacing.cameraMoved(now);
+      }
       if (key !== lastProjection || goal !== lastGoal || manager.releaseDue() || ((manager.overBudget() || manager.heldBack()) && now - lastUpdate > 1000)) {
         lastGoal = goal;
         lastProjection = key;

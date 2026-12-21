@@ -318,16 +318,54 @@ export function geometryUploader(renderer, root, maxBytes = SLICE_BYTES / 2) {
   };
 }
 
+// Assembly and uploads already have independent queues. During a camera move
+// give them a shared turn so a completed worker and an upload cannot both
+// consume the last few milliseconds of a paint. A late frame can be skipped
+// only once, even if every subsequent frame is late.
+export function motionFrames(schedule = requestFrame, clock = () => performance.now()) {
+  const queue = [];
+  let until = -Infinity, deferredAt = null;
+  const moving = () => clock() < until && !pageHidden();
+  function run(time) {
+    if (!moving()) {
+      const previous = deferredAt;
+      deferredAt = null;
+      for (const callback of queue.splice(0)) callback(time, previous);
+      return;
+    }
+    // Leave room for one assembly slice plus the browser's own work.
+    if (deferredAt === null && clock() - time > 1000 / 60 - 4) {
+      deferredAt = time;
+      schedule(run);
+      return;
+    }
+    const next = queue.shift(), previous = deferredAt;
+    deferredAt = queue.length ? time : null;
+    if (queue.length) schedule(run);
+    next(time, previous);
+  }
+  return {
+    cameraMoved(time) { until = time + 100; },
+    request(callback) {
+      if (!moving() && !queue.length) return schedule(callback);
+      queue.push(callback);
+      if (queue.length === 1) schedule(run);
+    },
+  };
+}
+
 // Share the frame's upload slots across tiles. A burst of completed workers
 // must not give every tile a full upload allowance in the very same frame.
 // Order ready slices by the live camera priority, promoting long waits.
 export function sharedUploads(schedule = requestFrame, clock = () => performance.now()) {
   let queue = [], previous = null, singleSlots = 0;
-  function frame(now) {
+  function frame(now, deferredAt = null) {
     const ready = [], waiting = [];
     const start = clock(), late = start - now >= 9;
     for (const item of queue) {
-      const last = item.last ?? previous;
+      // An intentionally skipped upload slot is not a slow display frame.
+      // Use the last actual animation frame when checking the GPU backlog.
+      const last = deferredAt ?? item.last ?? previous;
       const calm = last !== null && now - last < 34;
       item.last = now;
       item.age++;

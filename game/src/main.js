@@ -1303,7 +1303,7 @@ async function loadViewer(data, baseUrl) {
     if (scenery && aquatic.water?.tick(time, camera, 0)) render();
     if (scenery && aquatic.fountains?.tick(time, camera, 0)) render();
     const yard=fleetPreview?.tick(time);
-    let moved=false;
+    let moved=false, trafficChanged=false;
     // Commit both fleets together; a newly available bus pose also invalidates
     // the car layout when the clock is paused.
     if(!yard && beat){
@@ -1311,14 +1311,15 @@ async function loadViewer(data, baseUrl) {
       const t0=roadCost?performance.now():0;
       moved=Boolean(scheduled?.tick(time));
       const t1=roadCost?performance.now():0;
-      const drew=traffic?.(time,moved);
+      trafficChanged=traffic?.(time,moved);
       if(roadCost){roadCost.transitMs+=t1-t0;roadCost.trafficMs+=performance.now()-t1;roadCost.ticks++;}
-      if(drew || moved)render();
+      if(trafficChanged || moved)render();
     }
     ride?.frame(time);
     refreshMoving(time);
     perf?.tick(time);
     controls.update();
+    const movingView = cameraMoved && !perfFlags.shots && !yard;
     if (measureMotion) motion.frame(time, cameraMoved && !document.hidden && !introRun?.active());
     cameraMoved = false;
     updateHaze();
@@ -1370,7 +1371,7 @@ async function loadViewer(data, baseUrl) {
       model.updateVegetation(camera);
       model.updateThinStreet(camera, thinStreetPixels, renderer.domElement.height);
       model.updateLandmarkDetail(camera, landmarkDetailPixels, renderer.domElement.height);
-      cascades.update(camera);
+      cascades.update(camera, movingView && Boolean(trafficChanged || moved));
     }
     secrets?.update(controls.target, yard || introRun?.active() || !showBuildings.checked);
     if (!globalThis.__bisect.has('noDraw')) drawGame(yard);
