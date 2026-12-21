@@ -67,6 +67,11 @@ const ROUTE_CLEAR_M = 1.0, CORRIDOR_LENGTH_M = 250, CORRIDOR_MARGIN_M = 2.0;
 // A jet bridge reaches a door only inside these limits (telescoping and swing from the mapped position).
 export const BRIDGE_LENGTH_TOLERANCE_M = 12, BRIDGE_ANGLE_TOLERANCE_RAD = 30 * Math.PI / 180;
 const BRIDGE_MIN_M = 6, BRIDGE_MAX_M = 60, BRIDGE_GUARD_M = 0.5;
+// A bridge that was mapped docked to an aircraft, or rests very close to where the fuselage will be, is parked retracted and swung away
+// from it while the aircraft stands there (plan.bridge.rest): shortened by up to BRIDGE_REST_RETRACT_M and/or swung about the rotunda
+// by up to BRIDGE_REST_SWING_RAD towards the terminal side, the smallest change that clears the aircraft and the sweep to the door.
+export const BRIDGE_REST_RETRACT_M = 6, BRIDGE_REST_SWING_RAD = 20 * Math.PI / 180;
+const BRIDGE_REST_GUARD_M = 1.5;              // half the width of the tunnel: the clearance of the rest pose's centre line
 
 // Props and people (ESTIMATES like everything here). Seconds are measured from `start` unless noted.
 export const CHOCKS_ON_S = 12;                // the chocks are in place this long after the aircraft stops
@@ -92,6 +97,7 @@ export const CATERING_MIN_S = 2400;           // a turnaround shorter than this 
 export const CATERING_SHARE = 0.6;            // the share of long class C and larger turnarounds that are catered (a hash of seed, stand, id)
 export const CROSSING_HOLD_M = 12;            // a vehicle waits this far short of a taxiway crossing
 export const CROSSING_MAX_WAIT_S = 120;       // the longest it waits there before the visit is moved or dropped
+export const PLACE_RADIUS_M = 8;              // an aircraft (parked or moving) this near the middle of a place edge makes it unclear
 export const CROSSING_RADIUS_M = 60;          // a taxiing aircraft this near the crossing makes it unclear
 const CROSSING_STEP_S = 5, CROSSING_LEAD_S = 6, CROSSING_TRAIL_S = 4;
 const BUS_EARLY_S = 4, BUS_ARRIVE_QUEUE_S = 6, BUS_LEAVE_QUEUE_S = 6, BUS_QUEUE_GAP_M = 1.5, BUS_FOOT_GAP_M = 1.0, BUS_STAIRS_CLEAR_M = 1.0;
@@ -930,15 +936,33 @@ function tripPoints(route, depot, approach, into, snap) {
   return {points, lims, keep};
 }
 
+// The road route of a kind to the stand: {nd, alt}. Without a `clearance` callback place edges are not used at all (nd is the best route
+// without them). With one, nd is the best route (it avoids place edges when it can) and alt, when nd passes a place, is the best route
+// without any, if there is one. Null with a note when the kind has no route.
+function depotRoute(ctx, kind, notes) {
+  const {roads, key, clearance} = ctx;
+  const nd = clearance ? roads.nearestDepot(kind, key) : roads.nearestDepot(kind, key, {clear: true});
+  if (!nd) {
+    notes.push(!clearance && roads.nearestDepot(kind, key)
+      ? `${kind}: the only road route passes a place edge and there is no clearance callback`
+      : `${kind}: no road route from a depot to the stand`);
+    return null;
+  }
+  const alt = clearance && nd.used ? roads.nearestDepot(kind, key, {clear: true}) : null;
+  return {nd, alt};
+}
+
 // Everything about one parked place of one depot vehicle that does not depend on the clock: the two legs (without any wait at a
 // crossing) and where the crossings lie in them.
-function depotGeometry(kind, ctx, pose, nd) {
-  const {frame, st} = ctx;
+function depotGeometry(kind, ctx, pose, route) {
+  const {frame, st} = ctx, {nd, alt} = route;
   if (!clearOfAircraft(kind, frame, st, pose, 0)) return {note: 'service pose overlaps the aircraft'};
   const T = frame.world(pose.T[0], pose.T[1]), Al = approachPoint(kind, st, pose, 0), A = frame.world(Al[0], Al[1]);
   const heading = frame.h + pose.yaw, clear = ROUTE_CLEAR_M + sizeOf(kind, 0).width / 2;
   const depot = {x: nd.depot.x, z: nd.depot.z, heading: wrap((Number.isFinite(nd.depot.heading) ? nd.depot.heading : 0) * radians)};
-  const geo = {kind, pose, T, A, heading, depot, nd, base: {}, marks: {}, footprint: vehicleFootprint(kind, T[0], T[1], heading, 0)};
+  const geo = {kind, pose, T, A, heading, depot, nd, base: {}, marks: {}, footprint: vehicleFootprint(kind, T[0], T[1], heading, 0), alt: null};
+  // The same trips on the route without place edges, built when a place is not free (see addVisit).
+  if (alt) geo.makeAlt = () => (geo.alt ??= depotGeometry(kind, ctx, pose, {nd: alt, alt: null}));
   for (const into of [true, false]) {
     const route = into ? nd.route : nd.back, head = into ? route.points.at(-1) : route.points[0];
     const local = routeAround(st, frame.local(head[0], head[1]), Al, clear).map(p => frame.world(p[0], p[1]));
@@ -954,11 +978,11 @@ function depotGeometry(kind, ctx, pose, nd) {
     else { roadOp.points.unshift(T); roadOp.lims.unshift(VEHICLE_MAX_SPEED_MPS); roadOp.keep.unshift(0); ops = [roadOp]; }
     const leg = into ? makeLeg(depot.heading, ops, heading, ROAD_SPEED_MPS) : makeLeg(heading, ops, depot.heading, ROAD_SPEED_MPS);
     const marks = [];
-    route.crossings.forEach(c => {
+    for (const [list, place] of [[route.crossings, false], [route.places ?? [], true]]) list.forEach(c => {
       leg.pieces.forEach((piece, index) => {
         if (!piece.table) return;
         const hit = nearestOnPath(piece.path, c.x, c.z);
-        if (hit.gap < 0.6) marks.push({piece: index, s: hit.s, x: c.x, z: c.z});
+        if (hit.gap < 0.6) marks.push({piece: index, s: hit.s, x: c.x, z: c.z, place});
       });
     });
     marks.sort((a, b) => a.piece - b.piece || a.s - b.s);
@@ -987,7 +1011,8 @@ function cutPiece(piece, s0, s1) {
 // The leg of a trip that starts at `tStart`, with the waits at the taxiway crossings that `clearance(x, z, radius, t0, t1)` asks for:
 // a crossing that is not clear while the vehicle passes it (from CROSSING_LEAD_S before to CROSSING_TRAIL_S after) makes it stop
 // CROSSING_HOLD_M short of it and wait, in CROSSING_STEP_S steps, until the crossing is clear for the whole passage from a
-// standing start. Null when it would wait longer than CROSSING_MAX_WAIT_S. Without a callback or crossings it is the base leg.
+// standing start. A place edge (a road piece that an aircraft overhangs) is checked the same way at its middle, with PLACE_RADIUS_M.
+// Null when it would wait longer than CROSSING_MAX_WAIT_S. Without a callback or marks it is the base leg.
 function tripLeg(geo, into, tStart, clearance) {
   const base = geo.base[into ? 'in' : 'out'], marks = geo.marks[into ? 'in' : 'out'];
   if (!clearance || !marks.length) return base;
@@ -999,7 +1024,8 @@ function tripLeg(geo, into, tStart, clearance) {
     while (pending.length) {
       const m = pending[0], local = m.s - offset;
       const at = t + tableTime(piece.table, local);
-      if (clearance(m.x, m.z, CROSSING_RADIUS_M, at - CROSSING_LEAD_S, at + CROSSING_TRAIL_S)) { pending.shift(); continue; }
+      const radius = m.place ? PLACE_RADIUS_M : CROSSING_RADIUS_M;
+      if (clearance(m.x, m.z, radius, at - CROSSING_LEAD_S, at + CROSSING_TRAIL_S)) { pending.shift(); continue; }
       const hold = local - CROSSING_HOLD_M > 0.5 ? local - CROSSING_HOLD_M : 0;
       let tail = piece;
       if (hold > 0) {
@@ -1009,7 +1035,7 @@ function tripLeg(geo, into, tStart, clearance) {
       }
       const pass = tableTime(tail.table, local - hold);
       let wait = 0;
-      while (wait <= CROSSING_MAX_WAIT_S && !clearance(m.x, m.z, CROSSING_RADIUS_M, t + wait, t + wait + pass + CROSSING_TRAIL_S)) wait += CROSSING_STEP_S;
+      while (wait <= CROSSING_MAX_WAIT_S && !clearance(m.x, m.z, radius, t + wait, t + wait + pass + CROSSING_TRAIL_S)) wait += CROSSING_STEP_S;
       if (wait > CROSSING_MAX_WAIT_S) return null;
       if (wait > 0) out.push({type: 'rest', road: true, dur: wait, x0: tail.x0, z0: tail.z0, h0: tail.h0, x1: tail.x0, z1: tail.z0, h1: tail.h0});
       t += wait;
@@ -1074,19 +1100,30 @@ function depotActor(kind, geo, ctx, rise = 0) {
   return actor;
 }
 // One visit: the vehicle is at its pose from `in.arrive` to `out.depart`. Returns false (and a note) when a trip cannot be planned.
-function addVisit(actor, ctx, notes, want, ref) {
-  const ins = planIn(actor.geo, ctx, want.arrive, actor.earliest, want.later ?? 0);
-  if (!ins) { notes.push(`${actor.kind}: dropped, no way in on time`); return false; }
-  const stay = Math.max(want.stay ?? 0, 0);
-  const leaveAt = Math.max(want.leave, ins.arrive + stay);
-  const outs = planOut(actor.geo, ctx, leaveAt, actor.latest, want.minLeave ?? leaveAt);
-  if (!outs) { notes.push(`${actor.kind}: dropped, no way home in time`); return false; }
-  const index = actor.windows.length;
-  actor.windows.push([ins.arrive, outs.depart]);
-  const inEvent = {leg: ins.leg, t: ins.depart, into: true, ref: [index, 0], shift: 0, limit: ins.arrive, make: tt => tripLeg(actor.geo, true, tt, ctx.clearance)};
-  const outEvent = {leg: outs.leg, t: outs.depart, into: false, ref: [index, 1], shift: 0, limit: want.minLeave ?? leaveAt, make: tt => tripLeg(actor.geo, false, tt, ctx.clearance)};
-  actor.events.push(inEvent, outEvent);
-  return true;
+// The route may pass a place edge that is not free; the visit is then planned again on the route without place edges, if there is one.
+function addVisit(actor, ctx, notes, want) {
+  const primary = actor.geo;
+  let failed = null;
+  for (const geo of [primary, primary.makeAlt ? 'alt' : null]) {
+    if (!geo) continue;
+    const use = geo === 'alt' ? primary.makeAlt() : geo;
+    if (use.note) break;
+    const ins = planIn(use, ctx, want.arrive, actor.earliest, want.later ?? 0);
+    if (!ins) { failed ??= `${actor.kind}: dropped, no way in on time`; continue; }
+    const stay = Math.max(want.stay ?? 0, 0);
+    const leaveAt = Math.max(want.leave, ins.arrive + stay);
+    const outs = planOut(use, ctx, leaveAt, actor.latest, want.minLeave ?? leaveAt);
+    if (!outs) { failed ??= `${actor.kind}: dropped, no way home in time`; continue; }
+    const index = actor.windows.length;
+    actor.windows.push([ins.arrive, outs.depart]);
+    actor.events.push(
+      {leg: ins.leg, t: ins.depart, into: true, ref: [index, 0], shift: 0, limit: ins.arrive, make: tt => tripLeg(use, true, tt, ctx.clearance)},
+      {leg: outs.leg, t: outs.depart, into: false, ref: [index, 1], shift: 0, limit: want.minLeave ?? leaveAt, make: tt => tripLeg(use, false, tt, ctx.clearance)});
+    return true;
+  }
+  const places = primary.marks.in.some(m => m.place) || primary.marks.out.some(m => m.place);
+  notes.push(places && !primary.makeAlt ? `${actor.kind}: dropped, a place edge is not free and there is no other route` : failed ?? `${actor.kind}: dropped, no way in on time`);
+  return false;
 }
 
 // A bus for every stand served by stairs: class C and larger always, class B only beyond WALK_LIMIT_M of road from the depot.
@@ -1095,13 +1132,13 @@ function addVisit(actor, ctx, notes, want, ref) {
 function prepareBus(ctx, bridge, homes, notes) {
   const {st, sizeClass} = ctx;
   if (bridge?.docks || !(st.integralStairs || homes.stairs)) return null;
-  const nd = ctx.roads.nearestDepot('bus', ctx.key);
-  if (!nd) { notes.push('bus: no road route from a depot to the stand'); return null; }
-  if (sizeClass === 'B' && nd.route.length <= WALK_LIMIT_M) return null;
+  const route = depotRoute(ctx, 'bus', notes);
+  if (!route) return null;
+  if (sizeClass === 'B' && route.nd.route.length <= WALK_LIMIT_M) return null;
   const count = sizeClass === 'D' || sizeClass === 'E' || sizeClass === 'F' ? 2 : 1;
   const geos = [];
   for (let k = 0; k < count; k++) {
-    const geo = depotGeometry('bus', ctx, depotPose('bus', st, k), nd);
+    const geo = depotGeometry('bus', ctx, depotPose('bus', st, k), route);
     if (geo.note) { notes.push('bus: ' + geo.note); break; }
     geos.push(geo);
   }
@@ -1146,9 +1183,9 @@ function planBuses(plan, ctx, job, notes) {
 
 function planBowser(plan, ctx, notes) {
   const {S, hi, seed, id} = ctx;
-  const nd = ctx.roads.nearestDepot('bowser', ctx.key);
-  if (!nd) { notes.push('bowser: no road route from a depot to the stand'); return null; }
-  const geo = depotGeometry('bowser', ctx, depotPose('bowser', ctx.st), nd);
+  const route = depotRoute(ctx, 'bowser', notes);
+  if (!route) return null;
+  const geo = depotGeometry('bowser', ctx, depotPose('bowser', ctx.st), route);
   if (geo.note) { notes.push('bowser: ' + geo.note); return null; }
   const actor = depotActor('bowser', geo, ctx);
   const arrive = S + FUEL_DELAY_S * (1 + JITTER * noise(seed, id, 'bowser', 'delay'));
@@ -1164,9 +1201,9 @@ function planCatering(plan, ctx, notes) {
   const {S, hi, seed, id, sizeClass} = ctx;
   if (sizeClass === 'B' || !ctx.departs || hi - S < CATERING_MIN_S) return null;
   if ((noise(seed, id, 'catering', 'share') + 1) / 2 >= CATERING_SHARE) return null;
-  const nd = ctx.roads.nearestDepot('catering', ctx.key);
-  if (!nd) { notes.push('catering: no road route from a depot to the stand'); return null; }
-  const geo = depotGeometry('catering', ctx, depotPose('catering', ctx.st), nd);
+  const route = depotRoute(ctx, 'catering', notes);
+  if (!route) return null;
+  const geo = depotGeometry('catering', ctx, depotPose('catering', ctx.st), route);
   if (geo.note) { notes.push('catering: ' + geo.note); return null; }
   const rise = RISE_S.catering, actor = depotActor('catering', geo, ctx, rise);
   const arrive = S + CATERING_DELAY_S * (1 + JITTER * noise(seed, id, 'catering', 'delay'));
@@ -1209,7 +1246,7 @@ function planBridge(ctx, record) {
   if (!record || !Array.isArray(record.rotunda) || !Array.isArray(record.cab) || !finite(...record.rotunda, ...record.cab)) return null;
   const R = record.rotunda, C = record.cab;
   const mapped = {yaw: bearing(C[0] - R[0], C[1] - R[1]), length: dist(R, C)};
-  const bridge = {object: record.object ?? null, rotunda: R, mapped, docks: false, dockStart: NaN, undockStart: NaN,
+  const bridge = {object: record.object ?? null, rotunda: R, mapped, rest: null, neutral: mapped, docks: false, dockStart: NaN, undockStart: NaN,
     dock: null, sill: st.door1.sill, reason: null};
   if (st.integralStairs) { bridge.reason = 'integral stairs'; return bridge; }
   const door = frame.world(st.door1.f, st.door1.l);
@@ -1218,15 +1255,30 @@ function planBridge(ctx, record) {
   if (Math.abs(target.length - mapped.length) > BRIDGE_LENGTH_TOLERANCE_M) { bridge.reason = 'length tolerance'; return bridge; }
   if (Math.abs(wrap(target.yaw - mapped.yaw)) > BRIDGE_ANGLE_TOLERANCE_RAD) { bridge.reason = 'angle tolerance'; return bridge; }
   bridge.dock = target;
-  // The sweep must not enter the aircraft before the docking itself.
-  const rects = obstacleRects(st).slice(0, 3).map(r => inflate(r, BRIDGE_GUARD_M));
-  for (let i = 0; i <= 60; i++) {
-    const g = bridgeGeometry(bridge, i / 60);
-    const tip = [R[0] + g.length * Math.sin(g.yaw), R[1] - g.length * Math.cos(g.yaw)];
-    if (dist(tip, door) < 3 * BRIDGE_GUARD_M) continue;      // the last metre is the docking itself
-    const end = frame.local(tip[0], tip[1]);
-    const mid = frame.local(R[0] + g.length * .5 * Math.sin(g.yaw), R[1] - g.length * .5 * Math.cos(g.yaw));
-    if (rects.some(r => inside(r, end) || inside(r, mid))) { bridge.dock = null; bridge.reason = 'sweep enters the aircraft'; return bridge; }
+  // Neither the pose nor the sweep may enter the aircraft: the sweep is checked at its end and middle before the docking itself.
+  const rects = obstacleRects(st).slice(0, 3);
+  const guarded = rects.map(r => inflate(r, BRIDGE_GUARD_M));
+  const tipOf = (g) => [R[0] + g.length * Math.sin(g.yaw), R[1] - g.length * Math.cos(g.yaw)];
+  const bodyHits = (pose, margin) => {      // the centre line of the tunnel, from the rotunda to the cab
+    const p = frame.local(R[0], R[1]), tip = tipOf(pose), q = frame.local(tip[0], tip[1]);
+    return rects.some(r => segmentHitsRect(p, q, inflate(r, margin)));
+  };
+  const sweepHits = (from, strict) => {
+    const path = {mapped: from, dock: target};
+    for (let i = 0; i <= 60; i++) {
+      const g = bridgeGeometry(path, i / 60), tip = tipOf(g);
+      if (dist(tip, door) < 3 * BRIDGE_GUARD_M) continue;      // the last metre is the docking itself
+      if (strict ? bodyHits(g, BRIDGE_GUARD_M) : (() => {
+        const end = frame.local(tip[0], tip[1]), mid = frame.local(R[0] + g.length * .5 * Math.sin(g.yaw), R[1] - g.length * .5 * Math.cos(g.yaw));
+        return guarded.some(r => inside(r, end) || inside(r, mid));
+      })()) return true;
+    }
+    return false;
+  };
+  if (bodyHits(mapped, BRIDGE_GUARD_M) || sweepHits(mapped, false)) {
+    const rest = restPose(bridge, frame, bodyHits, sweepHits, st);
+    if (!rest) { bridge.dock = null; bridge.reason = 'sweep enters the aircraft'; return bridge; }
+    bridge.rest = rest; bridge.neutral = rest;
   }
   const delay = DELAY_S.bridge * (1 + JITTER * noise(seed, id, 'bridge', 'delay'));
   const dockStart = S + delay, undockStart = hi - BRIDGE_DOCK_S;
@@ -1235,9 +1287,37 @@ function planBridge(ctx, record) {
   return bridge;
 }
 
-// Yaw and length for the dock progress p in 0..1: telescope to the shorter of the two lengths, swing, telescope out.
+// The candidate changes of a rest pose, the smallest first: [retract (m), swing (rad)] on a grid of 0.5 m and 1 degree, ranked by the
+// larger share of its limit, then by the sum of the shares.
+const REST_CHOICES = (() => {
+  const list = [];
+  for (let r = 0; r <= BRIDGE_REST_RETRACT_M + 1e-9; r += 0.5) for (let w = 0; w <= BRIDGE_REST_SWING_RAD + 1e-9; w += Math.PI / 180) {
+    if (r === 0 && w === 0) continue;
+    const x = r / BRIDGE_REST_RETRACT_M, y = w / BRIDGE_REST_SWING_RAD;
+    list.push({r, w, rank: Math.max(x, y), sum: x + y});
+  }
+  return list.sort((a, b) => a.rank - b.rank || a.sum - b.sum || a.r - b.r);
+})();
+
+// The rest pose {yaw, length} of a bridge whose mapped pose or sweep meets the parked aircraft, or null when none within the limits is
+// clear: the pose itself keeps BRIDGE_REST_GUARD_M off the aircraft, and the sweep from it to the door is clear.
+function restPose(bridge, frame, bodyHits, sweepHits, st) {
+  const {mapped, rotunda: R} = bridge;
+  const lateral = yaw => frame.local(R[0] + mapped.length * Math.sin(yaw), R[1] - mapped.length * Math.cos(yaw))[1];
+  const sign = Math.abs(lateral(mapped.yaw + 0.05)) >= Math.abs(lateral(mapped.yaw - 0.05)) ? 1 : -1;   // away from the nose-to-tail axis
+  for (const c of REST_CHOICES) {
+    const pose = {yaw: wrap(mapped.yaw + sign * c.w), length: mapped.length - c.r};
+    if (pose.length < BRIDGE_MIN_M) continue;
+    if (bodyHits(pose, BRIDGE_REST_GUARD_M) || sweepHits(pose, true)) continue;
+    return pose;
+  }
+  return null;
+}
+
+// Yaw and length for the dock progress p in 0..1: telescope to the shorter of the two lengths, swing, telescope out. The bridge starts
+// from its neutral pose: the mapped one, or the rest pose while an aircraft stands there that the mapped pose would meet.
 function bridgeGeometry(bridge, p, out = {}) {
-  const {mapped, dock} = bridge;
+  const {dock} = bridge, mapped = bridge.neutral ?? bridge.mapped;
   if (!dock) { out.yaw = mapped.yaw; out.length = mapped.length; return out; }
   const short = Math.min(mapped.length, dock.length);
   const a = ease(p * 3), b = ease(p * 3 - 1), c = ease(p * 3 - 2);
@@ -1520,7 +1600,7 @@ export function planTurnaround(input) {
   let bridge = null;
   if (service.bridge && stand.bridge !== false) {
     bridge = planBridge(idle ? {...ctx, S: 0, hi: 1e9} : ctx, service.bridge);
-    if (bridge && idle) bridge.docks = false;
+    if (bridge && idle) { bridge.docks = false; bridge.neutral = bridge.mapped; }    // empty stand: the bridge as mapped, the rest pose is kept for a parked aircraft
     else if (bridge?.reason) notes.push('bridge: ' + bridge.reason);
   }
   const busJob = roads && !idle ? prepareBus(ctx, bridge, homes, notes) : null;

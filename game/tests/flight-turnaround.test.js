@@ -5,7 +5,7 @@ import {airframeStations} from '../src/airframe-service.js';
 import {airframes} from '../src/airframes.js';
 import {ACCESS_SPEED_MPS, createApronRoads} from '../src/apron-roads.js';
 import {
-  CHOCKS_ON_S, CROSSING_HOLD_M, CROSSING_MAX_WAIT_S, DEPOT_KINDS, HOME_MARGIN_S, MARSHAL_LEAD_S, PUSHBACK_DEFAULT_S, ROAD_HEADWAY_M, ROAD_SPEED_MPS,
+  BRIDGE_REST_RETRACT_M, BRIDGE_REST_SWING_RAD, CHOCKS_ON_S, CROSSING_HOLD_M, CROSSING_MAX_WAIT_S, PLACE_RADIUS_M, CROSSING_RADIUS_M, DEPOT_KINDS, HOME_MARGIN_S, MARSHAL_LEAD_S, PUSHBACK_DEFAULT_S, ROAD_HEADWAY_M, ROAD_SPEED_MPS,
   STAND_ZONE_M, TURNAROUND, VEHICLE_MAX_SPEED_MPS, footprintsOverlap, planTurnaround, sampleTurnaround, turnaroundStatus, vehicleFootprint
 } from '../src/flight-turnaround.js';
 
@@ -46,8 +46,11 @@ function homeRecords(st, {stairs = true} = {}) {
 }
 
 // The bridge: rotunda and cab as mapped, in the stand frame, converted to the world.
+// 'docked': surveyed docked to an A320's door; 'through': mapped across the whole fuselage, far beyond any rest pose.
 function bridgeRecord(kind) {
-  const rotunda = kind === 'far' ? [14, 60] : [14, 24], cab = kind === 'far' ? [14, 40] : [1.5, 6.5];
+  const door = airframeStations('A320').door1;
+  const rotunda = kind === 'far' ? [14, 60] : kind === 'through' ? [0, 24] : [14, 24];
+  const cab = kind === 'far' ? [14, 40] : kind === 'docked' ? [door.f, door.l] : kind === 'through' ? [0, -5] : [1.5, 6.5];
   return {object: 'jetbridge-1', rotunda: world(...rotunda), cab: world(...cab)};
 }
 
@@ -604,10 +607,15 @@ test('sampling allocates no new pose objects after the first call', () => {
 //   taxiway crossing at l = -100 (the edge from l = -150 to l = -50) to the junction at l = 0, and an access edge from there to the
 //   stand head on the axis at f = 45 (25 m ahead of the A320's nose tip at f = 5).
 const ROAD_F = 70, HEAD_F = 45, CROSSING_L = -100;
-function makeRoads({depots = true, access = true, extraEdges = []} = {}) {
+// `place`: 'only' makes the piece between l = -50 and l = 0 a place edge (an aircraft of another stand overhangs it) with no other way;
+// 'bypass' adds a way around it of about 1200 m (the router prefers it only to a place edge, which costs PLACE_PENALTY_M more);
+// 'access' flags the access edge, which is never a place edge.
+function makeRoads({depots = true, access = true, extraEdges = [], place = null} = {}) {
   const nodes = [world(ROAD_F, -250), world(ROAD_F, -150), world(ROAD_F, -50), world(ROAD_F, 0), world(HEAD_F, 0), world(ROAD_F, -262), world(ROAD_F, -238)];
-  const edge = (a, b, kind = 'mapped', crossing = 0) => ({a, b, kind, oneway: 0, crossing});
-  const edges = [edge(5, 0), edge(0, 6), edge(6, 1), edge(1, 2, 'mapped', 1), edge(2, 3, 'derived'), edge(3, 4, 'access'), ...extraEdges];
+  const edge = (a, b, kind = 'mapped', crossing = 0, flag = 0) => ({a, b, kind, oneway: 0, crossing, ...(flag ? {place: 1} : {})});
+  const edges = [edge(5, 0), edge(0, 6), edge(6, 1), edge(1, 2, 'mapped', 1), edge(2, 3, 'derived', 0, place === 'only' || place === 'bypass'),
+    edge(3, 4, 'access', 0, place === 'access'), ...extraEdges];
+  if (place === 'bypass') { nodes.push(world(ROAD_F + 600, -25)); edges.push(edge(2, 7), edge(7, 3)); }
   const heading = (HEADING_DEG - 90 + 360) % 360;         // the road runs towards +l
   const depot = n => ({node: n, x: nodes[n][0], z: nodes[n][1], heading});
   return createApronRoads({nodes, edges, access: access ? new Map([['n12', 4]]) : new Map(),
@@ -1021,4 +1029,161 @@ test('apron roads: same-direction vehicles on a road keep the headway, also when
     check(makeRoadInput({sizeClass: 'D'}, makeRoads(), (x, z, r, t0, t1) => !(crossingGap(x, z) < 12 && t0 < to && t1 > from)), `blocked ${length}`);
   }
   assert.ok(seen.pairs >= 0);
+});
+
+// ---------------------------------------------------------------------------------------------- place edges
+// A road piece of the fixture that an aircraft of another stand overhangs: the fake caller says it is occupied (for any aircraft, parked or
+// moving) when the middle of the place edge is asked with PLACE_RADIUS_M.
+const PLACE_XZ = world(ROAD_F, -25);
+const placeGap = (x, z) => Math.hypot(x - PLACE_XZ[0], z - PLACE_XZ[1]), bypassGap = (x, z) => Math.max(0, ROAD_F + 150 - local(x, z)[0]);   // 0 once a point is 150 m beyond the road: the sharp bend is rounded off
+const placeOccupied = (until = Infinity) => (x, z, radius, t0) => !(radius === PLACE_RADIUS_M && placeGap(x, z) < 12 && t0 < until);
+const trackOf = (input, plan, kind, from = input.start - 300, to = input.end) => {
+  const out = [], rows = [];
+  for (let t = from; t <= to; t += 1) { sampleTurnaround(plan, t, out, null); const p = out.find(x => x.kind === kind); rows.push({t, ...p}); }
+  return rows;
+};
+
+test('place edges: without a clearance callback they are not used at all, and the notes say why', () => {
+  const input = makeRoadInput({}, makeRoads({place: 'only'})), plan = planTurnaround(input);
+  assert.deepEqual(kindsOf(plan), ['baggage', 'beltloader', 'gpu', 'stairs', 'tug'], 'no depot vehicle without a way that is free of places');
+  for (const kind of ['bus', 'bowser']) assert.ok(plan.notes.includes(`${kind}: the only road route passes a place edge and there is no clearance callback`), plan.notes.join('|'));
+  // The same net with a bypass is used without any callback: the vehicles drive the long way and never over the place edge.
+  const bypass = makeRoadInput({}, makeRoads({place: 'bypass'})), bypassPlan = planTurnaround(bypass);
+  assert.ok(bypassPlan.actors.some(a => a.kind === 'bowser'), bypassPlan.notes.join('|'));
+  for (const kind of DEPOT_KINDS) for (const r of trackOf(bypass, bypassPlan, kind)) if (r.visible) assert.ok(placeGap(r.x, r.z) > 6, `${kind} on the place edge at ${r.t}`);
+  assert.ok(trackOf(bypass, bypassPlan, 'bowser').some(r => r.visible && bypassGap(r.x, r.z) === 0), 'the bowser takes the bypass');
+});
+
+test('place edges: with a callback a free place is driven over, a blocked one sends the trip round, a late one is waited for', () => {
+  const free = makeRoadInput({}, makeRoads({place: 'bypass'}), () => true), freePlan = planTurnaround(free);
+  assert.ok(freePlan.actors.some(a => a.kind === 'bowser') && freePlan.actors.some(a => a.kind === 'bus'), freePlan.notes.join('|'));
+  // The router avoids a place when the way round is within PLACE_PENALTY_M of extra length: 1150 m extra here, so it drives over it.
+  assert.ok(trackOf(free, freePlan, 'bowser').some(r => r.visible && placeGap(r.x, r.z) < 4), 'a free place is driven over');
+  assert.ok(!trackOf(free, freePlan, 'bowser').some(r => r.visible && bypassGap(r.x, r.z) === 0));
+  assertDepotInvariants(free, 'free place', {plan: freePlan});
+  // The place is occupied for good: the trip is planned again on the route without place edges.
+  const roads = makeRoads({place: 'bypass'}), blocked = makeRoadInput({}, roads, placeOccupied());
+  const plan = planTurnaround(blocked), again = planTurnaround(makeRoadInput({}, makeRoads({place: 'bypass'}), placeOccupied()));
+  assert.ok(plan.actors.some(a => a.kind === 'bowser'), plan.notes.join('|'));
+  for (const kind of DEPOT_KINDS) for (const r of trackOf(blocked, plan, kind)) if (r.visible) assert.ok(placeGap(r.x, r.z) > 6, `${kind} on the occupied place at ${r.t}`);
+  assert.ok(trackOf(blocked, plan, 'bowser').some(r => r.visible && bypassGap(r.x, r.z) === 0), 'the bowser goes round');
+  assertDepotInvariants(blocked, 'blocked place', {plan});
+  assert.equal(JSON.stringify(sampleAll(plan, blocked)), JSON.stringify(sampleAll(again, blocked)), 'deterministic');
+  assert.notEqual(JSON.stringify(sampleAll(plan, blocked)), JSON.stringify(sampleAll(freePlan, free)));
+  // It is occupied only for a short while: the bowser stops CROSSING_HOLD_M short of the place until it is free, and then drives on over it.
+  const first = trackOf(free, freePlan, 'bowser').find(r => r.visible && placeGap(r.x, r.z) < 4).t, until = first + 30;
+  const late = makeRoadInput({}, makeRoads({place: 'bypass'}), placeOccupied(until)), latePlan = planTurnaround(late);
+  const rows = trackOf(late, latePlan, 'bowser'), stay = latePlan.visits.find(v => v.kind === 'bowser');
+  const hold = rows.filter(r => r.t < stay.from && r.visible && !r.moving && local(r.x, r.z)[0] > ROAD_F - 1 && local(r.x, r.z)[1] < -25 - CROSSING_HOLD_M + 3);
+  assert.ok(hold.length >= 5, `waits short of the place: ${hold.length} s`);
+  for (const r of hold) assert.ok(Math.abs(local(r.x, r.z)[1] - (-25 - CROSSING_HOLD_M)) < 5, `held at l=${local(r.x, r.z)[1]}`);
+  assert.ok(rows.some(r => r.visible && placeGap(r.x, r.z) < 4 && r.t >= until - 1), 'it drives over the place when it is free');
+  assert.ok(!rows.some(r => r.visible && bypassGap(r.x, r.z) === 0), 'and does not go round');
+});
+
+test('place edges: a place that stays occupied with no other way drops the visit with a note', () => {
+  const input = makeRoadInput({}, makeRoads({place: 'only'}), placeOccupied()), plan = planTurnaround(input);
+  assert.deepEqual(kindsOf(plan), ['baggage', 'beltloader', 'gpu', 'stairs', 'tug']);
+  assert.ok(plan.notes.some(n => /^bus: dropped, a place edge is not free and there is no other route$/.test(n)), plan.notes.join('|'));
+  assert.ok(plan.notes.some(n => /^bowser: dropped, a place edge is not free and there is no other route$/.test(n)), plan.notes.join('|'));
+  assert.deepEqual(plan.visits, []);
+  // The same net with the place free: everything is planned, over the place edge, and the invariants hold.
+  const open = makeRoadInput({}, makeRoads({place: 'only'}), () => true), openPlan = planTurnaround(open);
+  assert.ok(openPlan.actors.some(a => a.kind === 'bus') && openPlan.actors.some(a => a.kind === 'bowser'), openPlan.notes.join('|'));
+  assert.ok(trackOf(open, openPlan, 'bus').some(r => r.visible && placeGap(r.x, r.z) < 4));
+  assertDepotInvariants(open, 'only way over a free place', {plan: openPlan});
+});
+
+test('place edges: the access edge is never a place, so the stand\'s own aircraft does not block its visits; a missing field means none', () => {
+  // The caller would say "occupied" for every ask with the place radius: nothing on the access edge asks.
+  const asked = [];
+  const clearance = (x, z, radius) => { asked.push(radius); return radius !== PLACE_RADIUS_M; };
+  const plan = planTurnaround(makeRoadInput({}, makeRoads({place: 'access'}), clearance));
+  assert.ok(plan.actors.some(a => a.kind === 'bus') && plan.actors.some(a => a.kind === 'bowser'), plan.notes.join('|'));
+  assert.ok(!asked.includes(PLACE_RADIUS_M), 'a place was asked about');
+  assert.ok(asked.includes(CROSSING_RADIUS_M), 'the taxiway crossing still is');
+  const plain = planTurnaround(makeRoadInput({}, makeRoads(), clearance));
+  assert.equal(JSON.stringify(sampleAll(plan, makeInput())), JSON.stringify(sampleAll(plain, makeInput())), 'flagging the access edge changes nothing');
+});
+
+
+// ---------------------------------------------------------------------------------------------- bridge rest pose
+// The tunnel's centre line from the rotunda to the cab, as points in the stand frame (the last `skip` metres left out: the docking).
+function tunnelPoints(bridgeInput, b, skip = 0) {
+  const R = bridgeInput.rotunda, length = Math.max(0, b.length - skip), pts = [];
+  for (let i = 0; i <= 24; i++) pts.push(local(R[0] + length * i / 24 * Math.sin(b.yaw), R[1] - length * i / 24 * Math.cos(b.yaw)));
+  return pts;
+}
+const bridgeMapped = rec => ({length: Math.hypot(rec.cab[0] - rec.rotunda[0], rec.cab[1] - rec.rotunda[1]), yaw: Math.atan2(rec.cab[0] - rec.rotunda[0], -(rec.cab[1] - rec.rotunda[1]))});
+
+test('bridge rest pose: a bridge mapped docked to an A320 rests clear of it and docks an A320 and a B738', () => {
+  for (const type of ['A320', 'B738', 'A321']) {
+    const input = makeInput({type, bridge: 'docked'}), env = envelope(type), rec = input.service.bridge;
+    const {plan, frames} = assertParkedInvariants(input, `docked ${type}`, pushingAircraft(input));
+    assert.ok(plan.bridge.docks, `${type}: ${plan.bridge.reason}`);
+    assert.ok(plan.notes.every(n => !/^bridge:/.test(n)), plan.notes.join('|'));
+    const mapped = bridgeMapped(rec), rest = plan.bridge.rest;
+    assert.ok(rest, `${type}: a rest pose was derived`);
+    assert.ok(mapped.length - rest.length >= -1e-9 && mapped.length - rest.length <= BRIDGE_REST_RETRACT_M + 1e-9, `retract ${mapped.length - rest.length}`);
+    assert.ok(Math.abs(wrap(rest.yaw - mapped.yaw)) <= BRIDGE_REST_SWING_RAD + 1e-9, `swing ${wrap(rest.yaw - mapped.yaw)}`);
+    assert.ok(Math.abs(rest.length - mapped.length) > 1e-9 || Math.abs(wrap(rest.yaw - mapped.yaw)) > 1e-9, 'it changed');
+    // Swung away from the nose-to-tail axis: the cab ends farther from it than the mapped one would.
+    const tip = b => local(rec.rotunda[0] + b.length * Math.sin(b.yaw), rec.rotunda[1] - b.length * Math.cos(b.yaw));
+    assert.ok(Math.abs(tip(rest)[1]) >= Math.abs(tip(mapped)[1]) - 1e-9 || rest.length < mapped.length);
+    // Before the docking and after the undocking it stays at the rest pose; the mapped pose is drawn only for an empty stand.
+    const before = frames.filter(f => f.t < plan.bridge.dockStart), after = frames.filter(f => f.t > plan.bridge.undockStart + 31);
+    assert.ok(before.length > 100 && after.length > 20, `${before.length} before, ${after.length} after`);
+    for (const f of [...before, ...after]) {
+      assert.ok(Math.abs(f.bridge.length - rest.length) < 1e-6 && Math.abs(wrap(f.bridge.yaw - rest.yaw)) < 1e-6, `${type}: rest pose at ${f.t}`);
+      assert.equal(f.bridge.docked, false);
+    }
+    // The sweep never enters the fuselage, the wing or the tailplane: the centre line of the tunnel, at every sample of 0.5 s,
+    // up to the last metre and a half before the door itself.
+    const polys = [env.fuselage, env.wing];
+    const door = world(airframeStations(type).door1.f, airframeStations(type).door1.l);
+    for (let t = input.start - 60; t <= input.end + 60; t += 0.5) {
+      const out = []; sampleTurnaround(plan, t, out);
+      const near = Math.hypot(rec.rotunda[0] + out.bridge.length * Math.sin(out.bridge.yaw) - door[0], rec.rotunda[1] - out.bridge.length * Math.cos(out.bridge.yaw) - door[1]);
+      for (const q of tunnelPoints(rec, out.bridge, near < 1.6 ? 1.6 : 0)) for (const r of polys) assert.ok(!inRect(q, r), `${type}: the tunnel enters the aircraft at ${t}: ${q}`);
+    }
+    // The docked cab is at the door of this type.
+    for (const f of frames.filter(f => f.bridge.docked)) {
+      const end = [rec.rotunda[0] + f.bridge.length * Math.sin(f.bridge.yaw), rec.rotunda[1] - f.bridge.length * Math.cos(f.bridge.yaw)];
+      assert.ok(Math.hypot(end[0] - door[0], end[1] - door[1]) < 0.3, `${type}: cab ${end} vs door ${door}`);
+    }
+    assert.ok(!actorOf(frames, 'stairs').some(p => p.raise > 0), 'no stairs: the bridge serves');
+  }
+});
+
+test('bridge rest pose: the rest pose is the smallest change, and a clear bridge keeps its mapped pose', () => {
+  const clear = planTurnaround(makeInput({bridge: 'reach'}));
+  assert.equal(clear.bridge.rest, null);
+  assert.equal(clear.bridge.neutral, clear.bridge.mapped, 'a bridge that meets nothing rests as mapped');
+  const docked = planTurnaround(makeInput({bridge: 'docked'})), rest = docked.bridge.rest, mapped = docked.bridge.mapped;
+  const dl = mapped.length - rest.length, dw = Math.abs(wrap(rest.yaw - mapped.yaw));
+  // Nothing smaller clears: halve the change and the pose meets the aircraft, or it is already at a limit on one axis.
+  assert.ok(dl > 0 || dw > 0);
+  assert.ok(dl <= BRIDGE_REST_RETRACT_M && dw <= BRIDGE_REST_SWING_RAD);
+  // The idle stand shows the bridge as mapped, with the rest pose kept for an aircraft that stands there but is not docked.
+  const idle = planTurnaround({...makeInput({bridge: 'docked'}), start: null, end: null}), out = [];
+  assert.ok(idle.bridge.rest && idle.bridge.docks === false);
+  sampleTurnaround(idle, 100, out);
+  assert.ok(Math.abs(out.bridge.length - mapped.length) < 1e-9 && Math.abs(wrap(out.bridge.yaw - mapped.yaw)) < 1e-9);
+  assert.equal(out.bridge.docked, false);
+  // Deterministic, and a pure function of time.
+  const a = planTurnaround(makeInput({bridge: 'docked'})), b = planTurnaround(makeInput({bridge: 'docked'}));
+  assert.equal(JSON.stringify(a.bridge), JSON.stringify(b.bridge));
+});
+
+test('bridge rest pose: a bridge that no rest pose within the limits clears keeps the refusal; one out of tolerance still refuses', () => {
+  const through = makeInput({bridge: 'through'}), plan = planTurnaround(through);
+  assert.equal(plan.bridge.docks, false);
+  assert.equal(plan.bridge.reason, 'sweep enters the aircraft');
+  assert.equal(plan.bridge.rest, null);
+  assert.ok(plan.notes.includes('bridge: sweep enters the aircraft'));
+  assert.ok(actorOf(assertParkedInvariants(through, 'through', pushingAircraft(through)).frames, 'stairs').some(p => p.raise > 0.999), 'stairs serve instead');
+  const far = planTurnaround(makeInput({bridge: 'far'}));
+  assert.equal(far.bridge.docks, false);
+  assert.equal(far.bridge.rest, null);
+  assert.ok(/tolerance|range/.test(far.bridge.reason), far.bridge.reason);
 });

@@ -5,10 +5,14 @@
 //
 // INPUT (world metres, x east, z south; the harness decodes it, the rendering layer converts it):
 //   roads = {nodes: [[x, z], ...],
-//     edges: [{a, b, kind: 'mapped'|'derived'|'access', oneway: 0|1, crossing: 0|1}],   // oneway: only a -> b
+//     edges: [{a, b, kind: 'mapped'|'derived'|'access', oneway: 0|1, crossing: 0|1, place: 0|1}],   // oneway: only a -> b
 //     access: Map<standId, nodeIndex>,         // the head point of a stand, on its axis ahead of the nose
 //     depots: {bus: [{node, x, z, heading}], bowser: [...], catering: [...]}}   // heading: degrees clockwise from north
 //   `crossing: 1` marks an edge that crosses a taxiway centre line.
+//   `place: 1` marks a mapped road piece that some stand's aircraft envelope overhangs: it may be driven only while no aircraft stands
+//   there. A missing field means 0, and an access edge is never a place edge (a stand's own aircraft does not block its own visits).
+//   The router avoids place edges (PLACE_PENALTY_M of extra cost, not a ban), a route lists the middle of each run of place edges in
+//   `places`, and route(a, b, {clear: true}) never uses one. Whether a place is free is asked of the caller by flight-turnaround.js.
 //
 // A vehicle keeps to the right of an edge by LANE_OFFSET_M, so vehicles in opposite directions never share a line.
 // The corners of the centre line are rounded before the offset, so the lane has a smooth bend with no loops.
@@ -18,6 +22,7 @@ export const LANE_OFFSET_M = 1.6;
 export const ROAD_SPEED_MPS = 7;               // the speed limit on a mapped or derived road
 export const ACCESS_SPEED_MPS = 4.5;           // the limit on an access edge, the last stretch to a stand
 export const CORNER_RADIUS_M = 7;              // rounding of the road's centre line at a bend
+export const PLACE_PENALTY_M = 1000;           // extra cost of a place edge, in metres of road: a detour of up to about this much is taken instead
 const CACHE_MAX = 512;
 const ROAD_KINDS = new Set(['mapped', 'derived', 'access']);
 const edgeSpeed = kind => kind === 'access' ? ACCESS_SPEED_MPS : ROAD_SPEED_MPS;
@@ -58,13 +63,14 @@ function laneRoute(nodes, seq, edgeSeq, edges) {
   if (raw.length < 2) {
     const p = raw[0] ?? [0, 0];
     return {points: [[p[0], p[1]]], lim: Float64Array.of(ACCESS_SPEED_MPS), cum: Float64Array.of(0), hs: Float64Array.of(0), length: 0, crossings: [],
-      path: null};
+      places: [], path: null};
   }
   // Per segment: its speed limit and whether it crosses a taxiway. Zero-length segments of the node sequence were removed above.
-  const segSpeed = [], segCross = [];
+  const segSpeed = [], segCross = [], segPlace = [];
   for (let i = 0, k = 0; i < seq.length - 1; i++) {
     if (hypot(nodes[seq[i + 1]][0] - nodes[seq[i]][0], nodes[seq[i + 1]][1] - nodes[seq[i]][1]) <= 1e-6) continue;
-    segSpeed[k] = edgeSpeed(edges[edgeSeq[i]].kind); segCross[k] = edges[edgeSeq[i]].crossing ? [raw[k], raw[k + 1]] : null; k++;
+    segSpeed[k] = edgeSpeed(edges[edgeSeq[i]].kind); segCross[k] = edges[edgeSeq[i]].crossing ? [raw[k], raw[k + 1]] : null;
+    segPlace[k] = edges[edgeSeq[i]].place === 1; k++;
   }
   // 1. The centre line with rounded bends (quadratic fillets), each point with its limit.
   const centre = [raw[0]], limit = [segSpeed[0]];
@@ -107,12 +113,8 @@ function laneRoute(nodes, seq, edgeSeq, edges) {
     const a = pts[Math.max(0, i - 1)], b = pts[Math.min(n - 1, i + 1)];
     hs[i] = Math.atan2(b[0] - a[0], -(b[1] - a[1]));
   }
-  // 3. Where the lane crosses a taxiway: the lane point nearest to the middle of the crossing segment.
-  const crossings = [];
-  for (let k = 0; k < segCross.length; k++) {
-    if (!segCross[k]) continue;
-    const [p, q] = segCross[k], dx = q[0] - p[0], dz = q[1] - p[1], d = hypot(dx, dz);
-    const m = [(p[0] + q[0]) / 2 - dz / d * LANE_OFFSET_M, (p[1] + q[1]) / 2 + dx / d * LANE_OFFSET_M];
+  // 3. Where the lane crosses a taxiway, and the middle of each run of place edges: the lane point nearest to the given spot.
+  const nearestLane = m => {
     let best = null;
     for (let i = 0; i < n - 1; i++) {
       const ex = pts[i + 1][0] - pts[i][0], ez = pts[i + 1][1] - pts[i][1], el = ex * ex + ez * ez;
@@ -120,11 +122,38 @@ function laneRoute(nodes, seq, edgeSeq, edges) {
       const x = pts[i][0] + ex * t, z = pts[i][1] + ez * t, gap = hypot(m[0] - x, m[1] - z);
       if (!best || gap < best.gap - 1e-9) best = {gap, s: cum[i] + t * Math.sqrt(el), x, z};
     }
-    if (best) crossings.push({s: best.s, x: best.x, z: best.z});
+    return best && {s: best.s, x: best.x, z: best.z};
+  };
+  const crossings = [], places = [];
+  for (let k = 0; k < segCross.length; k++) {
+    if (!segCross[k]) continue;
+    const [p, q] = segCross[k], dx = q[0] - p[0], dz = q[1] - p[1], d = hypot(dx, dz);
+    const hit = nearestLane([(p[0] + q[0]) / 2 - dz / d * LANE_OFFSET_M, (p[1] + q[1]) / 2 + dx / d * LANE_OFFSET_M]);
+    if (hit) crossings.push(hit);
+  }
+  for (let k = 0; k < segPlace.length; k++) {
+    if (!segPlace[k]) continue;
+    let end = k;
+    while (end + 1 < segPlace.length && segPlace[end + 1]) end++;
+    let total = 0;
+    for (let j = k; j <= end; j++) total += hypot(raw[j + 1][0] - raw[j][0], raw[j + 1][1] - raw[j][1]);
+    let rest = total / 2;
+    for (let j = k; j <= end; j++) {
+      const dx = raw[j + 1][0] - raw[j][0], dz = raw[j + 1][1] - raw[j][1], d = hypot(dx, dz);
+      if (rest <= d || j === end) {
+        const t = Math.min(1, rest / d);
+        const hit = nearestLane([raw[j][0] + dx * t - dz / d * LANE_OFFSET_M, raw[j][1] + dz * t + dx / d * LANE_OFFSET_M]);
+        if (hit) places.push(hit);
+        break;
+      }
+      rest -= d;
+    }
+    k = end;
   }
   crossings.sort((x, y) => x.s - y.s);
+  places.sort((x, y) => x.s - y.s);
   const length = cum[n - 1];
-  return {points: pts, lim: Float64Array.from(limit), cum, hs, length, crossings,
+  return {points: pts, lim: Float64Array.from(limit), cum, hs, length, crossings, places,
     path: {pts, cum, hs, length, lim: Float64Array.from(limit)}};
 }
 
@@ -139,7 +168,9 @@ export function createApronRoads(roads) {
     const length = hypot(nodes[b][0] - nodes[a][0], nodes[b][1] - nodes[a][1]);
     if (!(length > 1e-6)) continue;
     const kind = ROAD_KINDS.has(raw.kind) ? raw.kind : 'mapped';
-    const e = {a, b, kind, oneway: raw.oneway ? 1 : 0, crossing: raw.crossing ? 1 : 0, length, cost: length / edgeSpeed(kind)};
+    const place = raw.place && kind !== 'access' ? 1 : 0;
+    const e = {a, b, kind, oneway: raw.oneway ? 1 : 0, crossing: raw.crossing ? 1 : 0, place, length,
+      cost: length / edgeSpeed(kind) + (place ? PLACE_PENALTY_M / ROAD_SPEED_MPS : 0)};
     edges.push(e);
     const id = edges.length - 1;
     adjacency[a].push({to: b, edge: id});
@@ -164,7 +195,7 @@ export function createApronRoads(roads) {
     return value;
   };
 
-  function search(from, to) {
+  function search(from, to, clear) {
     const cost = new Float64Array(nodes.length).fill(Infinity), prev = new Int32Array(nodes.length).fill(-1), via = new Int32Array(nodes.length).fill(-1);
     const done = new Uint8Array(nodes.length), heap = [];
     cost[from] = 0; heapPush(heap, 0, from);
@@ -174,6 +205,7 @@ export function createApronRoads(roads) {
       done[u] = 1;
       if (u === to) break;
       for (const {to: v, edge} of adjacency[u]) {
+        if (clear && edges[edge].place) continue;
         const next = c + edges[edge].cost;
         if (next < cost[v] - 1e-12) { cost[v] = next; prev[v] = u; via[v] = edge; heapPush(heap, next, v); }
       }
@@ -187,25 +219,34 @@ export function createApronRoads(roads) {
 
   // {points: [[x, z], ...] (the lane line), length, crossings: [{s, x, z}], lim, cum, hs, path} or null. The result is cached
   // and shared: callers must not change it. `path` is {pts, cum, hs, length, lim} for flight-turnaround's path sampler.
-  function route(fromNode, toNode) {
+  // With {clear: true} no place edge is used (null when there is no other way). Otherwise a place edge is a last resort, and the route
+  // lists the places it still passes in `places: [{s, x, z}]`.
+  function route(fromNode, toNode, options) {
     if (!Number.isInteger(fromNode) || !Number.isInteger(toNode) || !valid[fromNode] || !valid[toNode]) return null;
-    const key = fromNode + '>' + toNode;
+    const clear = options?.clear === true, key = fromNode + (clear ? '>c' : '>') + toNode, other = fromNode + (clear ? '>' : '>c') + toNode;
     if (routes.has(key)) return routes.get(key);
-    const found = fromNode === toNode ? {seq: [fromNode], edgeSeq: []} : search(fromNode, toNode);
-    return remember(routes, key, found ? laneRoute(nodes, found.seq, found.edgeSeq, edges) : null);
+    const found = fromNode === toNode ? {seq: [fromNode], edgeSeq: []} : search(fromNode, toNode, clear);
+    if (!found) return remember(routes, key, null);
+    // A route without a place edge is the same object with and without {clear: true}.
+    const plain = !found.edgeSeq.some(e => edges[e].place), twin = plain ? routes.get(other) : null;
+    const made = twin && twin.places.length === 0 ? twin : laneRoute(nodes, found.seq, found.edgeSeq, edges);
+    if (plain && made !== twin) remember(routes, other, made);
+    return remember(routes, key, made);
   }
 
-  // The depot of a kind with the shortest road to the stand's access node: {depot, route (depot -> stand), back (stand -> depot),
+  // The depot of a kind with the shortest road to the stand's access node (options {clear: true}: without place edges): {depot, route (depot -> stand), back (stand -> depot),
   // node (the access node), index}. A depot with no way back is skipped. Ties go to the lower depot index.
-  function nearestDepot(kind, standId) {
-    const key = kind + '|' + standId;
+  function nearestDepot(kind, standId, options) {
+    const clear = options?.clear === true, key = kind + (clear ? '|c|' : '|') + standId;
     if (nearest.has(key)) return nearest.get(key);
     const node = accessNode(standId);
     let best = null;
     if (node !== null) {
       (depots[kind] ?? []).forEach((depot, index) => {
-        const into = route(depot.node, node), back = route(node, depot.node);
-        if (into && back && (!best || into.length < best.route.length - 1e-9)) best = {depot, route: into, back, node, index};
+        const into = route(depot.node, node, options), back = route(node, depot.node, options);
+        if (!into || !back) return;
+        const used = into.places.length + back.places.length > 0;       // a depot that needs no place edge wins over a nearer one that does
+        if (!best || (best.used ? !used : false) || (best.used === used && into.length < best.route.length - 1e-9)) best = {depot, route: into, back, node, index, used};
       });
     }
     return remember(nearest, key, best);
@@ -214,6 +255,6 @@ export function createApronRoads(roads) {
   return {
     nodeCount: nodes.length, edgeCount: edges.length,
     route, nearestDepot, access: accessNode,
-    reachable: (kind, standId) => nearestDepot(kind, standId) !== null
+    reachable: (kind, standId, options) => nearestDepot(kind, standId, options) !== null
   };
 }

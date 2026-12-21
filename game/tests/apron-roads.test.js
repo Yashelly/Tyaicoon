@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ACCESS_SPEED_MPS, LANE_OFFSET_M, ROAD_SPEED_MPS, createApronRoads} from '../src/apron-roads.js';
+import {ACCESS_SPEED_MPS, LANE_OFFSET_M, PLACE_PENALTY_M, ROAD_SPEED_MPS, createApronRoads} from '../src/apron-roads.js';
 
 // A fictional apron far from the origin. x east, z south. Nodes:
 //   0 -- 1 -- 2        a mapped road east along z = 500 (0 -> 2: 200 m)
@@ -163,4 +163,74 @@ test('the access map may be a plain object and the key may be a number', () => {
   assert.equal(roads.access(12), 6);
   assert.equal(roads.access('12'), 6);
   assert.ok(roads.nearestDepot('bus', 12));
+});
+
+// ---------------------------------------------------------------------------------------------- place edges
+// A road piece that some stand's aircraft overhangs: driven only while that stand is empty.
+//   0 -- 1 == 2 == 3 -- 4         a straight mapped road along z = 0 whose middle pieces 1-2 and 2-3 are `place` edges
+//   1 -- 5 -- 6 -- 3              a detour south along z = 400 (1000 m, 800 m longer than the 200 m of place edges between 1 and 3)
+//   7 -- 4                        an access edge, flagged place by mistake
+const placeNodes = [P(0, 0), P(100, 0), P(200, 0), P(300, 0), P(400, 0), P(100, 400), P(300, 400), P(400, -30)];
+function placeFixture({detour = true, extra = []} = {}) {
+  return createApronRoads({
+    nodes: placeNodes,
+    edges: [edge(0, 1), edge(1, 2, {place: 1}), edge(2, 3, {place: 1}), edge(3, 4), edge(7, 4, {kind: 'access', place: 1}),
+      ...(detour ? [edge(1, 5), edge(5, 6), edge(6, 3)] : []), ...extra],
+    access: new Map([['s1', 7]]),
+    depots: {bus: [{node: 0, x: placeNodes[0][0], z: placeNodes[0][1], heading: 90}], bowser: [], catering: []}
+  });
+}
+
+test('place edges: a route avoids them when a detour exists, and uses them only as a last resort', () => {
+  const detour = placeFixture();
+  const around = detour.route(0, 4);
+  assert.deepEqual(around.places, [], 'the detour costs 800 m more, less than the penalty of ' + PLACE_PENALTY_M + ' m');
+  assert.ok(around.length > 900, `detour length ${around.length}`);
+  const only = placeFixture({detour: false}).route(0, 4);
+  assert.ok(only && Math.abs(only.length - 400) < 1, `straight ${only.length}`);
+  // One entry per run of place edges: the middle of the two pieces 1-2 and 2-3 (x = 200 on the lane to the right of the heading, south).
+  assert.equal(only.places.length, 1);
+  assert.ok(Math.abs(only.places[0].x - (X0 + 200)) < 1 && Math.abs(only.places[0].z - (Z0 + LANE_OFFSET_M)) < 0.01, JSON.stringify(only.places[0]));
+  assert.ok(Math.abs(only.places[0].s - 200) < 1, `s ${only.places[0].s}`);
+  assert.deepEqual(only.crossings, []);
+  // The same road back: the lane is on the other side and the middle is the same.
+  const back = placeFixture({detour: false}).route(4, 0);
+  assert.equal(back.places.length, 1);
+  assert.ok(Math.abs(back.places[0].x - (X0 + 200)) < 1 && Math.abs(back.places[0].z - (Z0 - LANE_OFFSET_M)) < 0.01);
+});
+
+test('place edges: route(a, b, {clear: true}) never uses one, and reachable and nearestDepot take the option', () => {
+  const only = placeFixture({detour: false});
+  assert.equal(only.route(0, 4, {clear: true}), null);
+  assert.equal(only.route(0, 1, {clear: true}).length > 0, true, 'a road that needs no place edge is still routed');
+  assert.ok(only.route(0, 4));
+  assert.equal(only.reachable('bus', 's1'), true);
+  assert.equal(only.reachable('bus', 's1', {clear: true}), false);
+  assert.equal(only.nearestDepot('bus', 's1', {clear: true}), null);
+  assert.equal(only.nearestDepot('bus', 's1').used, true, 'the depot route passes a place edge');
+  const detour = placeFixture();
+  const clear = detour.route(0, 4, {clear: true});
+  assert.ok(clear && clear.places.length === 0 && clear.length > 900);
+  assert.equal(detour.nearestDepot('bus', 's1', {clear: true}).route, detour.route(0, 7, {clear: true}));
+  assert.equal(detour.nearestDepot('bus', 's1').used, false);
+  // A route without a place edge is one cached object with and without the option; the two caches never mix a place route into {clear}.
+  assert.equal(detour.route(0, 4), detour.route(0, 4, {clear: true}));
+  assert.notEqual(only.route(0, 3), null);
+  assert.equal(only.route(0, 3).places.length, 1);
+});
+
+test('place edges: the penalty is a detour budget, not a ban; an access edge is never a place edge; a missing field is 0', () => {
+  // A detour that is shorter than the penalty is taken; a detour much longer than it is not.
+  const near = createApronRoads({nodes: [P(0, 0), P(200, 0), P(100, 300)],
+    edges: [edge(0, 1, {place: 1}), edge(0, 2), edge(2, 1)], access: new Map(), depots: {}});
+  assert.deepEqual(near.route(0, 1).places, [], 'a 650 m detour beats a 200 m place edge with a penalty of ' + PLACE_PENALTY_M);
+  const far = createApronRoads({nodes: [P(0, 0), P(200, 0), P(100, 3000)],
+    edges: [edge(0, 1, {place: 1}), edge(0, 2), edge(2, 1)], access: new Map(), depots: {}});
+  assert.equal(far.route(0, 1).places.length, 1, 'a 6 km detour does not');
+  assert.ok(far.route(0, 1).length < 250);
+  const access = placeFixture({detour: false}).route(7, 4);
+  assert.deepEqual(access.places, [], 'an access edge ignores place');
+  const none = fixture();
+  assert.deepEqual(none.route(0, 2).places, [], 'no field means no place');
+  assert.deepEqual(none.route(0, 0).places, []);
 });
