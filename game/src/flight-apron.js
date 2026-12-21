@@ -3,6 +3,7 @@
 import * as T from 'three';
 import {createAirfieldLights, KIND_ORDER} from './airfield-lights.js';
 import {carryOnFromNetwork, junctionOf} from './turnaround-layer.js';
+import {POOL, mastPools} from './airfield-objects.js';
 
 // The stand service table of this fictional apron, in the format of the scene's `manifest.airfield_objects.service`
 // (harness/airfield_service.py, docs/SCENES.md) but written by hand: positions are scene metres (so `lon` is x and `lat` is
@@ -76,6 +77,54 @@ export function practiceService(stands) {
   rows.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1]));
   return {version: 1, kinds, columns, rows, bridges: {columns: ['stand', 'object', 'rotundaLon', 'rotundaLat', 'cabLon', 'cabLat'], rows: bridges},
     summary: {stands: stands.length, light: 0, lightStands: [], contact: bridges.length, status: 'Synthetic (fictional, hand-written)'}};
+}
+
+// Floodlight masts along the west (landside) edge of the practice apron, in the format of the scene's `manifest.airfield_objects`
+// (docs/SCENES.md): one row per mast, `heading` the aim of its light pool, `p1` its height, `p2` the number of lamp heads. They stand 100 m
+// behind the stop line of the stands, between two stands (and one beyond each end), like the masts of a real remote apron; every
+// number is invented. The object layer draws them, and `practiceMastPools` gives the pools that the scene's tile lighting paints for them.
+export const PRACTICE_MAST_HEIGHT_M = 30, PRACTICE_MAST_HEADS = 6, PRACTICE_MASTS_BEHIND_M = 100;
+const OBJECT_COLUMNS = ['id', 'lon', 'lat', 'kind', 'heading', 'p1', 'p2', 'p3', 'status', 'paramStatus'];
+const OBJECT_KINDS = ['tower', 'windsock', 'jetbridge', 'mast', 'fence', 'stairs', 'baggage', 'beltloader', 'gpu', 'bowser', 'bus', 'followme', 'deicer', 'firetruck'];
+export function practiceObjects(stands) {
+  const zs = stands.map(s => s.stop[1]).sort((a, b) => a - b), x = Math.min(...stands.map(s => s.stop[0])) - PRACTICE_MASTS_BEHIND_M;
+  const pitch = zs.length > 1 ? (zs.at(-1) - zs[0]) / (zs.length - 1) : 70;
+  const marks = [zs[0] - pitch / 2, ...zs.slice(1).map((z, i) => (z + zs[i]) / 2), zs.at(-1) + pitch / 2];
+  const far = marks.map((z, i) => [`practice-mast-${i + 1}`, x, z, OBJECT_KINDS.indexOf('mast'), 90, PRACTICE_MAST_HEIGHT_M, PRACTICE_MAST_HEADS, null, 3, 3]);
+  return {version: 1, columns: OBJECT_COLUMNS, kinds: OBJECT_KINDS, params: {}, statuses: ['Observed', 'Derived', 'Estimated', 'Synthetic'], far, rows: [],
+    count: far.length, summary: {status: 'Synthetic (fictional, hand-written)'}};
+}
+// The pools of those masts as the object layer hands them to the tile lighting (mastPools), plus what a tile lighting paints from one:
+// {x, z, radius, strength}: the centre `poolAhead` ahead of the mast along its aim.
+export function practiceMastPools(legend, room = 24) {
+  const lamps = mastPools(legend.far, legend.columns, legend.kinds, p => p, null, room);
+  return lamps.map(f => {
+    const [x, z] = f.geometry.coordinates, bearing = f.properties.heads[0].bearing * Math.PI / 180, p = f.properties;
+    return {x: x + Math.sin(bearing) * p.poolAhead, z: z - Math.cos(bearing) * p.poolAhead, radius: p.poolRadius, strength: p.poolStrength, kelvin: POOL.kelvin};
+  });
+}
+// The review demo has no tile lighting, which paints these pools into the ground in the game (street-lighting.js): this stands in for it,
+// one additive instanced quad per pool (flat in the middle, soft at the edge), off by day. Not part of the game.
+export function createPracticePoolDecals(scene, pools) {
+  const geometry = new T.PlaneGeometry(2, 2).rotateX(-Math.PI / 2);
+  const night = {value: 0};
+  const material = new T.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: T.AdditiveBlending, uniforms: {uNight: night},
+    vertexShader: 'attribute float aStrength; varying vec2 v; varying float k; void main() { v = position.xz; k = aStrength; gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0); }',
+    fragmentShader: `uniform float uNight; varying vec2 v; varying float k;
+      void main() { float r = length(v); float a = (1.0 - smoothstep(0.35, 1.0, r)) * k * smoothstep(0.08, 0.7, uNight) * 0.17;
+        gl_FragColor = vec4(vec3(1.0, 0.73, 0.45) * a, 1.0); }`,
+  });
+  const mesh = new T.InstancedMesh(geometry, material, Math.max(1, pools.length));
+  mesh.name = 'Practice mast pools';
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 5;
+  const strength = new Float32Array(Math.max(1, pools.length)), m = new T.Matrix4();
+  pools.forEach((p, i) => { m.makeScale(p.radius, 1, p.radius).setPosition(p.x, 0.04, p.z); mesh.setMatrixAt(i, m); strength[i] = p.strength; });
+  geometry.setAttribute('aStrength', new T.InstancedBufferAttribute(strength, 1));
+  mesh.count = pools.length;
+  scene.add(mesh);
+  return {mesh, setNight(value) { night.value = value; }, dispose() { scene.remove(mesh); geometry.dispose(); material.dispose(); }};
 }
 
 export function createPracticeField(scene) {

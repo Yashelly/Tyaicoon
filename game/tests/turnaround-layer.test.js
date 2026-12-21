@@ -8,13 +8,13 @@ import * as THREE from 'three';
 import {compileService} from '../src/flight-service.js';
 import {createFlightLayer, flightDetails} from '../src/flight-layer.js';
 import {createAirfieldObjects, GSE_FAR_M, GSE_NEAR_M} from '../src/airfield-objects.js';
-import {TURNAROUND_PARTS, TURNAROUND_FAR, buildTurnaroundPart} from '../src/airfield-object-shapes.js';
-import {practiceCarryOn, practiceRouter, practiceService, practiceTaxiGraph} from '../src/flight-apron.js';
+import {TURNAROUND_PARTS, TURNAROUND_FAR, TOW_BAR_M, PUSH_TUG_FRONT_Z, CHOCK_SIZE_M, buildTurnaroundPart} from '../src/airfield-object-shapes.js';
+import {practiceCarryOn, practiceMastPools, practiceObjects, practiceRouter, practiceService, practiceTaxiGraph, PRACTICE_MAST_HEIGHT_M} from '../src/flight-apron.js';
 import {BEACON_LEAD_S} from '../src/flight-ground.js';
 import * as followMe from '../src/flight-followme.js';
 import * as planner from '../src/flight-turnaround.js';
 import {
-  BUDGET, CARRY_MAX_M, CARRY_MIN_M, anchorCarry, MAX_DRAW_CALLS, PLAN_INTERVAL_S, RANGE_M, arrivalHeadingAt, bindStands, bridgeLoses, budgetFor, carryOnFromNetwork, createPlanCache,
+  BEACON_GLOW_PX, BEACON_HZ, BEACON_DUTY, BUDGET, CARRY_MAX_M, CARRY_MIN_M, anchorCarry, MAX_DRAW_CALLS, PLAN_INTERVAL_S, RANGE_M, arrivalHeadingAt, bindStands, bridgeLoses, budgetFor, carryOnFromNetwork, createPlanCache,
   createTurnaroundLayer, decodeService, deriveOccupancy, fitPrefix, junctionOf, occupanciesOf, occupancyAt, standTargets, trainOffset, vehicleElements,
 } from '../src/turnaround-layer.js';
 
@@ -626,4 +626,90 @@ test('without a carry-on from the network there is no follow-me car, and one is 
   const noEdges = layerFor({setting: 'always'});                                   // the router has no edges at all
   assert.equal(maxCars(noEdges), 0);
   noEdges.dispose();
+});
+
+test('the pushback tractor carries a tow bar one tow-bar length long, to the nose wheel, that grows out of it while it is attached', () => {
+  assert.equal(TOW_BAR_M, planner.TURNAROUND.TOW_BAR_M, 'the shape and the plan agree on the length of the bar');
+  const geometry = buildTurnaroundPart('pushTug'), seg = geometry.getAttribute('aSeg').array, z = geometry.getAttribute('position').array;
+  let reach = 0, count = 0;
+  for (let i = 0; i < seg.length; i++) if (seg[i] === 1) { reach = Math.min(reach, z[3 * i + 2]); count++; }
+  assert.ok(count > 0 && count <= 3 * 40, `${count} bar vertices`);
+  assert.ok(Math.abs(reach - (PUSH_TUG_FRONT_Z - TOW_BAR_M)) < 0.35, `the bar's head is at the nose wheel, ${reach}`);
+  geometry.dispose();
+  // in the layer the bar is out (aBar 1) for the stand whose tug is attached and in (0) for the others
+  const layer = layerFor();
+  const camera = cameraAt(200, 20, -60, [250, 0, -105]);
+  const s4 = standById('S4'), occupancy = occupanciesOf(compiled, 'S4')[0];
+  const bar = t => {
+    for (let i = 0; i < 12; i++) layer.frame(camera, t, false);
+    const tug = layer.inspect('S4').handles.tug[0];
+    return tug.pool.attr.aBar.array[tug.index];
+  };
+  assert.ok(s4 && occupancy);
+  assert.equal(bar(occupancy.end - 3), 1);
+  assert.equal(bar(occupancy.start + 120), 0);
+  layer.dispose();
+});
+
+test('a chock is as small as a real one and the beacon is a lens with a glow quad in one geometry', () => {
+  assert.deepEqual(CHOCK_SIZE_M, [0.45, 0.2, 0.2]);
+  const chocks = buildTurnaroundPart('marker'), seg = chocks.getAttribute('aSeg').array, x = chocks.getAttribute('position').array;
+  let width = 0;
+  for (let i = 0; i < seg.length; i++) if (seg[i] === 0) width = Math.max(width, Math.abs(x[3 * i]));
+  assert.ok(Math.abs(width - 0.1) < 1e-6, `a chock is 0.2 m wide, half ${width}`);
+  chocks.dispose();
+  const beacon = buildTurnaroundPart('beacon'), kinds = beacon.getAttribute('aSeg').array, corner = beacon.getAttribute('aCorner').array;
+  const lens = kinds.filter(k => k === 0).length, glow = kinds.filter(k => k === 1).length;
+  assert.equal(glow, 6, 'one quad');
+  assert.ok(lens >= 24 && lens + glow <= 3 * TURNAROUND_PARTS.beacon.tris);
+  for (let i = 0; i < kinds.length; i++) assert.equal(kinds[i] === 1, corner[2 * i] !== 0, 'only the quad has corners');
+  beacon.dispose();
+  // about 1 Hz with a short duty cycle, and a glow whose size on the screen is bounded
+  assert.ok(BEACON_HZ >= 0.8 && BEACON_HZ <= 1.2 && BEACON_DUTY > 0.1 && BEACON_DUTY < 0.35);
+  assert.ok(BEACON_GLOW_PX.night[0] >= 8 && BEACON_GLOW_PX.night[1] <= 48 && BEACON_GLOW_PX.day[1] < BEACON_GLOW_PX.night[1]);
+});
+
+test('the stand wash: one pooled quad per occupied stand in range, only at night, capped, and the layer stays within its draw calls', () => {
+  const nightAt = (profile, night) => {
+    const layer = layerFor({profile, night});
+    const camera = cameraAt(150, 120, -105, [250, 0, -105]);
+    let washes = 0, calls = 0, occupied = 0;
+    for (const t of [43500, 43510, 43520]) {
+      for (let i = 0; i < 12; i++) layer.frame(camera, t, night);
+      const stats = layer.stats();
+      washes = Math.max(washes, stats.washes);
+      calls = Math.max(calls, stats.drawCalls);
+      occupied = Math.max(occupied, stats.active);
+      assert.ok(stats.instances <= stats.cap, 'the wash is not counted in the instance cap, which holds');
+    }
+    const result = {washes, calls, occupied, cap: budgetFor(profile).wash, pool: layer.pools().wash};
+    layer.dispose();
+    return result;
+  };
+  const day = nightAt(null, false), night = nightAt(null, true), phone = nightAt(PHONE, true);
+  assert.equal(day.washes, 0, 'off by day: no instance, no draw call');
+  assert.ok(night.occupied >= 8 && night.washes >= 8 && night.washes <= night.cap, `${night.washes} washes for ${night.occupied} occupied stands`);
+  assert.equal(night.cap, 24);
+  assert.ok(night.calls <= MAX_DRAW_CALLS, `${night.calls} draw calls`);
+  assert.equal(phone.cap, 8);
+  assert.ok(phone.washes <= 8 && phone.washes >= 1, `${phone.washes} washes on the phone`);
+  assert.ok(phone.calls <= MAX_DRAW_CALLS);
+  assert.equal(night.pool.capacity, 24, 'a fixed pool');
+});
+
+test('the practice apron has floodlight masts along its edge, which give pools aimed at the stands', () => {
+  const legend = practiceObjects(airport.stands);
+  const masts = legend.far;
+  assert.equal(masts.length, airport.stands.length + 1, 'one between every two stands and one beyond each end');
+  const stopX = Math.min(...airport.stands.map(s => s.stop[0]));
+  for (const row of masts) assert.ok(row[1] < stopX - 50 && row[4] === 90 && row[5] === PRACTICE_MAST_HEIGHT_M, 'behind the stop line, aimed east, tall');
+  const pools = practiceMastPools(legend);
+  assert.equal(pools.length, masts.length);
+  for (const pool of pools) {
+    assert.ok(pool.x > masts[0][1] && pool.x < stopX + 20 && pool.radius > 40 && pool.radius <= 55, 'the pool is ahead of the mast, towards the stands');
+  }
+  // the object layer takes them as a scene's far set and draws them with the layer
+  const layer = createAirfieldObjects({scene: new THREE.Scene(), manifest: {airfield_objects: legend}, project: identity, search: ''});
+  assert.equal(layer.stats().far, masts.length);
+  layer.dispose();
 });

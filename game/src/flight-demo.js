@@ -3,7 +3,8 @@ import * as T from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {createFlightLayer} from './flight-entry.js';
 import {occupanciesOf} from './turnaround-layer.js';
-import {createPracticeField,practiceCarryOn,practiceRouter,practiceService,practiceTaxiGraph} from './flight-apron.js';
+import {createPracticeField,createPracticePoolDecals,practiceCarryOn,practiceMastPools,practiceObjects,practiceRouter,practiceService,practiceTaxiGraph} from './flight-apron.js';
+import {createAirfieldObjects} from './airfield-objects.js';
 import {chooseProfile,readSignals} from './device-profile.js';
 import schedule from '../tests/fixtures/flights.json';
 import airfields from '../tests/fixtures/flight-network.json';
@@ -48,8 +49,13 @@ scene.add(dome);
 const airport=airfields.airfields[0];
 const network=practiceRouter(airport);
 // The practice field serves every stand with a hand-written service table and sends a follow-me car to every arrival.
+// The floodlight masts along the apron edge go through the object layer, as a scene's do; its mast pools are what the game's tile lighting
+// paints into the ground. This page has no tile lighting, so a stand-in draws them (flight-apron.js).
+const objectsLegend=practiceObjects(airport.stands);
+const objects=createAirfieldObjects({scene,manifest:{airfield_objects:objectsLegend},project:p=>p,profile,search:location.search});
+const poolDecals=createPracticePoolDecals(scene,practiceMastPools(objectsLegend,profile.airfieldMastPools));
 const layer=createFlightLayer({scene,block:{schedule,options:{runway:'18',followMe:'always'}},airfields,profile,network,
-  serviceTable:practiceService(airport.stands),project:p=>p,carryOn:practiceCarryOn(practiceTaxiGraph(airport))});
+  serviceTable:practiceService(airport.stands),project:p=>p,objects,carryOn:practiceCarryOn(practiceTaxiGraph(airport))});
 scene.getObjectByName('Scheduled aircraft').castShadow=true;
 const shotsAt={lamps:43198.04,final:43193.08,touchdown:43200.08,takeoff:44139.08,above:43500.08,cockpit:43164.08};
 // Review views of the turnaround. They look at the ground, not at an airborne subject: the camera stays where it is put.
@@ -70,6 +76,8 @@ function lighting(value) {
   night=value;
   get('night').setAttribute('aria-pressed',String(night));
   field.lights.setNight(night?1:0);
+  objects.setNight(night?1:0);
+  poolDecals.setNight(night?1:0);
   dome.material.uniforms.horizon.value.setHex(night?0x374865:0xf6e8cd);
   dome.material.uniforms.zenith.value.setHex(night?0x070f24:0x669ece);
   sky.intensity=night?.48:1.75;

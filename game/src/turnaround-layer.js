@@ -34,7 +34,7 @@ import * as THREE from 'three';
 import * as planner from './flight-turnaround.js';
 import {CART_GAP_M, GSE_FAR_M, GSE_NEAR_M, NIGHT_ON, VEHICLE, composeMatrix} from './airfield-objects.js';
 import {
-  BEACON_AT, BELT_PIVOT, BRIDGE, FAR_BOXES, FLIGHT_BASE_Y, FLIGHT_PLATFORM_Y, PALETTE, TURNAROUND_FAR, buildTurnaroundPart,
+  BEACON_AT, BELT_PIVOT, BELT_TIP_Z, BRIDGE, FAR_BOXES, FLIGHT_BASE_Y, FLIGHT_PLATFORM_Y, PALETTE, PUSH_TUG_FRONT_Z, TURNAROUND_FAR, buildTurnaroundPart,
 } from './airfield-object-shapes.js';
 
 export const RANGE_M = GSE_FAR_M, NEAR_M = GSE_NEAR_M;
@@ -44,8 +44,8 @@ const HYSTERESIS_M = 25;
 // Instances in all (vehicles, bridges, beacons, chocks and cones, the follow-me car) and the stands sampled each frame.
 // `instances`: detailed vehicles (inside NEAR_M); `far`: flat boxes of the vehicles beyond it (one instance each).
 export const BUDGET = {
-  desktop: {instances: 640, far: 640, active: 16, robin: 3, stands: 128, plans: 48},
-  phone: {instances: 192, far: 320, active: 6, robin: 2, stands: 64, plans: 16},
+  desktop: {instances: 640, far: 640, active: 16, robin: 3, stands: 128, plans: 48, wash: 24},
+  phone: {instances: 192, far: 320, active: 6, robin: 2, stands: 64, plans: 16, wash: 8},
 };
 export const DYNAMIC_SHARE = 0.25;           // of the instances: beacons, markers and the follow-me car (compacted every frame)
 // A plan costs 2 to 15 ms (measured, Node): one a frame, the current occupancy before an upcoming one.
@@ -56,8 +56,7 @@ export const MAX_CARTS = 4, MARKERS_PER_STAND = 12;
 export const FOLLOW_LEAD_M = 60;
 const HOME_KINDS = ['stairs', 'beltloader', 'baggage', 'gpu', 'tug'];
 const STATIC_KINDS = ['stairs', 'beltloader', 'baggage', 'gpu'];       // the kinds of the object layer this layer replaces
-const BEACON_PERIOD_HZ = 1.4;
-const STAIRS_LOW_SCALE = 0.5, BELT_STOW_RAD = -0.1, BELT_REACH_M = 5.3, BELT_MIN_RAD = 0.07, BELT_MAX_RAD = 0.5;
+const STAIRS_LOW_SCALE = 0.5, BELT_STOW_RAD = -0.1, BELT_REACH_M = 2.1 - BELT_TIP_Z, BELT_MIN_RAD = 0.07, BELT_MAX_RAD = 0.5;
 const FOLLOW_LEAD_BEFORE_S = 5;
 
 const clamp01 = x => (x < 0 ? 0 : x > 1 ? 1 : x);
@@ -69,7 +68,8 @@ export const budgetFor = profile => {
   const instances = Number.isFinite(profile?.turnaroundInstances) ? Math.max(0, Math.floor(profile.turnaroundInstances)) : base.instances;
   const dynamic = Math.floor(instances * DYNAMIC_SHARE);
   const far = Number.isFinite(profile?.turnaroundFar) ? Math.max(0, Math.floor(profile.turnaroundFar)) : base.far;
-  return {...base, instances, far, dynamic, fixed: instances - dynamic};
+  const wash = Number.isFinite(profile?.turnaroundWash) ? Math.max(0, Math.floor(profile.turnaroundWash)) : base.wash;
+  return {...base, instances, far, wash, dynamic, fixed: instances - dynamic};
 };
 
 // ---------------------------------------------------------------------------------------------------- the service table
@@ -482,6 +482,12 @@ const GLSL = {
     begin: `if (aSeg > 0.5 && aSeg < 1.5) { transformed.y += -position.z * aBridge.y; transformed.z *= (aBridge.x - ${CAB_LEN}); }
       else if (aSeg > 1.5) { transformed.z -= aBridge.x - ${CAB_LEN} * 0.5; transformed.y += mix(aBridge.z, aBridge.y, smoothstep(0.9, ${FLOOR} - 0.35, position.y)); }`,
   },
+  // The pushback tractor: its tow bar (`aSeg` 1) grows out of the front (z = PUSH_TUG_FRONT_Z) by `aBar`, 0 (folded in) to 1.
+  tow: {
+    declare: 'attribute float aSeg;\nattribute float aBar;',
+    normal: '',
+    begin: `if (aSeg > 0.5) transformed.z = ${PUSH_TUG_FRONT_Z.toFixed(3)} + (transformed.z - ${PUSH_TUG_FRONT_Z.toFixed(3)}) * aBar;`,
+  },
   plain: {declare: '', normal: '', begin: ''},
 };
 const glowOf = (rgb = 'vColor') => `totalEmissiveRadiance += ${rgb} * vGlow * smoothstep(${NIGHT_ON[0]}, ${NIGHT_ON[1]}, uNight) * 2.6;`;
@@ -525,16 +531,83 @@ function markerMaterial() {
   };
   return material;
 }
-// The beacon lens: unlit amber, flashing by the shared clock (`uBlink`, seconds) and a phase per instance.
+// The beacon: a small amber lens and a glow. By the shared wall clock (`uBlink`, seconds) and a phase per instance the lens flashes
+// BEACON_HZ times a second for BEACON_DUTY of each period, quickest at the start; while it flashes a camera-facing quad, in the same
+// draw call, adds a soft amber glow whose size on the screen is bounded (BEACON_GLOW_PX) so that it reads at 300 m and does not swamp the
+// view up close. By day the glow is a small hint, at night (`uNight`) it is full. Premultiplied blending: the lens is opaque, the glow
+// adds light; nothing writes depth. No real light, no shadow.
+export const BEACON_HZ = 1.0, BEACON_DUTY = 0.22, BEACON_GLOW_PX = {day: [5, 12], night: [10, 40]};     // diameter on a 900 px high view
 function beaconMaterial(uniforms) {
-  const material = new THREE.MeshBasicMaterial({vertexColors: true, toneMapped: false});
-  material.customProgramCacheKey = () => 'turnaround-beacon-v1';
-  material.onBeforeCompile = shader => {
-    shader.uniforms.uBlink = uniforms.blink;
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>\nattribute float aPhase;\nuniform float uBlink;`)
-      .replace('#include <project_vertex>', `#include <project_vertex>\n  if (fract(uBlink * ${BEACON_PERIOD_HZ.toFixed(2)} + aPhase) > 0.45) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);`);
-  };
+  const [dayMin, dayMax] = BEACON_GLOW_PX.day, [nightMin, nightMax] = BEACON_GLOW_PX.night;
+  const material = new THREE.ShaderMaterial({
+    vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+    blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+    blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
+    uniforms: {uBlink: uniforms.blink, uNight: uniforms.night, uRes: uniforms.res},
+    vertexShader: `
+      attribute float aPhase; attribute float aSeg; attribute vec2 aCorner;
+      uniform float uBlink, uNight; uniform vec2 uRes;
+      varying vec3 vColour; varying vec2 vCorner; varying float vSeg, vPulse, vNight;
+      void main() {
+        float p = fract(uBlink * ${BEACON_HZ.toFixed(2)} + aPhase);
+        vPulse = p < ${BEACON_DUTY.toFixed(2)} ? 1.0 - 0.45 * p / ${BEACON_DUTY.toFixed(2)} : 0.0;
+        vNight = smoothstep(${NIGHT_ON[0]}, ${NIGHT_ON[1]}, uNight);
+        vColour = color; vCorner = aCorner; vSeg = aSeg;
+        vec4 eye = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+        if (aSeg > 0.5) {
+          if (vPulse <= 0.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+          eye.z += 0.45;                                                  // in front of the lens, so that the lens does not hide the glow's middle
+          gl_Position = projectionMatrix * eye;
+          float dist = max(1.0, -eye.z);
+          float px = mix(clamp(300.0 / dist, ${dayMin.toFixed(1)}, ${dayMax.toFixed(1)}), clamp(1300.0 / dist, ${nightMin.toFixed(1)}, ${nightMax.toFixed(1)}), vNight) * uRes.y / 900.0;
+          gl_Position.xy += aCorner * px / uRes * gl_Position.w;
+        } else gl_Position = projectionMatrix * eye;
+      }`,
+    fragmentShader: `
+      varying vec3 vColour; varying vec2 vCorner; varying float vSeg, vPulse, vNight;
+      void main() {
+        if (vSeg < 0.5) {                                                  // the lens: always amber, brighter while it flashes, dimmer at night between flashes
+          gl_FragColor = vec4(vColour * (mix(0.72, 0.4, vNight) + 0.28 * vPulse), 1.0);
+        } else {
+          float r = length(vCorner);
+          if (r >= 1.0) discard;
+          float a = (0.62 * (1.0 - smoothstep(0.05, 0.3, r)) + 0.8 * pow(1.0 - r, 2.0)) * vPulse * mix(0.3, 0.85, vNight);
+          gl_FragColor = vec4(vec3(1.0, 0.62, 0.12) * a, 0.0);
+        }
+        #include <colorspace_fragment>
+      }`,
+  });
+  material.customProgramCacheKey = () => 'turnaround-beacon-v2';
+  return material;
+}
+
+// The stand wash: a soft, warm patch of light on the ground under an occupied stand, its aircraft and its service area, only at night.
+// The apron's floodlights (airfield-objects.js `mastPools`, painted by the tile lighting) are few and fixed, each at most 55 m wide,
+// so an aircraft's stand can lie half in the dark between them. This is not a light: it adds a little warm colour to the pavement
+// (additive, no depth write, nothing is lit by it), one instanced quad per occupied stand in range, in one draw call, `aFade` 0 to 1
+// from the occupancy. Flat in the middle and soft at the edge (a superellipse), so that it does not read as a spot.
+export const WASH_PEAK = 0.06, WASH_AHEAD_M = 16, WASH_BEHIND_M = 4, WASH_ACROSS_FACTOR = 0.75, WASH_ACROSS_PAD_M = 4, WASH_FADE_IN_S = 12, WASH_FADE_OUT_S = 15;
+function washMaterial(uniforms) {
+  const material = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+    uniforms: {uNight: uniforms.night},
+    vertexShader: `
+      attribute float aFade; uniform float uNight; varying vec2 vUv; varying float vK;
+      void main() {
+        vUv = position.xz;
+        vK = aFade * smoothstep(${NIGHT_ON[0]}, ${NIGHT_ON[1]}, uNight) * ${WASH_PEAK.toFixed(3)};
+        gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: `
+      varying vec2 vUv; varying float vK;
+      void main() {
+        vec2 a = abs(vUv); float r = pow(a.x * a.x * a.x + a.y * a.y * a.y, 1.0 / 3.0);
+        float f = 1.0 - smoothstep(0.1, 1.0, r); float k = f * f * vK;
+        gl_FragColor = vec4(vec3(1.0, 0.74, 0.46) * k, 1.0);
+        #include <colorspace_fragment>
+      }`,
+  });
+  material.customProgramCacheKey = () => 'turnaround-wash-v1';
   return material;
 }
 
@@ -609,7 +682,7 @@ export function createTurnaroundLayer({
   const decoded = service && typeof service.stands?.get === 'function' ? service : decodeService(service, project ?? (p => p));
   const off = () => ({enabled: false, frame: () => false, status: () => null, setVisible() {}, stats: () => ({enabled: false, drawCalls: 0, instances: 0}), dispose() {}, object: null, hide: () => false});
   if (!decoded || !decoded.stands.size || !budget.instances) return off();
-  const uniforms = {night: {value: 0}, blink: {value: 0}};
+  const uniforms = {night: {value: 0}, blink: {value: 0}, res: {value: new THREE.Vector2(1280, 720)}};
   const group = new THREE.Group();
   group.name = 'Turnaround';
   group.visible = false;
@@ -625,7 +698,7 @@ export function createTurnaroundLayer({
   const candidates = [], candidateD2 = [], selected = [], stale = [];
   const frustum = new THREE.Frustum(), vp = new THREE.Matrix4(), cam = new THREE.Vector3();
   const counters = {planned: 0, derived: 0, sampled: 0, written: 0, planBuilds: 0, followPlans: 0};
-  let last = {inRange: 0, selected: 0, active: 0, sampled: 0, planned: 0, derived: 0, staticInstances: 0, dynamicInstances: 0, beacons: 0, markers: 0, dropped: 0, nearInstances: 0, farInstances: 0};
+  let last = {inRange: 0, selected: 0, active: 0, sampled: 0, planned: 0, derived: 0, staticInstances: 0, dynamicInstances: 0, beacons: 0, markers: 0, washes: 0, dropped: 0, nearInstances: 0, farInstances: 0};
   let rr = 0, deriveThisFrame = 0, wall = 0, lastPlanAt = -Infinity, planAllowed = false;
   // A plan costs up to 15 ms: at most one per PLAN_INTERVAL_S of wall time, whichever stand asks first (they ask nearest first).
   const takePlan = () => {
@@ -719,12 +792,20 @@ export function createTurnaroundLayer({
       gpu: make('ground power unit', 'gpu', 'plain', true, {}, true),
       tug: make('baggage tug', 'tug', 'plain', true, {}, true),
       cart: make('baggage cart', 'cart', 'plain', true, {}, true),
-      pushTug: make('pushback tractor', 'pushTug', 'plain', true, {}, true),
+      pushTug: make('pushback tractor', 'pushTug', 'tow', true, {aBar: 1}, true),
       far: createPool({name: 'far boxes', geometry: farGeometry, material: new THREE.MeshStandardMaterial({roughness: 0.8, metalness: 0.1}), capacity: budget.far, colour: true, group}),
       follow: createPool({name: 'follow-me car', geometry: buildTurnaroundPart('followme'), material: vehicleMaterial('plain', true, uniforms), capacity: dyn, attributes: {aLit: 1}, group}),
       marker: createPool({name: 'chocks and cones', geometry: buildTurnaroundPart('marker'), material: markerMaterial(), capacity: dyn, attributes: {aKind: 1}, group}),
       beacon: createPool({name: 'beacons', geometry: buildTurnaroundPart('beacon'), material: beaconMaterial(uniforms), capacity: dyn, attributes: {aPhase: 1}, group}),
     };
+    pools.beacon.mesh.onBeforeRender = renderer => renderer.getDrawingBufferSize(uniforms.res.value);
+    if (budget.wash > 0) {
+      const flat = new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2);
+      flat.userData.triangles = 2;
+      pools.wash = createPool({name: 'stand wash', geometry: flat, material: washMaterial(uniforms), capacity: budget.wash, attributes: {aFade: 1}, group});
+      pools.wash.mesh.receiveShadow = false;
+      pools.wash.mesh.renderOrder = 2;
+    }
     return pools;
   }
 
@@ -761,6 +842,8 @@ export function createTurnaroundLayer({
     } else if (kind === 'beltloader') {
       const work = Math.max(BELT_MIN_RAD, Math.min(BELT_MAX_RAD, Math.asin(Math.max(-1, Math.min(1, ((sills?.belt ?? 1.3) + 0.35 - BELT_PIVOT[1]) / BELT_REACH_M)))));
       h0.pool.attr.aRaise.array[2 * h0.index] = BELT_STOW_RAD + (work - BELT_STOW_RAD) * o.raise;
+    } else if (kind === 'tug') {
+      h0.pool.attr.aBar.array[h0.index] = o.tow || 0;
     } else if (kind === 'baggage') {
       const fx = Math.sin(o.heading), fz = -Math.cos(o.heading);
       for (let i = 1; i < handles.length; i++) {
@@ -980,6 +1063,17 @@ export function createTurnaroundLayer({
     }
     return true;
   }
+  // The stand wash of an occupied stand at night: a quad as long as the aircraft and its service area, as wide as its wings' reach.
+  function emitWash(s, t) {
+    const p = pools.wash, o = s.active, st = s.plan?.st;
+    if (!p || p.count >= p.capacity || !o || !st || !(t >= o.start) || !(t < o.end + o.pushSeconds + WASH_FADE_OUT_S)) return;
+    const fade = ease((t - o.start) / WASH_FADE_IN_S) * (1 - ease((t - (o.end + 0.4 * o.pushSeconds)) / WASH_FADE_OUT_S));
+    if (!(fade > 0.01)) return;
+    const front = st.nose + WASH_AHEAD_M, back = st.tail - WASH_BEHIND_M, centre = (front + back) / 2;
+    const h = s.headingDeg * radians, across = st.span / 2 * WASH_ACROSS_FACTOR + WASH_ACROSS_PAD_M, i = p.count++;
+    composeMatrix(p.matrix, i * 16, s.x + Math.sin(h) * centre, s.ground + 0.07, s.z - Math.cos(h) * centre, h, 0, across, 1, (front - back) / 2);
+    p.attr.aFade.array[i] = fade;
+  }
   // The follow-me car of an arrival (flight-followme.js): for the occupancy whose taxi is on, when the airfield asks for one.
   function followFor(s, t) {
     if (!followMe || !s.occupancies) return null;
@@ -1150,8 +1244,10 @@ export function createTurnaroundLayer({
     last.sampled = sampled; last.active = actives;
     resolveBridges();
     // Beacons, chocks and cones and the follow-me car are rebuilt every frame from the stands that are working.
+    const washPool = pools.wash ?? null, hadWash = washPool ? washPool.count : 0;
     const had = pools.beacon.count + pools.marker.count + pools.follow.count;
     pools.beacon.count = 0; pools.marker.count = 0; pools.follow.count = 0;
+    if (washPool) washPool.count = 0;
     // Beacons and the follow-me car first, so that chocks and cones never crowd them out of the budget.
     for (let i = 0; i < selected.length; i++) {
       const s = selected[i];
@@ -1162,11 +1258,15 @@ export function createTurnaroundLayer({
       const s = selected[i];
       if (s.active && s.plan && s.level === LEVEL_NEAR && !emitMarkers(s, seconds)) break;
     }
+    // The stand wash, nearest stands first, only while it is night enough to show (no instance, no draw call by day).
+    if (washPool && nightValue > NIGHT_ON[0]) for (let i = 0; i < selected.length && washPool.count < washPool.capacity; i++) emitWash(selected[i], seconds);
+    if (washPool && (hadWash > 0 || washPool.count > 0)) washPool.dirty = true;
+    last.washes = washPool ? washPool.count : 0;
     last.beacons = pools.beacon.count; last.markers = pools.marker.count;
     const dynamicNow = pools.beacon.count + pools.marker.count + pools.follow.count;
     if (had > 0 || dynamicNow > 0) pools.beacon.dirty = pools.marker.dirty = pools.follow.dirty = true;
     let statics = 0;
-    for (const p of Object.values(pools)) { if (p === pools.beacon || p === pools.marker || p === pools.follow || p === pools.far) continue; statics += p.count; }
+    for (const p of Object.values(pools)) { if (p === pools.beacon || p === pools.marker || p === pools.follow || p === pools.far || p === pools.wash) continue; statics += p.count; }
     last.staticInstances = statics;
     last.dynamicInstances = pools.beacon.count + pools.marker.count + pools.follow.count;
     last.selected = selected.length;

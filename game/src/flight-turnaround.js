@@ -51,7 +51,11 @@ const SIZE = {stairs: [6.8, 2.4], beltloader: [6.6, 2.2], gpu: [2.6, 1.3], tug: 
 const CART_GAP_M = 0.7, DEFAULT_CARTS = 2;
 
 // Service poses, metres in the aircraft frame.
-const STAIRS_GAP_M = 0.15, BELT_GAP_M = 0.45, GPU_GAP_M = 0.8, TUG_NOSE_GAP_M = 1.0;
+const STAIRS_GAP_M = 0.15, BELT_GAP_M = 0.45, GPU_GAP_M = 0.8;
+// The pushback tug stands on the stand axis with the front of its body TOW_BAR_M ahead of the nose wheel: the length of the tow bar
+// that joins them (about 3 m in life), so its bonnet is under the nose cone, which is high. The bar is drawn by the layer while
+// the tug is attached (`tow` of the sampled pose, 0 to 1, grows out of the tug in TOW_BAR_S seconds).
+const TOW_BAR_M = 3.2, TOW_BAR_S = 2.5;
 const TRAIN_BELT_GAP_M = 1.0, TRAIN_WING_MARGIN_M = 1.5;
 const APPROACH_M = 7, TRAIN_APPROACH_M = 12;
 const HALL_DISTANCE_M = 70;                   // the baggage hall point: beyond the wingtip, out of sight
@@ -74,7 +78,7 @@ const MARSHAL_AHEAD_M = 14;                   // ahead of the nose tip, on the s
 const CREW_SIDE_M = 0.9, STAIRS_FOOT_BESIDE_M = 2.5, STAIRS_FOOT_OUT_M = 0.6;
 
 export const TURNAROUND = Object.freeze({
-  VEHICLE_MAX_SPEED_MPS, HOME_MARGIN_S, BRIDGE_DOCK_S, TUG_READY_S, PUSHBACK_DEFAULT_S,
+  VEHICLE_MAX_SPEED_MPS, HOME_MARGIN_S, BRIDGE_DOCK_S, TUG_READY_S, PUSHBACK_DEFAULT_S, TOW_BAR_M, TOW_BAR_S,
   BRIDGE_LENGTH_TOLERANCE_M, BRIDGE_ANGLE_TOLERANCE_RAD, SIZE, DELAY_S, HOLD_S, RISE_S,
   CHOCKS_ON_S, MARSHAL_LEAD_S
 });
@@ -374,7 +378,7 @@ function servicePose(kind, st, carts) {
       if (!st.gpu) return null;
       return {T: [st.gpu.f, -(half + GPU_GAP_M + vw / 2)], yaw: Math.PI, docking: 'forward', approach: APPROACH_M};
     case 'tug':
-      return {T: [st.nose + TUG_NOSE_GAP_M + vl / 2, 0], yaw: Math.PI, docking: 'forward', approach: APPROACH_M};
+      return {T: [TOW_BAR_M + vl / 2, 0], yaw: Math.PI, docking: 'forward', approach: APPROACH_M};
     case 'baggage': {
       if (!st.holdAft) return null;
       const {length, width} = sizeOf('baggage', carts), [tl] = SIZE.trainTug;
@@ -392,7 +396,9 @@ function servicePose(kind, st, carts) {
 function clearOfAircraft(kind, frame, st, pose, carts) {
   const [x, z] = frame.world(pose.T[0], pose.T[1]);
   const fp = vehicleFootprint(kind, x, z, frame.h + pose.yaw, carts);
-  for (const r of obstacleRects(st).slice(0, 2)) {
+  for (const r0 of obstacleRects(st).slice(0, 2)) {
+    // The tug's body is low: it stands under the nose cone, ahead of the nose wheel, where only the radome overhangs.
+    const r = kind === 'tug' && r0.name === 'fuselage' ? {...r0, f1: Math.min(r0.f1, 0)} : r0;
     const box = [[r.f0, r.l0], [r.f0, r.l1], [r.f1, r.l1], [r.f1, r.l0]].map(p => frame.world(p[0], p[1]));
     if (footprintsOverlap(fp, box)) return false;
   }
@@ -981,7 +987,7 @@ const scratch = {};
 const craftScratch = {};
 
 // Fill `out` (a reusable array) with one pose per actor: {kind, x, z, heading (radians), carts, moving, beacon,
-// raise (0..1, stairs or belt lifted to the door)}, and `out.bridge` with {object, yaw, length, docked, sill} or null.
+// raise (0..1, stairs or belt lifted to the door), tow (0..1, the tow bar of a tug that is attached)}, and `out.bridge` with {object, yaw, length, docked, sill} or null.
 // `aircraft(t, pose)` is optional: it fills {x, z, heading} with the aircraft's fuselage-centre pose at t, as the
 // ground path of the flight service does, and carries the tug through the pushback and fixes where it drives home
 // from; without it the aircraft is taken to stay where it parked.
@@ -990,8 +996,8 @@ export function sampleTurnaround(plan, t, out = [], aircraft = null) {
   out.length = actors.length;
   for (let i = 0; i < actors.length; i++) {
     const a = actors[i];
-    const o = out[i] ?? (out[i] = {kind: a.kind, x: 0, z: 0, heading: 0, carts: 0, moving: false, beacon: false, raise: 0});
-    o.kind = a.kind; o.carts = a.kind === 'baggage' ? a.carts : 0; o.raise = 0;
+    const o = out[i] ?? (out[i] = {kind: a.kind, x: 0, z: 0, heading: 0, carts: 0, moving: false, beacon: false, raise: 0, tow: 0});
+    o.kind = a.kind; o.carts = a.kind === 'baggage' ? a.carts : 0; o.raise = 0; o.tow = 0;
     if (a.kind === 'tug' && a.attached && t >= a.pushStart) {
       if (t < a.pushEnd) { tugCarried(plan, a, t, aircraft, o); }
       else {
@@ -999,6 +1005,10 @@ export function sampleTurnaround(plan, t, out = [], aircraft = null) {
       }
     } else pieceState(findPiece(a.pieces, t), t, o);
     o.heading = wrap(o.heading);
+    if (a.kind === 'tug' && a.attached && a.events.length) {      // the tow bar: out of the tug when it stops at the nose, back in when it lets go
+      const e = a.events[0], arrived = e.t + e.shift + e.leg.duration;
+      o.tow = ease((t - arrived) / TOW_BAR_S) * (1 - ease((t - a.pushEnd) / TOW_BAR_S));
+    }
     if (a.raise.length) {
       let r = 0;
       for (const [t0, t1] of a.raise) r = Math.max(r, ease((t - t0) / a.rise) * (1 - ease((t - (t1 - a.rise)) / a.rise)));

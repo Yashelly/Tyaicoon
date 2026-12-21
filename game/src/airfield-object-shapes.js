@@ -255,8 +255,11 @@ const stairsFlight = s => {                              // platform at the fron
     const z0 = -1.5 + 0.82 * i;
     s.box([-0.7, 0.45, z0], [0.7, 2.7 - 0.36 * (i + 1), z0 + 0.82], i % 2 ? 'steel' : 'white', 0, {top: 'steel'});
   }
-  s.extrude([[-1.5, 3.5], [-1.5, 3.4], [3.4, 1.3], [3.4, 1.4]], -0.98, -0.9, 'yellow');   // handrails along the stairs
-  s.extrude([[-1.5, 3.5], [-1.5, 3.4], [3.4, 1.3], [3.4, 1.4]], 0.9, 0.98, 'yellow');
+  // Handrails along the stairs, parallel to the treads (0.44 rise to 1 run) and ending over the last tread, 0.4 m before its edge
+  // (it ends at z = 3.42), not beyond the foot of the flight as they did.
+  for (const [x0, x1] of [[-0.98, -0.9], [0.9, 0.98]]) {
+    s.extrude([[-1.5, 3.5], [-1.5, 3.4], [3.0, 1.43], [3.0, 1.53]], x0, x1, 'yellow');
+  }
 };
 const stairs = () => shape(s => { stairsTruck(s); stairsFlight(s); });
 // The belt loader is the truck (chassis, cab, wheels, the belt's pedestal) and the belt with its rails, which the
@@ -268,11 +271,13 @@ const beltTruck = s => {
   s.extrude([[0.3, 1.3], [-1.2, 1.3], [-1.2, 2.1]], -0.3, 0.3, 'grey');                     // support strut
   s.wheels([-0.6, 2.4], 0.42, 0.28, 0.95, 'tyre');
 };
-const beltBelt = (s, rise = 2.1) => {                    // rise: how far the tip stands above the pivot in the static model
-  s.extrude([[2.1, 1.4], [-3.2, 1.4 + rise], [-3.3, 1.6 + rise], [2.1, 1.7]], -0.45, 0.45, 'dark');       // the belt
-  s.extrude([[2.1, 1.4], [-3.2, 1.4 + rise], [-3.2, 1.2 + rise]], -0.6, -0.5, 'yellow');                  // side rails and frame
-  s.extrude([[2.1, 1.4], [-3.2, 1.4 + rise], [-3.2, 1.2 + rise]], 0.5, 0.6, 'yellow');
+const beltBelt = (s, rise = 2.1, tip = -3.2) => {          // rise: how far the tip stands above the pivot in the static model; tip: its z
+  s.extrude([[2.1, 1.4], [tip, 1.4 + rise], [tip - 0.1, 1.6 + rise], [2.1, 1.7]], -0.45, 0.45, 'dark');       // the belt
+  s.extrude([[2.1, 1.4], [tip, 1.4 + rise], [tip, 1.2 + rise]], -0.6, -0.5, 'yellow');                  // side rails and frame
+  s.extrude([[2.1, 1.4], [tip, 1.4 + rise], [tip, 1.2 + rise]], 0.5, 0.6, 'yellow');
 };
+// In the turnaround the belt reaches 0.55 m beyond the truck's footprint, where a real belt telescopes out to the hold sill.
+export const BELT_TIP_Z = -3.75;
 const beltLoader = () => shape(s => { beltTruck(s); beltBelt(s); });
 const bowser = () => shape(s => {
   s.box([-1.0, 0.55, -4.5], [1.0, 1.0, 4.5], 'dark');                                      // chassis
@@ -369,23 +374,62 @@ export const FAR_BOX_TRIANGLES = 12;
 // Frames as above: front -z, origin on the ground at the centre of the footprint.
 export const FLIGHT_BASE_Y = 0.45, FLIGHT_PLATFORM_Y = 2.7;
 export const BEACON_SIZE_M = [0.3, 0.24, 0.3];
+// The tow bar of the pushback tractor, drawn while it is attached (the layer scales it out of the tractor's front, `aBar` 0 to 1,
+// about z = PUSH_TUG_FRONT_Z). It is a V of two flat bars from the tractor's hitch to the head that takes the nose wheel, TOW_BAR_M
+// ahead of the front (flight-turnaround.js TOW_BAR_M: the layer's test keeps the two equal). Dark with a yellow head.
+export const TOW_BAR_M = 3.2, PUSH_TUG_FRONT_Z = -2.4;
+const prism = (s, [ax, az], [bx, bz], y0, y1, half, colour) => {          // a flat bar between two points of the ground plane
+  const dx = bx - ax, dz = bz - az, len = Math.hypot(dx, dz), px = -dz / len * half, pz = dx / len * half;
+  const at = (x, z, y) => [x, y, z];
+  const [a0, a1, b0, b1] = [[ax + px, az + pz], [ax - px, az - pz], [bx + px, bz + pz], [bx - px, bz - pz]];
+  const centre = [(ax + bx) / 2, (y0 + y1) / 2, (az + bz) / 2];
+  s.poly([at(...a0, y1), at(...a1, y1), at(...b1, y1), at(...b0, y1)], colour, 0, centre);          // top
+  s.poly([at(...a0, y0), at(...a1, y0), at(...b1, y0), at(...b0, y0)], colour, 0, centre);          // bottom
+  s.poly([at(...a0, y0), at(...a0, y1), at(...b0, y1), at(...b0, y0)], colour, 0, centre);          // side
+  s.poly([at(...a1, y0), at(...a1, y1), at(...b1, y1), at(...b1, y0)], colour, 0, centre);          // side
+  s.poly([at(...a0, y0), at(...a0, y1), at(...a1, y1), at(...a1, y0)], colour, 0, centre);          // near end
+  s.poly([at(...b0, y0), at(...b0, y1), at(...b1, y1), at(...b1, y0)], colour, 0, centre);          // far end
+};
+const towBar = s => {
+  const z0 = PUSH_TUG_FRONT_Z - 0.05, z1 = PUSH_TUG_FRONT_Z - TOW_BAR_M + 0.12;
+  for (const side of [-1, 1]) prism(s, [side * 0.42, z0], [side * 0.05, z1], 0.46, 0.56, 0.045, 'dark');
+  s.box([-0.14, 0.4, z1 - 0.22], [0.14, 0.62, z1 + 0.12], 'yellow');                      // the head on the nose wheel
+};
 const pushTug = () => shape(s => {                                                         // a pushback tractor: low, wide, flat (5.0 x 2.4 m)
   s.box([-1.1, 0.35, -2.4], [1.1, 0.95, 2.4], 'orange');
   s.box([-0.95, 0.95, -2.4], [0.95, 1.35, -0.55], 'orange');                               // bonnet
   s.box([-0.95, 0.95, -0.45], [0.95, 2.05, 1.5], 'glass');                                 // cab glazing
   s.box([-1.0, 2.05, -0.55], [1.0, 2.15, 1.6], 'white');                                   // roof
   s.box([-1.0, 0.95, 1.5], [1.0, 1.45, 2.4], 'dark');                                      // counterweight
-  s.box([-0.55, 0.4, -2.8], [0.55, 0.8, -2.4], 'grey');                                    // the cradle that takes the nose wheel
+  s.box([-0.55, 0.4, -2.65], [0.55, 0.8, -2.4], 'grey');                                   // the hitch bracket on the front
   s.wheels([-1.55, 1.55], 0.5, 0.45, 1.2, 'tyre');
 });
-export const CHOCK_SIZE_M = [0.5, 0.28, 0.2];                                              // length, width, height: larger than a real chock so that it reads
-const chock = s => s.extrude([[-0.25, 0], [0.25, 0], [0.25, CHOCK_SIZE_M[2]]], -CHOCK_SIZE_M[1] / 2, CHOCK_SIZE_M[1] / 2, 'yellow');   // the tall end at +z
+export const CHOCK_SIZE_M = [0.45, 0.2, 0.2];                                              // length, width, height of a real wheel chock
+const chock = s => s.extrude([[-CHOCK_SIZE_M[0] / 2, 0], [CHOCK_SIZE_M[0] / 2, 0], [CHOCK_SIZE_M[0] / 2, CHOCK_SIZE_M[2]]], -CHOCK_SIZE_M[1] / 2, CHOCK_SIZE_M[1] / 2, 'yellow');   // the tall end at +z
 const cone = s => {
   s.box([-0.2, 0, -0.2], [0.2, 0.03, 0.2], 'orange');
   s.frustum('y', 0, 0, 0.03, 0.72, 0.16, 0.03, 6, 'orange', 0, 'none');
   s.frustum('y', 0, 0, 0.3, 0.46, 0.115, 0.085, 6, 'white', 0, 'none');
 };
-const beacon = () => shape(s => s.box([-0.15, 0, -0.15], [0.15, 0.24, 0.15], 'amber', 1));
+// The beacon: a small amber lens on a dark foot (hexagonal, 0.3 m across, 0.25 m high) and, in the same geometry, one quad that the beacon
+// shader turns to face the camera and draws as an additive glow while the lens flashes (`aSeg` 0 lens, 1 glow; `aCorner` the quad's corner).
+export const BEACON_CENTRE_Y = 0.16;
+const beaconLens = () => shape(s => {
+  s.box([-0.14, 0, -0.14], [0.14, 0.05, 0.14], 'dark');
+  s.frustum('y', 0, 0, 0.05, 0.25, 0.145, 0.105, 6, 'amber', 1, 'end');
+});
+const beacon = () => {
+  const lens = beaconLens(), geometry = new THREE.BufferGeometry();
+  const corners = [[-1, -1], [1, -1], [1, 1], [-1, -1], [1, 1], [-1, 1]], n = lens.pos.length / 3;
+  const amber = rgb('amber'), position = [...lens.pos], colour = [...lens.col], seg = new Array(n).fill(0), corner = new Array(2 * n).fill(0);
+  for (const [u, v] of corners) { position.push(0, BEACON_CENTRE_Y, 0); colour.push(...amber); seg.push(1); corner.push(u, v); }
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(position, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colour, 3));
+  geometry.setAttribute('aSeg', new THREE.Float32BufferAttribute(seg, 1));
+  geometry.setAttribute('aCorner', new THREE.Float32BufferAttribute(corner, 2));
+  geometry.userData.triangles = position.length / 9;
+  return geometry;
+};
 // Lamps: a pair at each end, [x, y, z] of the lamp centres of a part.
 const LAMPS = {
   stairs: {front: [[-0.8, 1.55, -3.4]], back: [[-0.85, 0.95, 1.7]]},
@@ -417,21 +461,21 @@ function segmented(list) {
 const part = fn => shape(fn);
 const TURN_BUILD = {
   stairs: () => segmented([[lamps(part(stairsTruck), 'stairs'), 0], [part(stairsFlight), 1]]),
-  belt: () => segmented([[lamps(part(beltTruck), 'beltloader'), 0], [part(s => beltBelt(s, 0)), 1]]),
+  belt: () => segmented([[lamps(part(beltTruck), 'beltloader'), 0], [part(s => beltBelt(s, 0, BELT_TIP_Z)), 1]]),
   gpu: () => PARTS.gpu.build().geometry(),
   tug: () => lit('tug')().geometry(),
   cart: () => PARTS.cart.build().geometry(),
-  pushTug: () => lamps(pushTug(), 'pushTug').geometry(),
+  pushTug: () => segmented([[lamps(pushTug(), 'pushTug'), 0], [part(towBar), 1]]),
   followme: () => lit('followme')().geometry(),
   marker: () => segmented([[part(chock), 0], [part(cone), 1]]),
-  beacon: () => beacon().geometry(),
+  beacon,
   bridge: () => segmented([[PARTS.bridgeRotunda.build(), 0], [PARTS.bridgeTunnel.build(), 1], [PARTS.bridgeCab.build(), 2]]),
 };
 // name -> the triangle budget of the part. The turnaround layer draws one of each per instance (a marker is one chock and
 // one cone of which one is drawn; a stand never shows more than the instances counted in turnaround-layer.js).
 export const TURNAROUND_PARTS = {
-  stairs: {tris: 340}, belt: {tris: 240}, gpu: {tris: 160}, tug: {tris: 240}, cart: {tris: 220}, pushTug: {tris: 200},
-  followme: {tris: 220}, marker: {tris: 50}, beacon: {tris: 12}, bridge: {tris: 268},
+  stairs: {tris: 340}, belt: {tris: 240}, gpu: {tris: 160}, tug: {tris: 240}, cart: {tris: 220}, pushTug: {tris: 260},
+  followme: {tris: 220}, marker: {tris: 50}, beacon: {tris: 32}, bridge: {tris: 268},
 };
 // Vehicle roof positions of the blinking beacon lens, [x, y, z] in the vehicle frame (z positive: back).
 export const BEACON_AT = {

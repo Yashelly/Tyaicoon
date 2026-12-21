@@ -104,14 +104,17 @@ function assertParkedInvariants(input, label, aircraft = null) {
   const {plan, frames} = run(input, {aircraft});
   const env = envelope(input.type);
   const polygons = [rectPolygon(env.fuselage), rectPolygon(env.wing)];
+  // The tug's body is low and stands under the nose cone: for it only the part of the fuselage behind the nose wheel is in the way.
+  const underNose = {...env.fuselage, f1: Math.min(env.fuselage.f1, 0)};
   const previous = new Map();
   for (const f of frames) {
     for (const p of f.poses) {
       const loc = local(p.x, p.z);
-      assert.ok(!inRect(loc, env.fuselage) && !inRect(loc, env.wing), `${label}: ${p.kind} centre inside the aircraft at ${f.t}`);
+      const body = p.kind === 'tug' ? underNose : env.fuselage;
+      assert.ok(!inRect(loc, body) && !inRect(loc, env.wing), `${label}: ${p.kind} centre inside the aircraft at ${f.t}`);
       assert.ok(!behindTail(loc, env), `${label}: ${p.kind} behind the tail at ${f.t}`);
       const fp = footprint(p);
-      for (const poly of polygons) assert.ok(!footprintsOverlap(fp, poly), `${label}: ${p.kind} footprint overlaps the aircraft at ${f.t}`);
+      for (const poly of p.kind === 'tug' ? [rectPolygon(underNose), polygons[1]] : polygons) assert.ok(!footprintsOverlap(fp, poly), `${label}: ${p.kind} footprint overlaps the aircraft at ${f.t}`);
       const before = previous.get(p.kind);
       if (before) {
         const step = Math.hypot(p.x - before.x, p.z - before.z) / (f.t - before.t);
@@ -201,7 +204,9 @@ test('the tug is carried by the aircraft during pushback and drives home afterwa
   const home = input.service.home.tug;
   const ready = tugAt(input.end - 1);
   const [f, l] = local(ready.x, ready.z);
-  assert.ok(f > st.nose && Math.abs(l) < 1e-6, 'ahead of the nose tip on the stand axis');
+  // The tug's body (5.0 m) starts a tow bar's length ahead of the nose wheel: under the nose cone, not out in front of it.
+  assert.ok(Math.abs(f - (TURNAROUND.TOW_BAR_M + TURNAROUND.SIZE.tug[0] / 2)) < 1e-6 && Math.abs(l) < 1e-6, 'a tow bar ahead of the nose wheel, on the stand axis');
+  assert.ok(TURNAROUND.TOW_BAR_M >= 3 && TURNAROUND.TOW_BAR_M <= 3.5 && f - TURNAROUND.SIZE.tug[0] / 2 < st.nose, 'the front of the tug is under the nose');
   assert.ok(Math.abs(wrap(ready.heading - rad(HEADING_DEG + 180))) < 1e-6, 'facing the aircraft');
   const pose = {};
   let offset = null;
@@ -215,6 +220,12 @@ test('the tug is carried by the aircraft during pushback and drives home afterwa
     assert.ok(Math.abs(offset - (f - 0)) < 1e-6, 'the same standoff as when waiting');
     assert.ok(Math.abs(wrap(p.heading - (pose.heading + Math.PI))) < 1e-9);
   }
+  // The tow bar is out while the tug waits at the nose and pushes, and in while it drives in and out.
+  assert.equal(tugAt(input.end - 1).tow, 1, 'bar out while it waits at the nose');
+  assert.equal(tugAt(input.end + 10).tow, 1, 'bar out during the pushback');
+  assert.equal(tugAt(input.start + 5).tow, 0, 'no bar while the tug is at home');
+  assert.equal(tugAt(input.end + 26 + 20).tow, 0, 'no bar once it has let go and drives home');
+  assert.ok(tugAt(input.end - 1).tow >= 0 && out.every(p => p.kind === 'tug' || p.tow === 0), 'only the tug has a bar');
   // Continuous at the moment the pushback starts, home at the end.
   const a = tugAt(input.end - 0.001), b = tugAt(input.end);
   assert.ok(Math.hypot(a.x - b.x, a.z - b.z) < 1e-2);
