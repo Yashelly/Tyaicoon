@@ -2,8 +2,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {airframeStations} from '../src/airframe-service.js';
+import {airframes} from '../src/airframes.js';
 import {
-  HOME_MARGIN_S, PUSHBACK_DEFAULT_S, TURNAROUND, VEHICLE_MAX_SPEED_MPS, footprintsOverlap, planTurnaround, sampleTurnaround, vehicleFootprint
+  CHOCKS_ON_S, HOME_MARGIN_S, MARSHAL_LEAD_S, PUSHBACK_DEFAULT_S, TURNAROUND, VEHICLE_MAX_SPEED_MPS, footprintsOverlap, planTurnaround,
+  sampleTurnaround, turnaroundStatus, vehicleFootprint
 } from '../src/flight-turnaround.js';
 
 // A fictional apron. The stand is far from the origin and heading 30 degrees so that no axis hides a sign error.
@@ -366,4 +368,219 @@ test('the invariants hold for every airframe with a service layout, at several h
 test('constants are exported for the layer', () => {
   assert.equal(TURNAROUND.HOME_MARGIN_S, HOME_MARGIN_S);
   assert.ok(PUSHBACK_DEFAULT_S > 0 && VEHICLE_MAX_SPEED_MPS > 0);
+});
+
+// ---------------------------------------------------------------------------------------------- props, status, people
+const insidePolygon = (p, poly) => {
+  let sign = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length];
+    const cross = (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+    if (Math.abs(cross) < 1e-9) continue;
+    if (sign && Math.sign(cross) !== sign) return false;
+    sign = Math.sign(cross);
+  }
+  return true;
+};
+const propsOf = (plan, kind) => plan.props.filter(p => p.kind === kind);
+
+// No vehicle footprint covers a prop at any 0.5 s sample while the prop stands.
+function assertNoVehicleOverProps(plan, label) {
+  const out = [];
+  for (const prop of plan.props) {
+    for (let t = prop.from; t <= prop.to; t += 0.5) {
+      sampleTurnaround(plan, t, out, null);
+      for (const v of out) assert.ok(!insidePolygon([prop.x, prop.z], vehicleFootprint(v.kind, v.x, v.z, v.heading, v.carts)),
+        `${label}: ${v.kind} drives over a ${prop.kind} at ${t}`);
+    }
+  }
+}
+
+test('props: chocks at every gear, cones around the aircraft, all removed before the vehicles go', () => {
+  const input = makeInput(), plan = planTurnaround(input), st = airframeStations('A320'), af = airframes.A320;
+  const chocks = propsOf(plan, 'chock'), cones = propsOf(plan, 'cone');
+  assert.equal(chocks.length, 6, 'a pair at the nose gear and a pair at each main gear');
+  assert.equal(cones.length, 5, 'class C: wingtips, nose, tailplane tips');
+  const mainF = st.nose - af.mainGear * st.length;
+  const gears = [[0, 0], [mainF, af.track / 2], [mainF, -af.track / 2]];
+  for (const [f, l] of gears) {
+    const near = chocks.filter(c => { const [cf, cl] = local(c.x, c.z); return Math.hypot(cf - f, cl - l) < 1; });
+    assert.equal(near.length, 2, `a pair at the gear ${f}, ${l}`);
+    const [a, b] = near.map(c => local(c.x, c.z)[0]).sort((x, y) => x - y);
+    assert.ok(a < f && b > f, 'one chock behind the wheel and one ahead');
+  }
+  for (const c of chocks) {
+    assert.ok(c.from >= input.start + CHOCKS_ON_S - 1e-9 && c.from <= input.start + CHOCKS_ON_S + 1e-9);
+    assert.ok(c.to < input.end - 20, 'out before the tug connects');
+    assert.ok(Number.isFinite(c.heading));
+  }
+  const env = envelope('A320');
+  for (const c of cones) {
+    const loc = local(c.x, c.z);
+    assert.ok(!inRect(loc, env.fuselage) && !inRect(loc, env.wing), 'a cone outside the aircraft');
+    assert.ok(c.from > input.start && c.to < input.end - HOME_MARGIN_S, 'cones are removed before the vehicles leave');
+    assert.ok(c.to > c.from + 60);
+  }
+  // Wingtips: two cones just outside the span; the nose cone ahead of the nose tip.
+  const tips = cones.filter(c => Math.abs(local(c.x, c.z)[1]) > st.span / 2);
+  assert.equal(tips.length, 2);
+  assert.ok(cones.some(c => local(c.x, c.z)[0] > st.nose));
+  assertNoVehicleOverProps(plan, 'remote');
+  // The pushback is after the chocks are out: there is no prop at the moment the tug connects.
+  assert.ok(plan.props.every(p => p.to < input.end - 20));
+});
+
+test('props: cone count follows the size class, and none for class A or an empty plan', () => {
+  assert.equal(propsOf(planTurnaround(makeInput({type: 'E190', sizeClass: 'B'})), 'cone').length, 4);
+  assert.equal(propsOf(planTurnaround(makeInput({sizeClass: 'C'})), 'cone').length, 5);
+  const big = planTurnaround(makeInput({type: 'A333', sizeClass: 'E'}));
+  assert.equal(propsOf(big, 'cone').length, 6, 'class E adds the two engine cones');
+  assertNoVehicleOverProps(big, 'A333');
+  assert.deepEqual(planTurnaround(makeInput({type: 'C172', sizeClass: 'A'})).props, []);
+  assert.deepEqual(planTurnaround({...makeInput(), service: null}).props, []);
+  assert.deepEqual(planTurnaround({...makeInput(), start: null, end: null}).props, [], 'an idle stand has no props');
+});
+
+test('props: arrival-only keeps the chocks until the aircraft leaves; a cone a vehicle would cross is dropped', () => {
+  const arrival = makeInput({seconds: 1500, departs: false}), plan = planTurnaround(arrival);
+  const chocks = propsOf(plan, 'chock');
+  assert.equal(chocks.length, 6);
+  assert.ok(chocks.every(c => c.to === arrival.end));
+  assertNoVehicleOverProps(plan, 'arrival only');
+  // Force a vehicle onto the wingtip cone's spot: the stairs' home slot sits where one of the cones would stand.
+  const st = airframeStations('A320'), tipF = st.nose - 0.55 * st.length, wing = st.span / 2 + 1.5;
+  const blocked = makeInput();
+  blocked.service.home.baggage = {...blocked.service.home.baggage, x: world(tipF, wing)[0], z: world(tipF, wing)[1]};
+  const result = planTurnaround(blocked);
+  assertNoVehicleOverProps(result, 'blocked');
+  assert.ok(propsOf(result, 'cone').every(c => Math.hypot(...local(c.x, c.z).map((v, i) => v - [tipF, wing][i])) > 0.1), 'the covered cone is gone');
+});
+
+test('props: the invariant holds for every airframe at several headings', () => {
+  const kept = HEADING_DEG;
+  try {
+    for (const type of ['A319', 'A321', 'B738', 'BCS3', 'E190', 'A333', 'DH8D', 'CRJ9']) {
+      for (const heading of [30, 135, 250, 355]) {
+        HEADING_DEG = heading;
+        const plan = planTurnaround(makeInput({type, seconds: 2400, sizeClass: type === 'A333' ? 'E' : 'C'}));
+        assert.ok(propsOf(plan, 'chock').length === 6 && propsOf(plan, 'cone').length >= 4, `${type} at ${heading}`);
+        assertNoVehicleOverProps(plan, `${type} at ${heading}`);
+      }
+    }
+  } finally { HEADING_DEG = kept; }
+});
+
+// The distinct labels in order, once a second from before the stop until after the pushback.
+function statusRun(input, plan = planTurnaround(input)) {
+  const labels = [];
+  let last;
+  for (let t = input.start - 100; t <= input.end + plan.pushSeconds + 60; t += 1) {
+    const label = turnaroundStatus(plan, t);
+    if (label !== last) labels.push(label);
+    last = label;
+  }
+  return labels;
+}
+
+test('status: remote stand, a full turnaround', () => {
+  const input = makeInput(), plan = planTurnaround(input);
+  const labels = statusRun(input, plan);
+  assert.deepEqual(labels[0], null);
+  assert.equal(labels.at(-1), null);
+  const inside = labels.filter(Boolean);
+  const order = ['On stand', 'Deplaning', 'Servicing', 'Boarding', 'Ready for pushback', 'Pushback'];
+  let at = -1;
+  for (const label of order) { const i = inside.indexOf(label, at + 1); assert.ok(i > at, `${label} in order, got ${inside}`); at = i; }
+  assert.equal(inside[0], 'On stand');
+  assert.equal(inside.at(-1), 'Pushback');
+  assert.ok(inside.every(l => [...order, 'Unloading bags', 'Loading bags'].includes(l)));
+  assert.equal(turnaroundStatus(plan, input.start - 1), null);
+  assert.equal(turnaroundStatus(plan, input.end + plan.pushSeconds + 0.01), null);
+  assert.equal(turnaroundStatus(plan, input.end + 1), 'Pushback');
+  assert.equal(turnaroundStatus(plan, input.end - 1), 'Ready for pushback');
+  assert.equal(turnaroundStatus(plan, input.start + 1), 'On stand');
+});
+
+test('status: contact stand, the docked bridge drives deplaning and boarding', () => {
+  const input = makeInput({bridge: 'reach'}), plan = planTurnaround(input), b = plan.bridge;
+  assert.ok(b.docks);
+  assert.notEqual(turnaroundStatus(plan, b.dockStart + 10), 'Deplaning', 'the bridge is still swinging in');
+  assert.equal(turnaroundStatus(plan, b.dockStart + 31), 'Deplaning');
+  assert.equal(turnaroundStatus(plan, b.undockStart - 1), 'Boarding');
+  const inside = statusRun(input, plan).filter(Boolean);
+  assert.ok(inside.indexOf('Deplaning') < inside.indexOf('Boarding') && inside.includes('Servicing'));
+});
+
+test('status: only the relevant labels for an arrival-only or a departure-only occupancy', () => {
+  const arrival = makeInput({seconds: 900, departs: false});
+  const a = statusRun(arrival).filter(Boolean);
+  assert.ok(a.includes('Deplaning'));
+  assert.ok(a.every(l => ['On stand', 'Deplaning', 'Unloading bags', 'Servicing'].includes(l)), a.join());
+  assert.equal(turnaroundStatus(planTurnaround(arrival), arrival.end), null, 'nothing is shown after an arrival-only stay');
+  const departure = makeInput({seconds: 900, arrives: false});
+  const d = statusRun(departure, planTurnaround(departure)).filter(Boolean);
+  assert.ok(d.includes('Boarding') && d.includes('Ready for pushback') && d.at(-1) === 'Pushback');
+  assert.ok(d.every(l => ['On stand', 'Servicing', 'Boarding', 'Loading bags', 'Ready for pushback', 'Pushback'].includes(l)), d.join());
+  assert.equal(turnaroundStatus(planTurnaround({...makeInput(), service: null}), START + 10), null);
+  assert.equal(turnaroundStatus(planTurnaround({...makeInput(), start: null, end: null}), START + 10), null);
+});
+
+test('people: marshal, crew spots and passenger paths are plain data inside sane bounds', () => {
+  const input = makeInput(), plan = planTurnaround(input), st = airframeStations('A320'), people = plan.people;
+  const near = (x, z, limit = 70) => { const [f, l] = local(x, z); return Math.abs(f - st.nose / 2) < limit && Math.abs(l) < limit; };
+  const m = people.marshal;
+  assert.ok(m && m.from === input.start - MARSHAL_LEAD_S && m.to === input.start + CHOCKS_ON_S);
+  const [mf, ml] = local(m.x, m.z);
+  assert.ok(mf > st.nose && Math.abs(ml) < 1e-6, 'ahead of the nose on the stand axis');
+  assert.ok(Math.abs(wrap(m.heading - rad(HEADING_DEG + 180))) < 1e-9, 'facing the aircraft');
+  const kinds = new Set(people.crew.map(c => c.at));
+  for (const k of ['gpu', 'stairs', 'beltloader', 'tug']) assert.ok(kinds.has(k), `crew at the ${k}`);
+  assert.ok(!kinds.has('baggage'));
+  const env = envelope('A320');
+  for (const c of people.crew) {
+    assert.ok(near(c.x, c.z) && c.to > c.from && c.from >= input.start && c.to <= input.end + 1, JSON.stringify(c));
+    assert.ok(!inRect(local(c.x, c.z), env.fuselage), 'not inside the fuselage');
+    assert.ok(Number.isFinite(c.heading));
+  }
+  assert.deepEqual(people.passengers.map(p => p.direction), ['off', 'on']);
+  const door = airframeStations('A320').door1;
+  const [off, on] = people.passengers;
+  assert.ok(off.from < off.to && off.to <= on.from && on.to <= input.end);
+  for (const p of people.passengers) {
+    assert.ok(p.path.length >= 3 && p.path.every(q => near(q[0], q[1], 30)));
+  }
+  const first = local(...off.path[0]), lastOff = local(...off.path.at(-1));
+  assert.ok(Math.abs(first[0] - door.f) < 0.5 && Math.abs(first[1] - st.fuselage / 2) < 0.5, 'starts at door 1');
+  assert.ok(lastOff[1] > st.fuselage / 2 + 7, 'ends beside the stairs foot');
+  assert.deepEqual(on.path, off.path.slice().reverse());
+  // No marshal at a contact stand or without an arrival; no passengers on foot where the bridge docks.
+  const contact = planTurnaround(makeInput({bridge: 'reach'}));
+  assert.equal(contact.people.marshal, null);
+  assert.deepEqual(contact.people.passengers, []);
+  assert.equal(planTurnaround(makeInput({arrives: false})).people.marshal, null);
+  assert.equal(planTurnaround(makeInput({type: 'AT76', sizeClass: 'C'})).people.passengers.length, 0, 'integral stairs: no vehicle stairs');
+  assert.deepEqual(planTurnaround({...makeInput(), service: null}).people, {marshal: null, crew: [], passengers: []});
+  assert.deepEqual(planTurnaround({...makeInput(), start: null, end: null}).people, {marshal: null, crew: [], passengers: []});
+});
+
+test('sampling allocates no new pose objects after the first call', () => {
+  const input = makeInput({bridge: 'reach'}), aircraft = pushingAircraft(input), plan = planTurnaround(input), out = [];
+  sampleTurnaround(plan, input.start + 100, out, aircraft);
+  const poses = out.slice(), bridge = out.bridge;
+  for (const t of [input.start + 200, input.end - 10, input.end + 5, input.end + 40, input.end + 90]) {
+    sampleTurnaround(plan, t, out, aircraft);
+    assert.equal(out.length, poses.length);
+    out.forEach((p, i) => assert.equal(p, poses[i], 'the same pose object'));
+    assert.equal(out.bridge, bridge);
+  }
+  // The tug's way home is built once per plan and sampler, not per sample.
+  const tug = plan.actors.find(a => a.kind === 'tug');
+  sampleTurnaround(plan, input.end + 60, out, aircraft);
+  const built = tug.outPieces;
+  assert.ok(Array.isArray(built));
+  for (let t = input.end + 60; t < input.end + 200; t += 3) sampleTurnaround(plan, t, out, aircraft);
+  assert.equal(tug.outPieces, built);
+  // A different sampler rebuilds it.
+  sampleTurnaround(plan, input.end + 60, out, null);
+  assert.notEqual(tug.outPieces, built);
 });

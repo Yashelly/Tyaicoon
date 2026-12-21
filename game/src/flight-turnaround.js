@@ -17,7 +17,7 @@
 //
 // Everything below is an ESTIMATE of how a turnaround looks, not data: durations, speeds, service poses,
 // clearances. Each number is a named constant. Nothing here is fetched from a source.
-import {airframeStations} from './airframe-service.js';
+import {airframeStations, resolveAirframe} from './airframe-service.js';
 
 // ---------------------------------------------------------------------------------------------- constants
 // Vehicle motion.
@@ -61,9 +61,22 @@ const ROUTE_CLEAR_M = 1.0, CORRIDOR_LENGTH_M = 250, CORRIDOR_MARGIN_M = 2.0;
 export const BRIDGE_LENGTH_TOLERANCE_M = 12, BRIDGE_ANGLE_TOLERANCE_RAD = 30 * Math.PI / 180;
 const BRIDGE_MIN_M = 6, BRIDGE_MAX_M = 60, BRIDGE_GUARD_M = 0.5;
 
+// Props and people (ESTIMATES like everything here). Seconds are measured from `start` unless noted.
+export const CHOCKS_ON_S = 12;                // the chocks are in place this long after the aircraft stops
+export const MARSHAL_LEAD_S = 45;             // the marshal is on the stand this long before the aircraft stops
+const CHOCKS_OFF_BEFORE_TUG_S = 8;            // the chocks come out this long before the tug is at the nose
+const CONES_ON_S = 8, CONES_OFF_BEFORE_LEAVE_S = 4, MIN_PROP_S = 20;
+const CHOCK_NOSE_OFFSET_M = 0.55, CHOCK_MAIN_OFFSET_M = 0.75;       // fore and aft of the wheel centre
+const CONE_WINGTIP_M = 1.5, CONE_TAIL_BACK_M = 2.5, CONE_NOSE_AHEAD_M = 2.5, CONE_NOSE_SIDE_M = 2.6;
+const CONE_TAILPLANE_M = 1.2, CONE_ENGINE_BEHIND_M = 1.5, ENGINE_LENGTH_PER_DIAMETER = 1.45, CONE_CLEAR_M = 0.4;
+const TIP_CHORD_FRACTION = 0.55;              // the wingtip's mid chord, as a fraction of the length from the nose
+const MARSHAL_AHEAD_M = 14;                   // ahead of the nose tip, on the stand axis
+const CREW_SIDE_M = 0.9, STAIRS_FOOT_BESIDE_M = 2.5, STAIRS_FOOT_OUT_M = 0.6;
+
 export const TURNAROUND = Object.freeze({
   VEHICLE_MAX_SPEED_MPS, HOME_MARGIN_S, BRIDGE_DOCK_S, TUG_READY_S, PUSHBACK_DEFAULT_S,
-  BRIDGE_LENGTH_TOLERANCE_M, BRIDGE_ANGLE_TOLERANCE_RAD, SIZE, DELAY_S, HOLD_S, RISE_S
+  BRIDGE_LENGTH_TOLERANCE_M, BRIDGE_ANGLE_TOLERANCE_RAD, SIZE, DELAY_S, HOLD_S, RISE_S,
+  CHOCKS_ON_S, MARSHAL_LEAD_S
 });
 
 // ---------------------------------------------------------------------------------------------- utilities
@@ -550,18 +563,20 @@ function planTug(ctx, record, pushback) {
   const ready = TUG_READY_S * (1 + 0.2 * noise(seed, id, 'tug', 'ready'));
   if (E - ready - legs.into.duration < ctx.S + 2) { actor.note = 'occupancy too short'; return actor; }
   Object.assign(actor, {pose, towFront: pose.T[0], pushStart: E, pushEnd: E + pushback, attached: true,
-    outKey: null, outPieces: null, earliest: ctx.S + 2, latest: Infinity});
+    outReady: false, outFor: null, outPieces: null, earliest: ctx.S + 2, latest: Infinity});
   actor.events.push({leg: legs.into, t: E - ready, into: true, ref: null, shift: 0});
   return assemble(actor);
 }
 
 // The tug's way home from the aircraft pose at the end of the pushback, built once for that pose.
-function tugOut(plan, actor, craft) {
-  const key = craft.x + '|' + craft.z + '|' + craft.heading;
-  if (actor.outKey === key) return actor.outPieces;
+// The aircraft pose at `pushEnd` is constant for a plan and a sampler, so it is built once (cached by a flag and the
+// sampler's identity, no key string per sample).
+function tugOut(plan, actor, aircraft) {
+  if (actor.outReady && actor.outFor === aircraft) return actor.outPieces;
+  const craft = aircraftPose(plan, aircraft, actor.pushEnd, craftScratch);
   const frame = makeFrame(...noseGearWorld(plan.st, craft), craft.heading);
   const legs = legsFor('tug', frame, plan.st, actor.pose, actor.home, 0);
-  actor.outKey = key;
+  actor.outReady = true; actor.outFor = aircraft;
   actor.outPieces = withRests(place(legs.out, actor.pushEnd), {x: legs.T[0], z: legs.T[1], heading: legs.heading});
   return actor.outPieces;
 }
@@ -703,10 +718,210 @@ function bridgeProgress(bridge, t) {
   return ease((t - bridge.dockStart) / BRIDGE_DOCK_S) * (1 - ease((t - bridge.undockStart) / BRIDGE_DOCK_S));
 }
 
+// ---------------------------------------------------------------------------------------------- props, people, status
+// Everything below is built once per plan, after the conflict pass, and only read while sampling.
+const emptyPeople = () => ({marshal: null, crew: [], passengers: []});
+
+// A prop is {kind: 'chock'|'cone', x, z, heading, from, to} in world metres, radians and seconds of the day. A chock's
+// heading is the way its sloped face points: towards the wheel it holds (the chock ahead of a wheel faces aft).
+function planChocks(plan, af, from, to) {
+  const {frame, st} = plan, props = [];
+  const add = (f, l, off) => {
+    for (const sign of [1, -1]) {
+      const [x, z] = frame.world(f + sign * off, l);
+      props.push({kind: 'chock', x, z, heading: wrap(frame.h + (sign > 0 ? Math.PI : 0)), from, to});
+    }
+  };
+  add(0, 0, CHOCK_NOSE_OFFSET_M);
+  if (Number.isFinite(af.mainGear) && Number.isFinite(af.track)) {
+    const f = st.nose - af.mainGear * st.length;
+    for (const l of [af.track / 2, -af.track / 2]) add(f, l, CHOCK_MAIN_OFFSET_M);
+  }
+  return props;
+}
+
+// Cone stations in the aircraft frame, in priority order: wingtips, nose, then by size class the tail or the tailplane tips
+// (class C), or the tail and both engines (class D and up): 4, 5 and 6 cones. A station lists a few nudges ([df, dl]
+// metres) tried in order when a vehicle would cross the first spot.
+function coneStations(st, af, sizeClass) {
+  const wing = st.span / 2 + CONE_WINGTIP_M, tipF = st.nose - TIP_CHORD_FRACTION * st.length;
+  const along = (sign = 1) => [[0, 0], [3, 0], [-3, 0], [0, sign * 4], [0, sign * 8], [3, sign * 4], [-3, sign * 4]];
+  const out = (sign, d) => [[0, 0], [0, sign * d], [0, sign * 2 * d], [2, sign * d], [-2, sign * d]];
+  const list = [{p: [tipF, wing], alt: along(1)}, {p: [tipF, -wing], alt: along(-1)},
+    {p: [st.nose + CONE_NOSE_AHEAD_M, CONE_NOSE_SIDE_M], alt: out(1, 1.5)}];
+  const tail = {p: [st.tail - CONE_TAIL_BACK_M, 0], alt: [[0, 0], [-2, 0], [-4, 0], [0, 2], [0, -2]]};
+  const tipTail = (st.tailplane.f0 + st.tailplane.f1) / 2, tailHalf = st.tailplane.half + CONE_TAILPLANE_M;
+  if (sizeClass === 'B') list.push(tail);
+  else if (sizeClass === 'D' || sizeClass === 'E' || sizeClass === 'F') {
+    list.push(tail);
+    if (af.engines >= 2 && Number.isFinite(af.engineStation) && Number.isFinite(af.engineOffset)) {
+      const f = st.nose - af.engineStation * st.length - ENGINE_LENGTH_PER_DIAMETER * af.engineDiameter - CONE_ENGINE_BEHIND_M;
+      const l = af.engineOffset + af.engineDiameter / 2 + CONE_ENGINE_BEHIND_M;
+      list.push({p: [f, l], alt: along(1)}, {p: [f, -l], alt: along(-1)});
+    }
+  } else list.push({p: [tipTail, tailHalf], alt: out(1, 1.5)}, {p: [tipTail, -tailHalf], alt: out(-1, 1.5)});
+  return list;
+}
+
+// Does a vehicle at `pose` cover the world point (x, z) with `margin` metres to spare?
+function covers(pose, x, z, margin) {
+  const {length, width, shift} = sizeOf(pose.kind, pose.carts), s = Math.sin(pose.heading), c = Math.cos(pose.heading);
+  const dx = x - (pose.x + s * shift), dz = z - (pose.z - c * shift);
+  return Math.abs(dx * s - dz * c) < length / 2 + margin && Math.abs(dx * c + dz * s) < width / 2 + margin;
+}
+
+// Keep, for every station, the first candidate spot that no vehicle passes over (or rests on) between `from` and `to`; a
+// station with no free spot loses its cone. The vehicles stand still between moves, so the sampling is 0.5 s while
+// something drives plus the edges of each move.
+function surviving(plan, stations, from, to) {
+  const times = [from, to];
+  for (const a of plan.actors) for (const p of a.pieces) {
+    if (p.type === 'rest') continue;
+    const lo = Math.max(from, p.t0), hi = Math.min(to, p.t1);
+    if (hi < lo) continue;
+    for (let t = lo; t < hi; t += CHECK_STEP_S) times.push(t);
+    times.push(lo, hi);
+  }
+  const spots = stations.map(s => s.alt.map(([df, dl]) => {
+    const [x, z] = plan.frame.world(s.p[0] + df, s.p[1] + dl);
+    return {x, z, hit: false};
+  })), out = [];
+  for (const t of times) {
+    sampleTurnaround(plan, t, out, null);
+    for (const list of spots) for (const spot of list) {
+      if (!spot.hit && out.some(p => covers(p, spot.x, spot.z, CONE_CLEAR_M))) spot.hit = true;
+    }
+  }
+  const cones = [];
+  for (const list of spots) {
+    const free = list.find(s => !s.hit);
+    if (free) cones.push({kind: 'cone', x: free.x, z: free.z, heading: plan.frame.h, from, to});
+  }
+  return cones;
+}
+
+// The work periods of a lifting vehicle, split into the arrival's and the departure's: {arr, dep} of [from, to] or null.
+function splitWindows(windows, arrives, departs, fraction) {
+  const none = {arr: null, dep: null};
+  if (!windows.length) return none;
+  if (windows.length >= 2) return {arr: windows[0], dep: windows.at(-1)};
+  const w = windows[0];
+  if (arrives && departs) { const mid = w[0] + fraction * (w[1] - w[0]); return {arr: [w[0], mid], dep: [mid, w[1]]}; }
+  return arrives ? {arr: w, dep: null} : {arr: null, dep: w};
+}
+
+// The spot of a crew member beside a vehicle at its service pose, on the side farther from the aircraft, facing it.
+function crewSpot(plan, kind, carts, from, to, at) {
+  const {frame, st} = plan, pose = servicePose(kind, st, carts);
+  if (!pose) return null;
+  const [vl, vw] = kind === 'baggage' ? [0, SIZE.cart[1]] : SIZE[kind];
+  const T = frame.world(pose.T[0], pose.T[1]), hv = frame.h + pose.yaw, s = Math.sin(hv), c = Math.cos(hv);
+  const lat = vw / 2 + CREW_SIDE_M;
+  let best = null, bestGap = -1;
+  for (const sign of [1, -1]) {
+    const p = [T[0] + sign * lat * c, T[1] + sign * lat * s];
+    const q = frame.local(p[0], p[1]);
+    const gap = Math.min(...obstacleRects(st).slice(0, 3).map(r => gapTo(r, q)));
+    if (gap > bestGap) { best = p; bestGap = gap; }
+  }
+  return {x: best[0], z: best[1], heading: wrap(bearing(T[0] - best[0], T[1] - best[1])), from, to, at};
+}
+
+function planPeople(plan, ctx) {
+  const {frame, st, S, E, arrives, departs} = ctx, people = emptyPeople();
+  if (arrives && !plan.bridge) {
+    const [x, z] = frame.world(st.nose + MARSHAL_AHEAD_M, 0);
+    people.marshal = {x, z, heading: wrap(frame.h + Math.PI), from: S - MARSHAL_LEAD_S, to: S + CHOCKS_ON_S};
+  }
+  const stairsServe = plan.actors.find(a => a.kind === 'stairs' && a.windows.length);
+  for (const a of plan.actors) {
+    const add = (from, to, at) => { const spot = crewSpot(plan, a.kind, a.carts, from, to, at); if (spot) people.crew.push(spot); };
+    if (a.kind === 'gpu' && a.events.length >= 2) {
+      const [e0, e1] = [a.events[0], a.events.at(-1)];
+      add(e0.t + e0.shift, e1.t + e1.shift, 'gpu');
+    } else if (a.kind === 'stairs' || a.kind === 'beltloader') {
+      for (const w of a.raise) add(w[0], w[1], a.kind);
+    } else if (a.kind === 'tug' && a.events.length) add(a.events[0].t + a.events[0].shift, a.pushStart, 'tug');
+  }
+  // Passengers walk door 1 -> down the stairs -> a point beside the stairs' foot, only at a remote stand with stairs.
+  if (stairsServe && !plan.bridge?.docks) {
+    const half = st.fuselage / 2, f = st.door1.f;
+    const foot = half + STAIRS_GAP_M + SIZE.stairs[0] + STAIRS_FOOT_OUT_M;
+    const down = [[f, half + 0.3], [f, half + STAIRS_GAP_M + SIZE.stairs[0] * 0.5], [f, half + STAIRS_GAP_M + SIZE.stairs[0]],
+      [f + STAIRS_FOOT_BESIDE_M, foot]].map(p => frame.world(p[0], p[1]));
+    const {arr, dep} = splitWindows(stairsServe.raise, arrives, departs, HOLD_S.stairs[0] / (HOLD_S.stairs[0] + HOLD_S.stairs[1]));
+    const rise = stairsServe.rise;
+    if (arr) people.passengers.push({path: down, from: arr[0] + rise, to: arr[1] - rise, direction: 'off'});
+    if (dep) people.passengers.push({path: down.slice().reverse(), from: dep[0] + rise, to: dep[1] - rise, direction: 'on'});
+  }
+  return people;
+}
+
+// The status periods in priority order, and the span in which the stand is being worked.
+function planPhases(plan, ctx, tugReady) {
+  const {S, E, arrives, departs} = ctx, phases = [], work = [];
+  const push = (label, w) => { if (w && w[1] > w[0]) { phases.push({label, from: w[0], to: w[1]}); work.push(w); } };
+  if (departs) {
+    phases.push({label: 'Pushback', from: E, to: E + plan.pushSeconds});
+    phases.push({label: 'Ready for pushback', from: tugReady, to: E});
+  }
+  const b = plan.bridge;
+  let people;
+  if (b?.docks) people = splitWindows([[b.dockStart + BRIDGE_DOCK_S, b.undockStart]], arrives, departs,
+    HOLD_S.stairs[0] / (HOLD_S.stairs[0] + HOLD_S.stairs[1]));
+  else {
+    const stairs = plan.actors.find(a => a.kind === 'stairs');
+    people = splitWindows(stairs?.raise ?? [], arrives, departs, HOLD_S.stairs[0] / (HOLD_S.stairs[0] + HOLD_S.stairs[1]));
+  }
+  const belt = plan.actors.find(a => a.kind === 'beltloader');
+  const bags = splitWindows(belt?.raise ?? [], arrives, departs, 0.5);
+  push('Deplaning', people.arr); push('Boarding', people.dep);
+  push('Unloading bags', bags.arr); push('Loading bags', bags.dep);
+  const gpu = plan.actors.find(a => a.kind === 'gpu');
+  if (gpu?.events.length >= 2) work.push([gpu.events[0].t + gpu.events[0].shift, gpu.events.at(-1).t + gpu.events.at(-1).shift]);
+  const order = ['Pushback', 'Ready for pushback', 'Deplaning', 'Boarding', 'Unloading bags', 'Loading bags'];
+  phases.sort((x, y) => order.indexOf(x.label) - order.indexOf(y.label));
+  const from = work.length ? Math.min(...work.map(w => w[0])) : NaN, to = work.length ? Math.max(...work.map(w => w[1])) : NaN;
+  return {phases, servicing: [from, departs ? E : to], occupancyEnd: departs ? E + plan.pushSeconds : E};
+}
+
+function decorate(plan, ctx, af) {
+  const {S, E, hi, departs} = ctx;
+  plan.arrives = ctx.arrives; plan.departs = departs;
+  plan.props = []; plan.people = emptyPeople();
+  plan.status = {phases: [], servicing: [NaN, NaN], occupancyEnd: NaN};
+  if (!plan.active) return;
+  const tug = plan.actors.find(a => a.kind === 'tug');
+  const tugReady = tug?.events.length ? tug.events[0].t + tug.events[0].shift : E - TUG_READY_S;
+  plan.status = planPhases(plan, ctx, tugReady);
+  plan.people = planPeople(plan, ctx);
+  const chocksFrom = S + CHOCKS_ON_S, chocksTo = departs ? tugReady - CHOCKS_OFF_BEFORE_TUG_S : E;
+  if (chocksTo - chocksFrom >= MIN_PROP_S) plan.props.push(...planChocks(plan, af, chocksFrom, chocksTo));
+  let leave = hi;
+  for (const a of plan.actors) {
+    if (a.kind === 'tug') continue;
+    const outs = a.events.filter(e => !e.into);
+    if (outs.length) leave = Math.min(leave, outs.at(-1).t + outs.at(-1).shift);
+  }
+  const conesFrom = S + CONES_ON_S, conesTo = leave - CONES_OFF_BEFORE_LEAVE_S;
+  if (conesTo - conesFrom >= MIN_PROP_S) {
+    plan.props.push(...surviving(plan, coneStations(plan.st, af, ctx.sizeClass), conesFrom, conesTo));
+  }
+}
+
+// One short label for the flight card, or null outside the occupancy (the aircraft on the stand until `end`, and the pushback).
+export function turnaroundStatus(plan, t) {
+  const st = plan?.status;
+  if (!plan?.active || !st || !(t >= plan.start) || !(t < st.occupancyEnd)) return null;
+  for (const p of st.phases) if (t >= p.from && t < p.to) return p.label;
+  return t >= st.servicing[0] && t <= st.servicing[1] ? 'Servicing' : 'On stand';
+}
+
 // ---------------------------------------------------------------------------------------------- the plan
 function emptyPlan(input, reason) {
   return {active: false, reason, start: input.start ?? NaN, end: input.end ?? NaN, stand: input.stand?.id ?? null,
-    actors: [], bridge: null, suppressed: [], notes: []};
+    actors: [], bridge: null, suppressed: [], notes: [], props: [], people: emptyPeople(), arrives: input.arrives !== false,
+    departs: input.departs !== false, status: {phases: [], servicing: [NaN, NaN], occupancyEnd: NaN}};
 }
 
 // input: {start, end, arrives, departs, pushback: {seconds, length}, type | airframe, sizeClass,
@@ -727,7 +942,8 @@ export function planTurnaround(input) {
   const arrives = input.arrives !== false, departs = input.departs !== false;
   const pushSeconds = Number.isFinite(input.pushback?.seconds) ? input.pushback.seconds
     : Number.isFinite(input.pushback?.length) ? input.pushback.length / 1.6 + 8 : PUSHBACK_DEFAULT_S;
-  const ctx = {frame, st, S, E, hi: E - HOME_MARGIN_S, arrives, departs, seed: input.seed ?? 0, id: String(stand.id ?? '')};
+  const ctx = {frame, st, S, E, hi: E - HOME_MARGIN_S, arrives, departs, seed: input.seed ?? 0, id: String(stand.id ?? ''),
+    sizeClass: typeof input.sizeClass === 'string' ? input.sizeClass : null};
   const homes = service.home ?? {};
   const actors = [], suppressed = [], notes = [];
   let bridge = null;
@@ -756,6 +972,7 @@ export function planTurnaround(input) {
     settle(plan);
     for (const a of actors) if (a.note && !notes.some(n => n.startsWith(a.kind + ':'))) notes.push(a.kind + ': ' + a.note);
   }
+  decorate(plan, ctx, resolveAirframe(input.airframe ?? input.type));
   return plan;
 }
 
@@ -778,8 +995,7 @@ export function sampleTurnaround(plan, t, out = [], aircraft = null) {
     if (a.kind === 'tug' && a.attached && t >= a.pushStart) {
       if (t < a.pushEnd) { tugCarried(plan, a, t, aircraft, o); }
       else {
-        const craft = aircraftPose(plan, aircraft, a.pushEnd, craftScratch);
-        pieceState(findPiece(tugOut(plan, a, craft), t), t, o);
+        pieceState(findPiece(tugOut(plan, a, aircraft), t), t, o);
       }
     } else pieceState(findPiece(a.pieces, t), t, o);
     o.heading = wrap(o.heading);
