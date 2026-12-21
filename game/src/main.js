@@ -1048,8 +1048,8 @@ async function loadViewer(data, baseUrl) {
   const resize = new ResizeObserver(resizeCanvas);
   resize.observe(viewport);
   const lighting = streaming.v1Scene ? buildStreetLighting(streaming.v1Scene,model,scene) : streaming.lighting;
-  // Water, wet-bank walls and fountains (water-setup.js): `aquatic.water` and `aquatic.fountains` once built.
-  const aquatic = setupWater({data, model, scene, streaming, base, params, render, summer, summerDate, seasonButton});
+  // Water and fountains (water-setup.js): `aquatic.water` and `aquatic.fountains` once built.
+  const aquatic = setupWater({data, model, scene, streaming, base, render, summer, summerDate, seasonButton});
   // The first frame waits for the provisional water (the next lines run after it).
   if (aquatic.provisional) await aquatic.provisional;
   const waterInstalled = aquatic.installFinal();
@@ -1058,7 +1058,6 @@ async function loadViewer(data, baseUrl) {
     const baseReady = hydro && base ? await base.ready.catch(() => false) : undefined;
     aquatic.installNow(baseReady);
   }
-  aquatic.bankSkirts();
   // Tile edge skirts where a tile's ground and the base beside it differ in height (edge-skirt.js, REPORT.md
   // section 36): without them the sky shows through the step until the neighbour is drawn. ?edgeSkirt=0 leaves
   // them out, to compare. Made when a tile is added; water is skipped once it is installed.
