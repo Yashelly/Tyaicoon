@@ -33,6 +33,12 @@ def validate_scene(scene, *, check_json=True):
                     or not p["height_method"]
                 ):
                     raise ValueError(f"Missing height evidence for {f['id']}")
+    validate_airfield(scene)
+    if check_json:
+        json.dumps(scene, allow_nan=False)
+
+
+def validate_airfield(scene):
     if lights := scene.get("airfield_lights"):
         ids = set()
         for row in lights["rows"]:
@@ -60,8 +66,6 @@ def validate_scene(scene, *, check_json=True):
         from .airfield_network import validate_block
 
         validate_block(scene["airfield_network"])
-    if check_json:
-        json.dumps(scene, allow_nan=False)
 
 
 def checked_bytes(directory, name, sha=None):
