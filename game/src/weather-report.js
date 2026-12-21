@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The shared live weather report (docs/WEATHER.md): one object with optional fields, each with its own time and
 // source, in fixed units. Providers fill what they can; a field that is absent is unknown and leaves the calendar in
-// place, a zero is a reading. Snow on the ground (`snow`) is kept apart from snow falling (`precipitation`).
+// place, a zero is a reading. Snow on the ground (`snow`) is kept apart from snow falling (`conditions`,
+// `precipitation`); what is falling now is decided by fallingNow.
 import {coverOfDepth} from './snow-depth.js';
+import {liveSnowWanted} from './snow-report.js';
+import {clearWeather, setLiveWeather, setWeather} from './weather.js';
 
 export const VERSION = 1;
 export const FIELDS = ['temperature', 'conditions', 'precipitation', 'visibility', 'wind', 'cloud', 'snow'];
@@ -13,6 +16,9 @@ export const PRECIPITATION_TYPES = ['rain', 'drizzle', 'snow', 'sleet', 'freezin
 export const INTENSITIES = ['light', 'moderate', 'heavy'];
 // Hours a field stays valid after its time unless the city sets its own.
 export const DEFAULT_HOURS = {snow: 24, other: 3};
+// The conditions words that mean something is falling now.
+const FALLING = ['drizzle', 'rain', 'sleet', 'snow', 'hail', 'thunderstorm'];
+const MIN_INTERVAL = 300;
 // A field timed more than this ahead of the clock is dropped.
 const FUTURE = 3600;
 
@@ -27,7 +33,7 @@ const CHECK = {
     {value, ...(typeof raw === 'string' && raw ? {raw} : {})} : null,
   precipitation({rate, type, intensity, shower, period}) {
     if (!within(rate, 0, 500)) return null;
-    // Dry now: a zero rate has no type or intensity.
+    // Nothing fell over the period: a zero total has no type or intensity (what falls now is fallingNow's call).
     if (rate === 0) return {rate, ...(positive(period) ? {period} : {})};
     return {rate,
       ...(PRECIPITATION_TYPES.includes(type) ? {type} : {}),
@@ -85,9 +91,14 @@ export function checkReport(answer) {
   return report;
 }
 
-export const fieldHours = (name, hours = {}) =>
-  positive(hours[name]) ? hours[name] : name === 'snow' ? DEFAULT_HOURS.snow : positive(hours.other) ? hours.other :
-    DEFAULT_HOURS.other;
+// How long a field stays valid. `hours` is the city's setting: one number for every field, snow included, or an
+// object with an entry per field and `other` for the rest.
+export function fieldHours(name, hours = {}) {
+  if (positive(hours)) return hours;
+  if (positive(hours?.[name])) return hours[name];
+  if (name === 'snow') return DEFAULT_HOURS.snow;
+  return positive(hours?.other) ? hours.other : DEFAULT_HOURS.other;
+}
 
 // The fields still valid at `now` (Unix seconds): within their hours of their time and not from the future. Returns
 // null when none is left.
@@ -113,6 +124,29 @@ export function nextExpiry(report, now, hours = {}) {
 
 // Whether the field's value is modelled rather than observed.
 export const modelled = (report, name) => report?.[name]?.modelled ?? report?.sources?.[report?.[name]?.from]?.modelled;
+
+// What is falling now. `precipitation.rate` is the average over its `period` (often the preceding hour), so it can be
+// 0 while rain has just started, and above 0 after the sky has cleared. The conditions word describes the moment of
+// its time, so it decides whenever the report has one; the precipitation's type, when it has one, refines the kind.
+// Only without conditions does a positive rate count as falling. Returns {falling, type, intensity, shower, by} where
+// `by` is the field that decided, or null when the report says nothing either way.
+export function fallingNow(report) {
+  const conditions = report?.conditions?.value, precipitation = report?.precipitation;
+  if (conditions) {
+    if (!FALLING.includes(conditions)) return {falling: false, by: 'conditions'};
+    const own = conditions === 'thunderstorm' ? 'rain' : conditions;
+    const type = precipitation?.type && precipitation.rate > 0 && sameKind(precipitation.type, own) ?
+      precipitation.type : own;
+    return {falling: true, type, ...(precipitation?.rate > 0 ? detail(precipitation) : {}), by: 'conditions'};
+  }
+  if (!precipitation) return null;
+  if (precipitation.rate === 0) return {falling: false, by: 'precipitation'};
+  return {falling: true, type: precipitation.type ?? 'rain', ...detail(precipitation), by: 'precipitation'};
+}
+
+const KIND = {'freezing-rain': 'rain', 'freezing-drizzle': 'drizzle'};
+const sameKind = (type, conditions) => (KIND[type] ?? type) === conditions || conditions === 'rain' && type === 'hail';
+const detail = ({intensity, shower}) => ({...(intensity ? {intensity} : {}), ...(typeof shower === 'boolean' ? {shower} : {})});
 
 // A snow provider's reading (snow-report.js) as a report with only `snow`, so snow-only providers keep working.
 export function fromSnowReading(reading, provider = reading?.provider ?? 'synop') {
@@ -244,11 +278,107 @@ export const reportProviders = {
     },
     read: readOpenMeteo,
   },
-  // Any service answering this report as JSON, for example a city's own Worker.
+  // Any service answering this report as JSON, for example a city's own Worker. `url` may be relative to the site;
+  // `station`, any identifier such as a WMO number or `vilniaus-ams`, is sent as ?station= when given.
   report: {
     fields: FIELDS,
-    settings: block => typeof block.url === 'string' && block.url ? {url: block.url} : null,
-    request: (settings, base) => new URL(settings.url, base).href,
+    settings(block) {
+      if (typeof block.url !== 'string' || !block.url) return null;
+      return {url: block.url, ...(typeof block.station === 'string' && block.station ? {station: block.station} : {})};
+    },
+    request(settings, base) {
+      const url = new URL(settings.url, base);
+      if (settings.station) url.searchParams.set('station', settings.station);
+      return url.href;
+    },
     read: answer => checkReport(answer),
   },
 };
+
+// The city's settings from experience.weather.report, or null without a usable one. `centre` ({lat, lon}) is the
+// default point of a point provider. Where experience.weather.snow is set too, it gives the snow and the report's
+// snow is not drawn (`snow: false`).
+export function reportSettings(experience, centre = null) {
+  const block = experience?.weather?.report;
+  const name = block?.provider ?? 'report', provider = reportProviders[name];
+  const own = block && provider?.settings(block, centre);
+  if (!own) return null;
+  const hours = positive(block.hours) ? block.hours :
+    block.hours && typeof block.hours === 'object' ? Object.fromEntries(Object.entries(block.hours)
+      .filter(([key, value]) => (FIELDS.includes(key) || key === 'other') && positive(value))) : {};
+  return {...own, provider: name, hours, snow: !experience.weather.snow,
+    interval: Math.max(MIN_INTERVAL, Number.isFinite(block.interval) ? block.interval : 1800)};
+}
+
+const LONGEST_TIMER = 2 ** 31 - 1;
+
+// What the snow shown comes from, for weatherReport(): the snow field with its source.
+function snowDetails(report) {
+  const {from, ...snow} = report.snow, source = report.sources[from] ?? {};
+  const out = {live: true, provider: source.provider, ...snow, modelled: modelled(report, 'snow'),
+    source: source.source, attribution: source.attribution};
+  if (source.station) out.station = source.station;
+  if (Number.isFinite(source.lat)) Object.assign(out, {lat: source.lat, lon: source.lon});
+  return out;
+}
+
+// Poll the report provider every `interval` seconds, like followSnowReports (snow-report.js): the fields still valid
+// go to setLiveWeather (weather.js) while the clock is live, and the report's snow replaces the calendar's unless the
+// city's snow block gives it. A timer at the earliest field's expiry applies the report again, so every field drops
+// on time, also without a city clock or between polls. An unreachable provider keeps the last report, whose fields
+// carry their own validity. Only the snow is drawn for now. Returns {started, report, stop}.
+export function followWeatherReports({settings, params, clock = null, fetch = globalThis.fetch,
+  now = () => Date.now() / 1000, timers = globalThis, events = globalThis.document, base} = {}) {
+  if (!settings || !liveSnowWanted(params)) return null;
+  const provider = reportProviders[settings.provider];
+  let answer = null, shown = false, timer = null, expiry = null, stopped = false;
+  const report = () => freshReport(answer, now(), settings.hours);
+  function apply() {
+    timers.clearTimeout(expiry);
+    expiry = null;
+    const current = report();
+    const usable = clock?.live !== false ? current : null;
+    setLiveWeather(usable);
+    if (settings.snow && usable?.snow) {
+      setWeather({snow: usable.snow.cover}, snowDetails(usable));
+      shown = true;
+    } else if (shown) {
+      clearWeather();
+      shown = false;
+    }
+    const until = current && !stopped ? nextExpiry(answer, now(), settings.hours) : null;
+    if (until !== null) {
+      expiry = timers.setTimeout(function expire() {
+        expiry = null;
+        apply();
+      }, Math.min(Math.ceil(Math.max(0, (until - now()) * 1000)), LONGEST_TIMER));
+    }
+  }
+  async function poll() {
+    try {
+      const response = await fetch(provider.request(settings, base));
+      if (!response.ok) throw Error(`weather provider ${response.status}`);
+      answer = provider.read(await response.json(), settings);
+    } catch (error) {
+      console.warn('Weather report unavailable:', error?.message ?? error);
+    }
+    if (stopped) return;
+    apply();
+    timer = timers.setTimeout(poll, settings.interval * 1000);
+  }
+  events?.addEventListener('city-time-change', apply);
+  const started = poll();
+  return {
+    started,
+    report,
+    stop() {
+      stopped = true;
+      timers.clearTimeout(timer);
+      timers.clearTimeout(expiry);
+      events?.removeEventListener('city-time-change', apply);
+      setLiveWeather(null);
+      if (shown) clearWeather();
+      shown = false;
+    },
+  };
+}

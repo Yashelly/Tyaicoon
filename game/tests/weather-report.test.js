@@ -3,8 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {providers} from '../src/snow-report.js';
-import {CONDITIONS, FIELDS, checkReport, fieldHours, freshReport, fromSnowReading, mergeReports, modelled, nextExpiry,
-  reportProviders, wmoWeather} from '../src/weather-report.js';
+import {CONDITIONS, FIELDS, checkReport, fallingNow, fieldHours, followWeatherReports, freshReport, fromSnowReading,
+  mergeReports, modelled, nextExpiry, reportProviders, reportSettings, wmoWeather} from '../src/weather-report.js';
+import {clearWeather, liveWeather, setDefaultWeather, weather, weatherReport} from '../src/weather.js';
 
 const hour = 3600;
 const fixture = name => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'));
@@ -13,6 +14,8 @@ const omSettings = openMeteo.settings({}, {lat: 50, lon: 20});
 const readOpenMeteo = name => openMeteo.read(fixture(`open-meteo-weather/${name}.json`), omSettings);
 const omTime = Date.UTC(2026, 0, 20, 14, 45) / 1000;
 const synopTime = Date.UTC(2026, 0, 20, 18) / 1000, snowTime = Date.UTC(2026, 0, 20, 6) / 1000;
+const vilnius = Date.UTC(2026, 11, 21, 7) / 1000;
+const fields = report => Object.keys(report).filter(name => FIELDS.includes(name));
 
 test('Open-Meteo request asks every report variable in SI units for the point', () => {
   const url = new URL(openMeteo.request(omSettings, 'https://example.org/'));
@@ -169,4 +172,189 @@ test('the generic report provider reads any service answering the shape', () => 
   assert.equal(provider.request(settings, 'https://example.org/city/'), 'https://example.org/api/weather');
   assert.equal(provider.read(fixture('weather-report/synop.json')).conditions.value, 'sleet');
   assert.equal(provider.read({error: true}), null);
+});
+
+test('rain falling now with a zero hourly total: Vilniaus AMS at 07:00 UTC on 21 December 2026', () => {
+  const observation = fixture('weather-report/meteo-lt-vilniaus-ams-0700.json').observations[0];
+  assert.equal(observation.conditionCode, 'rain');
+  assert.equal(observation.precipitation, 0);
+  const report = checkReport(fixture('weather-report/vilniaus-ams-0700.json'));
+  assert.equal(report.sources.lt.station, 'vilniaus-ams');
+  assert.deepEqual(report.precipitation, {rate: 0, period: 3600, time: vilnius, from: 'lt'});
+  assert.deepEqual(fallingNow(report), {falling: true, type: 'rain', by: 'conditions'});
+  // Open-Meteo can give the same: a rain code over a zero 15-minute amount.
+  const answer = fixture('open-meteo-weather/rain.json');
+  answer.current.precipitation = 0;
+  assert.deepEqual(fallingNow(openMeteo.read(answer, omSettings)), {falling: true, type: 'rain', by: 'conditions'});
+});
+
+test('a positive total under a sky that has cleared does not keep it raining', () => {
+  const report = checkReport(fixture('weather-report/cleared.json'));
+  assert.equal(report.precipitation.rate, 1.4);
+  assert.deepEqual(fallingNow(report), {falling: false, by: 'conditions'});
+  const sleet = readOpenMeteo('sleet');
+  assert.equal(sleet.precipitation.rate, 1.2);
+  assert.deepEqual(fallingNow(sleet), {falling: false, by: 'conditions'});
+});
+
+test('what is falling: the conditions decide, the precipitation refines, and alone it is a guess', () => {
+  const at = {time: 1, from: 'a'};
+  const make = parts => checkReport({version: 1, sources: {a: {provider: 'x', fields: FIELDS}}, ...parts});
+  assert.deepEqual(fallingNow(make({conditions: {value: 'rain', ...at},
+    precipitation: {rate: 0.6, type: 'freezing-rain', intensity: 'light', shower: false, ...at}})),
+  {falling: true, type: 'freezing-rain', intensity: 'light', shower: false, by: 'conditions'});
+  // A type of another kind does not override the word for now.
+  assert.equal(fallingNow(make({conditions: {value: 'snow', ...at}, precipitation: {rate: 2, type: 'rain', ...at}})).type,
+    'snow');
+  assert.equal(fallingNow(make({conditions: {value: 'thunderstorm', ...at}})).type, 'rain');
+  assert.deepEqual(fallingNow(make({conditions: {value: 'fog', ...at}})), {falling: false, by: 'conditions'});
+  assert.deepEqual(fallingNow(make({precipitation: {rate: 0.4, type: 'snow', ...at}})),
+    {falling: true, type: 'snow', by: 'precipitation'});
+  assert.deepEqual(fallingNow(make({precipitation: {rate: 0, ...at}})), {falling: false, by: 'precipitation'});
+  assert.equal(fallingNow(make({temperature: {value: 3, ...at}})), null);
+  assert.equal(fallingNow(null), null);
+});
+
+test('fog without a visibility distance is valid', () => {
+  const report = checkReport(fixture('weather-report/fog.json'));
+  assert.equal(report.conditions.value, 'fog');
+  assert.equal(report.visibility, undefined);
+  assert.deepEqual(fields(report), ['temperature', 'conditions', 'cloud']);
+});
+
+test('the URL provider takes a relative URL and a station identifier, and a report alone is enough', () => {
+  assert.equal(reportSettings({}), null);
+  assert.equal(reportSettings({weather: {report: {station: 'vilniaus-ams'}}}), null);
+  const settings = reportSettings({weather: {report: {url: '/api/weather', station: 'vilniaus-ams', hours: 2}}});
+  assert.deepEqual(settings, {provider: 'report', url: '/api/weather', station: 'vilniaus-ams', hours: 2, snow: true,
+    interval: 1800});
+  assert.equal(reportProviders.report.request(settings, 'https://city.test/game/'),
+    'https://city.test/api/weather?station=vilniaus-ams');
+  assert.equal(reportProviders.report.request({url: 'weather.json'}, 'https://city.test/game/'),
+    'https://city.test/game/weather.json');
+  // With a snow block the snow block gives the snow.
+  const both = reportSettings({weather: {snow: {provider: 'open-meteo'}, report: {provider: 'open-meteo'}}},
+    {lat: 50, lon: 20});
+  assert.equal(both.snow, false);
+  assert.equal(reportSettings({weather: {report: {url: '/w', interval: 10}}}).interval, 300);
+  assert.deepEqual(reportSettings({weather: {report: {url: '/w', hours: {snow: 2, fog: 1, wind: -1}}}}).hours, {snow: 2});
+});
+
+test('two hours for every field, snow included', () => {
+  const report = checkReport(fixture('weather-report/vilniaus-ams-0700.json'));
+  assert.equal(fieldHours('snow', 2), 2);
+  assert.equal(fieldHours('wind', 2), 2);
+  assert.deepEqual(fields(freshReport(report, vilnius + 1.9 * hour, 2)), fields(report));
+  assert.equal(freshReport(report, vilnius + 2 * hour, 2), null);
+  assert.equal(nextExpiry(report, vilnius, 2), vilnius + 2 * hour);
+  // By default the snow would last a day.
+  assert.deepEqual(fields(freshReport(report, vilnius + 2 * hour)), ['temperature', 'conditions', 'precipitation',
+    'wind', 'cloud', 'snow']);
+});
+
+function follow(body, {settings, live = true, at = vilnius + 600} = {}) {
+  const timers = [], events = new EventTarget(), asked = [];
+  const run = {now: at, clock: {live}, body};
+  const feed = followWeatherReports({
+    settings, params: new URLSearchParams(), clock: run.clock, base: 'https://city.test/game/',
+    now: () => run.now,
+    fetch: async url => {
+      asked.push(url);
+      if (run.body instanceof Error) throw run.body;
+      return {ok: true, json: async () => run.body};
+    },
+    timers: {setTimeout: (f, ms) => timers.push([f, ms]) - 1, clearTimeout: id => { if (id != null) timers[id] = null; }},
+    events,
+  });
+  const pending = name => timers.filter(t => t?.[0].name === name);
+  return {run, feed, asked, pending, tick: () => events.dispatchEvent(new Event('city-time-change'))};
+}
+
+test('a city with the report alone shows its snow and keeps the whole report until each field expires', async () => {
+  setDefaultWeather({snow: 0.8}, {replaceReport: true});
+  const settings = reportSettings({weather: {report: {url: '/api/weather', station: 'vilniaus-ams', hours: 2}}});
+  const {run, feed, asked, pending} = follow(fixture('weather-report/vilniaus-ams-0700.json'), {settings});
+  await feed.started;
+  assert.deepEqual(asked, ['https://city.test/api/weather?station=vilniaus-ams']);
+  assert.equal(weather.snow, 0);
+  assert.equal(weatherReport().station, 'vilniaus-ams');
+  assert.equal(weatherReport().state, 'clear');
+  assert.equal(weatherReport().modelled, false);
+  assert.equal(liveWeather().conditions.value, 'rain');
+  assert.equal(liveWeather().temperature.value, 4.4);
+  // The expiry timer is set for the earliest field, two hours after 07:00.
+  const [expire, ms] = pending('expire').at(-1);
+  assert.equal(ms, (2 * hour - 600) * 1000);
+  run.now = vilnius + 2 * hour;
+  expire();
+  assert.equal(liveWeather(), null);
+  assert.equal(weatherReport(), null);
+  assert.equal(weather.snow, 0.8);
+  feed.stop();
+});
+
+test('fields expire one by one: snow outlives the rest by default', async () => {
+  setDefaultWeather({snow: 0}, {replaceReport: true});
+  const settings = reportSettings({weather: {report: {url: '/api/weather'}}});
+  const {run, feed, pending} = follow(fixture('weather-report/synop.json'), {settings, at: synopTime + hour / 2});
+  await feed.started;
+  assert.deepEqual(fields(liveWeather()), FIELDS);
+  assert.equal(pending('expire').at(-1)[1], 2.5 * hour * 1000);
+  run.now = synopTime + 3 * hour;
+  pending('expire').at(-1)[0]();
+  assert.deepEqual(fields(liveWeather()), ['snow']);
+  assert.equal(pending('expire').at(-1)[1], (snowTime + 24 * hour - run.now) * 1000);
+  feed.stop();
+});
+
+test('with a snow block the report does not draw snow, and a clock moved away shows the calendar', async () => {
+  setDefaultWeather({snow: 0.5}, {replaceReport: true});
+  const settings = reportSettings({weather: {snow: {url: '/api/snow', stations: ['00101']},
+    report: {url: '/api/weather'}}});
+  const {feed} = follow(fixture('weather-report/vilniaus-ams-0700.json'), {settings});
+  await feed.started;
+  assert.equal(liveWeather().conditions.value, 'rain');
+  assert.equal(weather.snow, 0.5);
+  assert.equal(weatherReport(), null);
+  feed.stop();
+  assert.equal(liveWeather(), null);
+
+  const alone = reportSettings({weather: {report: {url: '/api/weather'}}});
+  const moved = follow(fixture('weather-report/vilniaus-ams-0700.json'), {settings: alone, live: false});
+  await moved.feed.started;
+  assert.equal(liveWeather(), null);
+  assert.equal(weather.snow, 0.5);
+  moved.run.clock.live = true;
+  moved.tick();
+  assert.equal(weather.snow, 0);
+  moved.feed.stop();
+  assert.equal(weather.snow, 0.5);
+});
+
+test('an unreachable provider keeps the last report; a broken answer ends it', async () => {
+  setDefaultWeather({snow: 0.5}, {replaceReport: true});
+  const settings = reportSettings({weather: {report: {url: '/api/weather'}}});
+  const {run, feed, pending} = follow(fixture('weather-report/vilniaus-ams-0700.json'), {settings});
+  await feed.started;
+  run.body = new Error('offline');
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    await pending('poll').at(-1)[0]();
+  } finally {
+    console.warn = warn;
+  }
+  assert.equal(liveWeather().conditions.value, 'rain');
+  run.body = {error: true};
+  await pending('poll').at(-1)[0]();
+  assert.equal(liveWeather(), null);
+  assert.equal(weather.snow, 0.5);
+  feed.stop();
+  clearWeather();
+});
+
+test('pinned views and cities without a report do not follow one', () => {
+  const settings = reportSettings({weather: {report: {url: '/api/weather'}}});
+  assert.equal(followWeatherReports({settings, params: new URLSearchParams('weather=calendar')}), null);
+  assert.equal(followWeatherReports({settings: null, params: new URLSearchParams()}), null);
 });

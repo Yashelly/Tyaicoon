@@ -42,6 +42,14 @@ export function clearWeather() {
   apply(calendar);
 }
 
+// The live weather report's fields still valid (weather-report.js), or null without one. Only its snow is drawn for
+// now; the rest is there for the weather button and panel.
+let live = null;
+export const liveWeather = () => live;
+export function setLiveWeather(report) {
+  live = report ?? null;
+}
+
 // What the snow shown comes from: the details given with the report standing ({} without any), null for the calendar.
 export const weatherReport = () => reported ? details ?? {} : null;
 
