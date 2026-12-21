@@ -318,8 +318,9 @@ def main():
                                  help=f"Require a non-buried {role} of this type. Repeat for more types.")
         if command == "verify":
             sub.add_argument("--against", help="Compare tiles with the original version 1 scene.")
-    from . import quality
+    from . import city_card, quality
 
+    city_card.register(commands)
     quality.register(commands)
     from . import visible_city
 
@@ -328,6 +329,9 @@ def main():
     try:
         if args.command == "refine":
             visible_city.assemble(args.profile, args.base, args.output, args.passes, args.strict, args.report)
+            return
+        if args.command == "city-card":
+            city_card.command(args)
             return
         if args.command == "qa":
             parser.exit(quality.command(args))

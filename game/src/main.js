@@ -34,6 +34,7 @@ import { createBaseLayer, releaseBaseWorker, warmBaseWorker } from './base-layer
 import { setGroundPatch, setNearGround } from './land-cover.js';
 import { createNearGround } from './near-ground.js';
 import { loadMassing } from './massing.js';
+import {consumeTicket} from './journey-ticket.js';
 import { prepareIntro, shotCamera, startIntro } from './intro.js';
 import './intro.css';
 import { HAZE2, haze2Length, patchFogChunk } from './haze2.js';
@@ -75,6 +76,9 @@ const element = id => document.getElementById(id);
 const evidenceColors = Object.fromEntries(Object.entries(statuses).map(([status, {color}]) => [status, new THREE.Color(color)]));
 const reviewColor = new THREE.Color('#d6336c');
 const facadeEvidenceColor = fabric => fabric?.review ? reviewColor : evidenceColors[fabric?.evidence] ?? evidenceColors.Estimated;
+const travelEnabled = import.meta.env.VITE_CITY_TRAVEL === '1';
+const ticket = travelEnabled ? consumeTicket(new URL(location.href), history) : null;
+const revealCity = () => element('flight-transfer')?.dispatchEvent(new Event('ready'));
 const params = new URLSearchParams(location.search);
 const sceneUrl = params.get('scene') || import.meta.env.VITE_DEFAULT_SCENE || citySettings.scene;
 const mapStatus = element('scene-status');
@@ -118,7 +122,7 @@ document.title = pageTitle();
 // at the home view; Home still goes home.
 // `photo=lon,lat,height,heading,tilt,fov,roll` stands at a point instead, with any lens (camera-rig.js hold).
 const sharedPhoto = surveyMode ? null : decodePhoto(params.get('photo'));
-const sharedCamera = surveyMode ? null : sharedPhoto
+let sharedCamera = surveyMode ? null : sharedPhoto
   ? {lon: sharedPhoto.lon, lat: sharedPhoto.lat, distance: 200, azimuth: -sharedPhoto.heading, polar: 1.4}
   : decodeCamera(params.get('cam'));
 if (params.get('hud') === '0') document.body.classList.add('no-hud');
@@ -238,7 +242,7 @@ const hazeRange = d => hazeFor(PROFILES[profile.name], d);
 // chunk is not patched and today's haze runs unchanged.
 const haze2 = !surveyMode && params.get('haze') === '2' && massingOn;
 // The opening sequence (intro.js): ?intro=1 with ?massing=1 in the game view; off by default.
-const introFlag = !surveyMode && ['1', '2'].includes(params.get('intro')) && params.get('massing') === '1';  // 2: the ripple
+let introFlag = !surveyMode && ['1', '2'].includes(params.get('intro')) && params.get('massing') === '1';  // 2: the ripple
 let introState = null, introRun = null;
 const haze2Cap = profile.massing?.hazeCap ?? HAZE2.cap;
 if (haze2) patchFogChunk(THREE.ShaderChunk, haze2Cap);
@@ -630,7 +634,15 @@ function updateInspection(feature, sources, modeledRoof, architecture, partial =
 
 async function loadViewer(data, baseUrl) {
   if (!data.base?.file || data.base.version !== 1 || params.get('base') === '0') withoutMassing(graphics);
-  await applyNightLook(data, params);
+  const incomingTicket=sharedCamera ? null : ticket;
+  const travel = travelEnabled && !surveyMode && params.get('hud')!=='0' && data.airfield_network
+    ? import('./journey-view.js').then(({prepareJourney})=>prepareJourney(incomingTicket,data))
+      .catch(error=>{console.warn('Intercity travel unavailable',error);return null;}) : null;
+  const [,incoming]=await Promise.all([applyNightLook(data, params),incomingTicket && travel]);
+  if (incoming?.arrival) {
+    introFlag=false;
+    sharedCamera={...incoming.arrival.here,distance:700,azimuth:0,polar:.85};
+  }
   const scene = new THREE.Scene();
   // The world origin never moves. Re-composing this identity every frame would force
   // a world-matrix multiply on every static building, even in hidden cached tiles.
@@ -1109,7 +1121,7 @@ async function loadViewer(data, baseUrl) {
   if (clock) citySettings.clockReady?.({clock, sceneUrl, surveyMode});
   let fleetPreview, scheduled, displayBodies=[];
   // Aircraft and paint are optional. A scene without a timetable requests no flight modules.
-  let flights=null,flightError=null;
+  let flights=null,flightError=null,journey=null;
   function disableFlights(error) {
     flightError=String(error?.message??error);
     console.warn('Flight layer unavailable:',flightError);
@@ -1140,6 +1152,7 @@ async function loadViewer(data, baseUrl) {
     discarded = true;
     visitEffect?.(controls.target, true, performance.now());
     visitEffect = null;
+    journey?.dispose();
     flights?.dispose();
     operatingTraffic?.dispose?.();
     base?.stopWorker();
@@ -1219,6 +1232,7 @@ async function loadViewer(data, baseUrl) {
     loadSteps.push({step: 'Playable', ms: Math.round(performance.now())});
     if (surveyMode) return;
     mapStatus.hidden = true;
+    if (!travel || !ticket) revealCity();
     mapStatus.classList.remove('status-corner');
   });
   // After the other listeners of the same event have added their objects (stops, fleet, lighting).
@@ -1318,6 +1332,7 @@ async function loadViewer(data, baseUrl) {
     ride?.frame(time);
     refreshMoving(time);
     perf?.tick(time);
+    journey?.paint(time,sunVector.y<0);
     controls.update();
     const movingView = cameraMoved && !perfFlags.shots && !yard;
     if (measureMotion) motion.frame(time, cameraMoved && !document.hidden && !introRun?.active());
@@ -1346,7 +1361,8 @@ async function loadViewer(data, baseUrl) {
     if (farTraffic?.group.visible && farTraffic.frame(camera, clock?.seconds() ?? 43200, sunVector, renderer.domElement.height, time,
       clock?.speed ?? 0) && scenery) { lastFarFrame = time; dirty = true; }
     if (flights && !yard && (dirty || beat && !clock.paused)) {
-      try { if(flights.frame(camera,clock.localSeconds(),sunVector.y<0,clock.serviceDate())) dirty=true; }
+      flights.setInJourney(Boolean(journey?.active()));
+      try { if(!journey?.active() && flights.frame(camera,clock.localSeconds(),sunVector.y<0,clock.serviceDate())) dirty=true; }
       catch(error) { disableFlights(error); }
     }
     // Let a stationary view shed hidden tiles after their grace period, even with the clock stopped.
@@ -2104,7 +2120,11 @@ async function loadViewer(data, baseUrl) {
       chosen = distantCandidate(far) ?? (chosen && chosen.hit.distance > far.hit.distance + BEHIND_M ? null : chosen);
     }
     // Empty space: the ground, something unnamed, nothing at all.
-    if (!chosen || chosen.ground || !chosen.type) { if (selectedFeature) selectMesh(null); return; }
+    if (!chosen || chosen.ground || !chosen.type) {
+      if (journey?.pick(position,renderer.domElement)) return;
+      if (selectedFeature) selectMesh(null);
+      return;
+    }
     // A garage, a shed, a footprint under 60 m²: the facts flag it as an outbuilding and it is empty space too. The tile's facts are
     // loaded first (once per tile; the camera has already asked for the tiles around it).
     if (chosen.type === 'building' && !chosen.moving && facts.available) {
@@ -2491,6 +2511,13 @@ async function loadViewer(data, baseUrl) {
   const mode = Object.hasOwn(pools, requested) && pools[requested].length ? requested : '';
   changeMode(mode, params.get('view'));
   viewPlaced();
+  if (travel) Promise.all([travel,firstPlayable]).then(([setup])=>{
+    if (!setup || discarded) return;
+    journey=setup.install({scene,camera,controls,frame:streaming.sceneFrame,model,
+      select:()=>selectMesh(null),reducedMotion,redraw:render});
+    journey.arrive();
+    render();
+  }).catch(error=>console.warn('Airport unavailable',error)).finally(revealCity);
   if (introFlag) {
     introState ??= prepareIntro({data, baseUrl, params, project: model.project, builder: streaming.builder});
     if (introState) introRun = startIntro(introState, {scene, camera, controls, streaming, getMassing: () => massing, homePose, render,
@@ -3005,6 +3032,7 @@ try {
   }
 } catch (error) {
   console.error(error);
+  revealCity();
   window.__postcard?.end(false);
   sceneFailed(error);
   statusStep.textContent = `${surveyMode ? 'Could not open the city survey.' : 'Could not open the city.'} ${error.message}`;
