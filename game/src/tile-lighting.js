@@ -14,6 +14,7 @@ import * as THREE from 'three';
 import {fieldLattice, lampDecks, lampMaterials, lampMeshes, lampParts, lampShapes, lightField} from './street-lighting.js';
 import {releaseAfterUpload, textureUploader} from './gpu-upload.js';
 import {lampCuller} from './lamp-culling.js';
+import {HIDE_ALL_PARTS_M, lampAt, lampPosition} from './lamp-transfer.js';
 
 const REACH_M = 60;         // farther than any light pool radius (2.45 × the highest optical height)
 const SPILL_M = 1000;       // a field covers at most this much beyond its tile square
@@ -65,20 +66,48 @@ export function createTileLighting({frame, manifest, model}) {
     return list;
   }
 
-  function within(state, f) {
-    const [x, z] = model.project(f.geometry.coordinates);
-    const [x0, z0, sx, sz] = state.extent;
-    return x > x0 - REACH_M && x < x0 + sx + REACH_M && z > z0 - REACH_M && z < z0 + sz + REACH_M;
+  // A city parent can supply thousands of lamps to dozens of fields. Project once, lazily
+  // (fixed fields never ask each other), and skip distant runs without reordering the lamps.
+  // Use actual positions because a lamp can lie outside its owner's tile square.
+  function lampRuns(lamps) {
+    const runs = [];
+    for (let start = 0; start < lamps.length; start += 128) {
+      const count = Math.min(128, lamps.length - start);
+      const xz = new Float64Array(2 * count);
+      let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
+      for (let i = 0; i < count; i++) {
+        const [x, z] = model.project(lampPosition(lamps, start + i));
+        xz[2 * i] = x;
+        xz[2 * i + 1] = z;
+        minX = Math.min(minX, x);
+        minZ = Math.min(minZ, z);
+        maxX = Math.max(maxX, x);
+        maxZ = Math.max(maxZ, z);
+      }
+      runs.push({start, xz, minX, minZ, maxX, maxZ});
+    }
+    return runs;
   }
 
   // Light pools of one tile: every candidate lamp painted in scene order into cleared fields, so the result
   // (including the 255 clamp) does not depend on the order in which tiles arrived.
-  function offer(state, lamps) {
+  function offer(state, source) {
+    if (!source.lamps.length) return false;
+    const [x0, z0, sx, sz] = state.extent;
+    const left = x0 - REACH_M, right = x0 + sx + REACH_M;
+    const top = z0 - REACH_M, bottom = z0 + sz + REACH_M;
     let changed = false;
-    for (const f of lamps) {
-      if (state.candidates.has(f.id) || !within(state, f)) continue;
-      state.candidates.set(f.id, f);
-      changed = true;
+    source.runs ??= lampRuns(source.lamps);
+    for (const {start, xz, minX, minZ, maxX, maxZ} of source.runs) {
+      if (maxX <= left || minX >= right || maxZ <= top || minZ >= bottom) continue;
+      for (let i = 0; i < xz.length; i += 2) {
+        const x = xz[i], z = xz[i + 1];
+        if (!(x > left && x < right && z > top && z < bottom)) continue;
+        const f = lampAt(source.lamps, start + i / 2);
+        if (state.candidates.has(f.id)) continue;
+        state.candidates.set(f.id, f);
+        changed = true;
+      }
     }
     return changed;
   }
@@ -216,11 +245,12 @@ export function createTileLighting({frame, manifest, model}) {
     for (const [, key] of list) {
       if (!state.fields.has(key)) state.fields.set(key, blendField({texture: BLANK, rect: extent}));
     }
-    const deckList = decks();
     // Poles and heads of the tile's own lamps (one batch per form, also for an HLOD parent's merged lamps).
     const batches = new Map();
     const dropBelow = result.dropBelow ?? 0;
-    for (const f of lamps) {
+    const visibleLamps = dropBelow >= HIDE_ALL_PARTS_M ? [] : lamps;
+    const deckList = visibleLamps.length ? decks() : [];
+    for (const f of visibleLamps) {
       lampParts(f, {project: model.project, elevation: model.elevation, decks: deckList}, (form, tint, isLit, matrix) => {
         // HLOD parents (docs/MUNICIPAL.md) leave out parts narrower than their drop size; pools stay.
         if (dropBelow) {
@@ -244,13 +274,13 @@ export function createTileLighting({frame, manifest, model}) {
     // Light pools: this tile's own and context lamps and the loaded neighbours' lamps; then this tile's
     // lamps into the neighbours' fields.
     if (!state.fixed) {
-      offer(state, lamps);
-      offer(state, context);
+      offer(state, state);
+      offer(state, {lamps: context});
     }
     for (const other of tiles.values()) {
       if (other === state) continue;
-      if (!state.fixed) offer(state, other.lamps);
-      if (!other.fixed && offer(other, lamps)) repaint(other);
+      if (!state.fixed) offer(state, other);
+      if (!other.fixed && offer(other, state)) repaint(other);
     }
     if (!state.fixed) repaint(state);
     // Receivers sample the tile's fields.
