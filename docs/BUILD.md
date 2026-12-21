@@ -251,6 +251,8 @@ The viewer places windows and balconies along whole straight walls even when a s
 
 At close range, exposed foundations can have small framed windows clear of the doors. The viewer chooses one estimated porch type for the whole building, including both automatic and supplied layouts.
 
+At near and medium detail the entire entrance bay has a solid ground floor. Stair windows and screens begin above the canopy. A recessed tower stair has a sill at that height. Basement window frames clear both sides of the porch.
+
 | Building | Entrance detail |
 | --- | --- |
 | `panel-balcony` | Open porch with one windbreak |

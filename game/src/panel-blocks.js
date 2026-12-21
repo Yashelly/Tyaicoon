@@ -372,9 +372,9 @@ export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, ve
   }
   // Two landings per storey above the door. Crop the existing stair window so
   // its proportions and night mask survive the half-storey spacing.
-  function stairWindows(a, b, cell, key) {
-    const head = .81, count = 2 * levels - 1, step = (levels - head) / count;
-    face(a, b, 0, head, cell, key, tint, .83, .96);
+  function stairWindows(a, b, cell, key, entrance) {
+    const head = entrance ? 1 : .81, count = 2 * levels - 1, step = (levels - head) / count;
+    if (!entrance) face(a, b, 0, head, cell, key, tint, .83, .96);
     for (let j = 0; j < count; j++) {
       const floor = Math.floor((j + 1) / 2);
       face(a, b, head + j * step, head + (j + 1) * step, cell, key, tint, floor + .26, floor + .81);
@@ -445,16 +445,21 @@ export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, ve
       const hash = Math.imul((seed ^ Math.imul(key + 1, 0x9e3779b1)) >>> 0, 0x45d9f3b) >>> 0;
       if (stair) {
         const cell = clipCell(tower || renovated || loggia && levels >= 8 ? screen : landing, start, end);
+        // The door covers only part of its bay. Reserve the entire first
+        // storey on every survey fragment, including behind a recessed stair.
+        const entrance = storey > 2.1 && levels > 1 && drop < 1;
+        const bottom = entrance ? 1 : 0;
+        if (entrance) face(p, q, 0, 1, clipCell(concrete, start, end), key);
         if (profile || bays && !tower && !renovated && !(loggia && levels >= 8)) {
-          stairWindows(p, q, cell, key);
+          stairWindows(p, q, cell, key, entrance);
         } else if (tower && detailed) {
           const l = p.clone().addScaledVector(out, -.48), r = q.clone().addScaledVector(out, -.48);
-          if (left) face(p, l, 0, levels, concrete, key, shade);
-          face(l, r, 0, levels, cell, key);
-          if (right) face(r, q, 0, levels, concrete, key, shade);
-          caps.push([p, q, r, l, 0]);
-        } else face(p, q, 0, levels, cell, key);
-        if (left && storey > 2.1 && levels > 1 && drop < 1) {
+          if (left) face(p, l, bottom, levels, concrete, key, shade);
+          face(l, r, bottom, levels, cell, key);
+          if (right) face(r, q, bottom, levels, concrete, key, shade);
+          caps.push([p, q, r, l, bottom]);
+        } else face(p, q, bottom, levels, cell, key);
+        if (left && entrance) {
           if (bays) {
             const at = x => outline[index].clone().addScaledVector(along, x);
             doors.push([at(u), at(v), out, index]);
@@ -546,7 +551,9 @@ export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, ve
         const q = p.clone().addScaledVector(dir, .96);
         if (sill - elevation(q.x, -q.y) < 1.25) continue;
         const centre = p.clone().lerp(q, .5);
-        if (doors.some(([l, r]) => Math.hypot(centre.x - (l.x+r.x)/2, centre.y - (l.y+r.y)/2) < 1.6)) continue;
+        // Keep the full 96 cm frame clear of the porch, even on wide bays.
+        if (doors.some(([l, r]) => Math.hypot(centre.x - (l.x+r.x)/2, centre.y - (l.y+r.y)/2)
+            < Math.min(1.65, l.distanceTo(r) / 2) + .48 + .08)) continue;
         quad(p, q, sill - .84, sill - .84, sill - .42, sill - .42, slab);
         const l = p.clone().addScaledVector(dir, .07).addScaledVector(normal, .5);
         const r = q.clone().addScaledVector(dir, -.07).addScaledVector(normal, .5);

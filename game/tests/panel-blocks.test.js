@@ -588,6 +588,39 @@ test('raised entries keep the flight and both handrails inside the bay, or use a
   assert.equal(posts(draw({dropBelow:.5})).length, 0);
 });
 
+test('the whole entrance bay stays opaque below the stair windows, even across a survey cut', () => {
+  for (const family of families) for (const dropBelow of [0,.5]) for (const floors of [5,9]) {
+    const row = build(family, splitRectangle, {dropBelow, panel_entrances:[[-14.5,-6]]}, floors);
+    const panels = [], stairs = [];
+    for (let i = 0; i < row.part.wallEnd; i += 6) {
+      const [[x,y,z],[u,,v],[,top]] = row.walls.slice(i,i+3);
+      if (Math.abs(z) > .5 || z !== v || Math.min(x,u) >= 16.14 || Math.max(x,u) <= 12.86) continue;
+      const texels = [i,i+1].map(j => row.uvs[2*j] % 1 * 384);
+      if (y === .48) {
+        assert.ok(texels.every(t => t > 4.99 && t < 17.01), family);
+        assert.equal(Math.abs(z), 0);
+        panels.push({x,u,top});
+      } else if (Math.min(...texels) > 257) stairs.push(y);
+    }
+    assert.equal(panels.length, 2, family);
+    assert.equal(panels[0].u, panels[1].x);
+    assert.ok(panels[0].x < 13 && panels[1].u > 16);
+    const bottom = Math.min(...stairs);
+    assert.ok(panels.every(p => p.top === bottom), family);
+    const cap = fittingFaces(row).find(({a,b,width,normal}) =>
+      a.y > 2 && a.z > 1 && (a.x+b.x) / 2 === 14.5 && width > 2 && normal.y > 0);
+    assert.ok(cap && cap.a.y < bottom, family);
+  }
+});
+
+test('automatic tower stairs have a closed sill above the porch roof', () => {
+  const row = build('panel-tower', [[0,0],[23,0],[23,16],[0,16]], {}, 12);
+  const bottom = Math.min(...verticesInCell(row,257,330).map(([,y]) => y));
+  assert.ok(bottom > 2.82 && Number.isFinite(bottom));
+  assert.ok(fittingFaces(row).some(({a,b,c,normal}) =>
+    a.y === bottom && normal.y > 0 && Math.abs(b.distanceTo(c) - .48) < 1e-7));
+});
+
 test('basement lights avoid doors and require exposed foundations on both ends', () => {
   const panes = elevation => fittingFaces(build('panel-loggia',rectangle,{elevation,panel_entrances:[[-26,-6]]}))
     .filter(({a,width,c}) => Math.abs(width-.82) < 1e-7 && Math.abs(c.y-a.y-.29) < 1e-7 && a.z > 0);
@@ -595,6 +628,11 @@ test('basement lights avoid doors and require exposed foundations on both ends',
   const exposed = panes(() => -2);
   assert.ok(exposed.length > 0 && exposed.every(({a}) => a.x > 5));
   assert.equal(panes(x => x > 8.5 ? 0 : -2).length, 0);
+  // The light centre is outside the porch but its frame would cross a side wall.
+  const offset = build('panel-loggia', rectangle, {elevation:() => -2, panel_entrances:[[-24.3,-6]]});
+  const frames = fittingFaces(offset).filter(({a,width,c}) =>
+    Math.abs(width-.96) < 1e-7 && Math.abs(c.y-a.y-.42) < 1e-7 && a.z > 0);
+  assert.ok(frames.length > 0 && frames.every(({a}) => a.x > 6));
 });
 
 test('paired stairs follow the recessed side after rotation, reversal and survey cuts', () => {
