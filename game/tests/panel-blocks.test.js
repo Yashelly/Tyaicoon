@@ -124,6 +124,39 @@ test('balcony stacks mix closed glass and open floors without holes, overlaps or
   assert.ok(paints.size > 1);
 });
 
+test('partial glazing ends within the open bay and shares its rear window light', () => {
+  function screens({part, uvs, walls}) {
+    const panes = [], windows = new Set(), widths = new Map();
+    for (let i = 0; i < part.wallEnd; i += 6) {
+      const u = uvs[i*2], v = uvs[i*2+1], top = uvs[i*2+5], floor = Math.floor(v);
+      const key = Math.floor(u) + '/' + floor;
+      const width = Math.hypot(walls[i][0]-walls[i+1][0], walls[i][2]-walls[i+1][2]);
+      if (top === floor + .365) widths.set(key, width);
+      if (v === floor && top === floor + 1 && Math.floor(3*u)%3 === 0) windows.add(key);
+      if (v === floor + .28 && top === floor + .79) {
+        assert.equal(Math.floor(3*u)%3, 0);
+        panes.push([key, width]);
+      }
+    }
+    for (const [key, width] of panes) {
+      assert.ok(windows.has(key));
+      assert.ok(Math.abs(width - .46 * widths.get(key)) < 1e-7);
+    }
+    return panes.length;
+  }
+  for (const family of families) {
+    let count = 0;
+    for (let n = 0; n < 8; n++) {
+      const options = {id:'glass-' + n};
+      const row = build(family, rectangle, options);
+      count += screens(row);
+      assertSameFacade(row, build(family, splitRectangle, options), family);
+      assert.equal(screens(build(family, rectangle, {...options, dropBelow:.5})), 0);
+    }
+    assert.equal(count > 0, family !== 'panel-renovated', family);
+  }
+});
+
 test('balcony paint stays below the glass and entrance paint stays behind the door', () => {
   const paint = {balcony_color:'#e5ddc8', entrance_color:'#cda654'};
   for (const family of originalDesigns) for (const dropBelow of [0,.5]) {
@@ -476,6 +509,47 @@ test('invalid layouts fall back as a whole, including courtyard edges, corners a
 const pairedEntries = [[0,0],[4,0],[4,1.3],[12,1.3],[12,0],[20,0],[20,1.3],[28,1.3],[28,0],[32,0],
   [32,14.4],[30,14.4],[30,15.6],[18,15.6],[18,14.4],[14,14.4],[14,15.6],[2,15.6],[2,14.4],[0,14.4]];
 
+function fittingFaces({positions, part}) {
+  const faces = [];
+  for (let i = part.wallEnd*3; i < part.surfaceStart*3; i += 18) {
+    const [a,b,c] = [i,i+3,i+6].map(j => new THREE.Vector3().fromArray(positions,j));
+    faces.push({a,b,c, width:a.distanceTo(b), normal:b.clone().sub(a).cross(c.clone().sub(a))});
+  }
+  return faces;
+}
+
+test('thresholds require a supplied entrance, two deep returns and level clear space', () => {
+  const ring = [[0,0],[6,0],[6,1.2],[12,1.2],[12,0],[18,0],[18,12],[0,12]];
+  const draw = (outline, options) => fittingFaces(build('panel-relief', outline, {panel_entrances:[[0,-4.8]], ...options}));
+  const steps = faces => faces.filter(({a,normal}) => Math.abs(a.y-.12) < 1e-7 && normal.y > 0);
+  for (const outline of [ring,[...ring].reverse()]) {
+    const faces = draw(outline);
+    assert.equal(steps(faces).length, 1);
+    const [step] = steps(faces);
+    assert.ok(Math.abs(step.width - 1.88) < 1e-7 && Math.abs(step.b.distanceTo(step.c) - .64) < 1e-7);
+    const canopy = faces.filter(({a,b,c,normal}) => a.y > 2 && normal.y && Math.abs(b.distanceTo(c)-1.3) < 1e-7);
+    assert.equal(canopy.length, 2);
+    canopy.sort((a,b) => a.a.y-b.a.y);
+    assert.ok(canopy[0].normal.y < 0 && canopy[1].normal.y > 0);
+    assert.equal(steps(draw(outline,{elevation:(x,z) => (z+1.2)*.16})).length, 0);
+    assert.equal(steps(draw(outline,{dropBelow:.5})).length, 0);
+    assert.equal(steps(draw(outline,{panel_entrances:undefined})).length, 0);
+  }
+  assert.equal(steps(draw(rectangle,{panel_entrances:[[0,-6]]})).length, 0);
+  const obstructed = draw([[0,0],[9.2,.3],[7.8,1.2], ...ring.slice(3)]);
+  assert.ok(obstructed.some(({width}) => Math.abs(width - 1.57) < 1e-7));
+  assert.equal(steps(obstructed).length, 0);
+});
+
+test('basement lights avoid doors and require exposed foundations on both ends', () => {
+  const panes = elevation => fittingFaces(build('panel-loggia',rectangle,{elevation,panel_entrances:[[-26,-6]]}))
+    .filter(({a,width,c}) => Math.abs(width-.82) < 1e-7 && Math.abs(c.y-a.y-.29) < 1e-7 && a.z > 0);
+  assert.equal(panes(() => 0).length, 0);
+  const exposed = panes(() => -2);
+  assert.ok(exposed.length > 0 && exposed.every(({a}) => a.x > 5));
+  assert.equal(panes(x => x > 8.5 ? 0 : -2).length, 0);
+});
+
 test('paired stairs follow the recessed side after rotation, reversal and survey cuts', () => {
   const origin = new THREE.Vector2(38, -164);
   for (const angle of [0, .63, 1.94]) for (const clockwise of [false, true]) {
@@ -666,7 +740,7 @@ test('courtyards and single-storey buildings have no projecting balcony walls', 
 
 test('the night mask covers glass and leaves concrete screens, rails and mullions dark', () => {
   for (const family of families) {
-    const points = [[44,60],[175,30],[202,98],[281,65],[25,4],[349,55],[281,41],[281,35]];
+    const points = [[44,60],[175,30],[202,98],[281,65],[25,4],[349,55],[281,41],[281,35],[146,22],[146,26]];
     const mask = [];
     paintFacade(family, palettes[family][0], true)({
       createLinearGradient: () => ({addColorStop(){}}),
@@ -678,6 +752,6 @@ test('the night mask covers glass and leaves concrete screens, rails and mullion
     });
     const retrofit = family === 'panel-renovated', tower = family === 'panel-tower';
     assert.deepEqual(mask, ['#fff','#fff','#000',retrofit ? '#fff' : '#000','#000','#fff',
-      tower ? '#fff' : '#000',tower || retrofit ? '#fff' : '#000'], family);
+      tower ? '#fff' : '#000',tower || retrofit ? '#fff' : '#000',retrofit ? '#fff' : '#000','#fff'], family);
   }
 });

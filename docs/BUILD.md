@@ -247,7 +247,9 @@ If both end walls have a distinct paint, set `fabric.gable_color` to a six-digit
 
 If a colour repeats across the building, `fabric.balcony_color` paints the opaque balcony fronts at near and medium detail. `fabric.entrance_color` paints the surround behind the door at street level. Both accept six-digit hex colours and yield to mapped wall paint. Separately painted fronts split the wall at sill height to keep the glass clear. They use the existing texture and draw batch. Renovated blocks retain their uniform glazing and integrated panels.
 
-The viewer places windows and balconies along whole straight walls even when a survey divides them into short edges. At street level the building ID and bay determine the glazing pattern, including fully enclosed stacks and stacks with one or two open balconies. These details are estimates.
+The viewer places windows and balconies along whole straight walls even when a survey divides them into short edges. At street level the building ID and bay determine the glazing pattern. Some stacks are fully enclosed. Others have one or two open balconies, sometimes with a partial windscreen that shares the night lighting of the window behind it. Projecting balconies have a narrow concrete lip. Renovated stacks keep their uniform glazing.
+
+At close range, exposed foundations can have small framed windows clear of the doors. A supplied entrance can have a low threshold if the adjoining walls form a deep enough recess, the ground is level and the footprint leaves space. The viewer has no information about pavement clearance for a ramp. These architectural details are estimates. They reuse the existing wall texture and roof batch.
 
 For example, a fictional survey in Lindenmere found projecting balconies on five-storey slabs from 1962–1969. A rule in the profile's `rules` array can use that local finding. Placing it after `wall-brick` gives the built-in renovation rules priority. Missing dates and conflicting storey counts leave this rule unmatched.
 
