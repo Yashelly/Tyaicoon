@@ -1145,7 +1145,9 @@ async function loadViewer(data, baseUrl) {
         clock,redraw:render,showBoard:!surveyMode && params.get('hud')!=='0',
         boardUrl:import.meta.env?.VITE_FLIGHT_BOARD_URL,boardAirport:import.meta.env?.VITE_FLIGHT_BOARD_AIRPORT,
         boardSource:import.meta.env?.VITE_FLIGHT_BOARD_SOURCE,
-        frame:streaming.sceneFrame,datum:data.terrain?.datum_m,elevation:model.elevation,profile,date:clock.serviceDate()});
+        frame:streaming.sceneFrame,datum:data.terrain?.datum_m,elevation:model.elevation,profile,date:clock.serviceDate(),
+        // The stand service table lets the flight layer draw the turnaround at the stands and replace the object layer's static equipment.
+        serviceTable:data.airfield_objects?.service??null,objects:streaming.airfieldObjects});
       if(discarded) { layer.dispose(); return; }
       flights=layer;
       render();

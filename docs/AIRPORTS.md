@@ -166,7 +166,7 @@ The static ground vehicles of the object layer ([`airfield_objects.py`](../harne
 - **Contact stands.** For a stand a mapped jet bridge serves (the same 40 m rule as the `bridge` flag of the taxi network), the table gives the object id of the bridge row, its rotunda and its cab. The table is checked against the taxi network: `stand` is the id of the network's stands, and the contact stands are the same.
 - **Statuses.** The slots and their headings are all Synthetic: a rule invents them from the stand's geometry and id, so a rebuild or another window gives the same table. The bridge points are Observed (the mapped way) with the rotunda end Derived. The table has no status columns.
 - **Size.** About 0.3 kB per served stand, 0.15 kB more for a contact stand, in `manifest.airfield_objects.service`, whole in `scene.json`. It grows with the number of stands of the airfields, not with districts or windows.
-- **Use.** The game parks an aircraft at a stand, looks up the stand's rows, and drives each vehicle from its home slot to the door and back; the rows do not replace the static vehicles of the object layer, which the game may hide while a turnaround runs.
+- **Use.** When a scene has a flight block as well, the game's [turnaround layer](FLIGHT-DAY.md#turnaround-at-the-stand) takes the table: it draws the stand's vehicles and jet bridge at their home slots, drives them to the doors and back around each simulated occupancy, and hides the static stairs, belt loader, baggage, ground power unit and jet bridge rows of the served stands in the object layer (bowsers, buses, de-icers and fire trucks stay). Without a flight block the static rows are drawn as before. The practice aerodrome carries a hand-written, fictional table.
 
 ## What is not built yet
 

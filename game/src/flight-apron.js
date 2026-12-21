@@ -2,6 +2,80 @@
 // A fictional, flat practice aerodrome in scene metres. North is -Z.
 import * as T from 'three';
 import {createAirfieldLights, KIND_ORDER} from './airfield-lights.js';
+import {carryOnFromNetwork, junctionOf} from './turnaround-layer.js';
+
+// The stand service table of this fictional apron, in the format of the scene's `manifest.airfield_objects.service`
+// (harness/airfield_service.py, docs/SCENES.md) but written by hand: positions are scene metres (so `lon` is x and `lat` is
+// z, `project` is the identity), every number is invented. Each stand faces east (heading 90), its nose towards the
+// terminal. In the stand frame (f ahead of the nose-wheel stop = +x, l to the left = -z): the pushback tractor waits ahead
+// of the nose on the axis, the ground power unit and the belt loader beside the right of the fuselage, the mobile stairs
+// further ahead on the right (the stand's left is where a jet bridge comes in), the baggage tug beyond the right wingtip
+// with its carts behind it. The six stands that are contact stands (`bridge: true` in the fixture network) also have a
+// jet bridge: its rotunda at a small gatehouse 26 to 30 m to the left of the stand axis, its cab mapped a few metres short
+// of the door, so that docking telescopes and swings it.
+// A tiny synthetic router for this apron: from a runway hold or exit node along the parallel taxiway at x = 90, then east
+// along the stand's own line. The fallback without a router is tested separately (tests/flight-service.test.js).
+export function practiceRouter(airport) {
+  return {route(from, to) {
+    const arrival = typeof from !== 'string';
+    const [x, z] = airport.stands.find(s => s.id === (arrival ? to : from)).stop;
+    const [hx, hz] = airport.nodes[(arrival ? from : to).node];
+    const points = [[hx, hz], [90, hz], [90, z], [x, z]];
+    return {points: arrival ? points : points.reverse(), length: Math.abs(hx - 90) + Math.abs(hz - z) + Math.abs(x - 90)};
+  }};
+}
+// The taxi graph of this apron as an airfield network (nodes, edges [a, b, kind, name, length, oneway, flat inner shape, src],
+// stands with `node` and `lead`), only for the follow-me car's carry-on: every stand's lead-in joins the parallel taxiway at
+// x = 90 at (90, z), and the taxiway runs from the north end (90, -1350) to the south end (90, 450) through those junctions.
+export function practiceTaxiGraph(airport) {
+  const nodes = [], edges = [], stands = [];
+  const stops = [...airport.stands].sort((a, b) => a.stop[1] - b.stop[1]);
+  const junctions = [];
+  for (const stand of stops) {
+    const standNode = nodes.push([stand.stop[0], stand.stop[1]]) - 1;
+    const junction = nodes.push([90, stand.stop[1]]) - 1;
+    junctions.push(junction);
+    edges.push([standNode, junction, 'lead_in', stand.id, stand.stop[0] - 90, false, [], 'Synthetic']);
+    stands.push({id: stand.id, node: standNode, lead: edges.length - 1, stop: stand.stop});
+  }
+  const chain = [nodes.push([90, -1350]) - 1, ...junctions, nodes.push([90, 450]) - 1];
+  for (let i = 0; i + 1 < chain.length; i++) {
+    const a = nodes[chain[i]], b = nodes[chain[i + 1]];
+    edges.push([chain[i], chain[i + 1], 'taxiway', 'A', Math.hypot(b[0] - a[0], b[1] - a[1]), false, [], 'Synthetic']);
+  }
+  return {nodes, edges, stands, stand: id => stands.find(s => s.id === id) ?? null};
+}
+// The follow-me car's carry-on of the practice apron: the same rule as a real network's (turnaround-layer.js carryOnFromNetwork),
+// run on practiceTaxiGraph.
+export function practiceCarryOn(graph) {
+  return (stand, movement, occupancy, context) => {
+    const junction = junctionOf(graph, stand.id);
+    return junction ? carryOnFromNetwork(graph, stand.id, context.headingAt(junction)) : null;
+  };
+}
+export const PRACTICE_BRIDGE_STANDS = ['S2', 'S3', 'S5', 'S6', 'S8', 'S9'];
+export function practiceService(stands) {
+  const kinds = ['stairs', 'beltloader', 'baggage', 'gpu', 'tug'];
+  const columns = ['stand', 'kind', 'lon', 'lat', 'heading', 'carts'];
+  const rows = [];
+  const bridges = [];
+  const at = (stand, kind, dx, dz, heading, carts = null) => rows.push([stand.id, kinds.indexOf(kind), stand.stop[0] + dx, stand.stop[1] + dz, heading, carts]);
+  for (const [i, stand] of stands.entries()) {
+    const west = (stand.heading_deg + 180) % 360;
+    at(stand, 'tug', 11, 0, west);
+    at(stand, 'gpu', 8.5, 7, west);
+    at(stand, 'beltloader', 17, 8.3, west);
+    at(stand, 'stairs', 27, 5.2, west);
+    at(stand, 'baggage', 36, 19.5, stand.heading_deg, 2 + (i % 2));
+    if (PRACTICE_BRIDGE_STANDS.includes(stand.id)) {
+      const [x, z] = stand.stop;
+      bridges.push([stand.id, 'jetbridge-practice-' + stand.id, x + 50, z - 30, x + 6.7, z - 11.7]);
+    }
+  }
+  rows.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1]));
+  return {version: 1, kinds, columns, rows, bridges: {columns: ['stand', 'object', 'rotundaLon', 'rotundaLat', 'cabLon', 'cabLat'], rows: bridges},
+    summary: {stands: stands.length, light: 0, lightStands: [], contact: bridges.length, status: 'Synthetic (fictional, hand-written)'}};
+}
 
 export function createPracticeField(scene) {
   const group=new T.Group();
@@ -140,6 +214,11 @@ export function createPracticeField(scene) {
     piece('box','metal',roof,245,19.3,z+21.5,98,1.1,44,.055,0,0);
     box(0x768387,245,20.2,z,98,.7,3,0,0,'metal');
     for(const x of [215,245,275]) box(0x8e9997,x,20.8,z,4,1.1,4,0,0,'metal');
+  }
+  // Jet bridge gatehouses: the rotundas of practiceService() stand against these small blocks.
+  for(const z of [-245,-175,-35,35,175,245]) {
+    box(concrete,304.5,2.2,z-30,9,4.4,5);
+    box(roof,304.5,4.5,z-30,9.6,.3,5.6,0,0,'metal');
   }
   // Parked apron equipment sits at the terminal side of the stands.
   for(const z of [-280,-140,0,140,280]) {

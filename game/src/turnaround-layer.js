@@ -1,0 +1,1242 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The turnaround at the stand, drawn: while an aircraft is parked, stairs drive to its door or a jet bridge swings and
+// telescopes to it, a belt loader and a baggage train work, a ground power unit plugs in, chocks and cones appear, and
+// before departure everything pulls away, a pushback tug takes the aircraft out and drives home. Vehicles that move flash
+// an amber beacon and at night show head and tail lights. Everything here is SIMULATED from the flight service's clock;
+// the places the equipment waits come from the scene's stand service table (harness/airfield_service.py) and the poses
+// from flight-turnaround.js (planTurnaround / sampleTurnaround, pure functions of clock time).
+//
+// COST. The layer is built so that what it costs does not grow with the number of stands, airports or districts:
+//   - nothing is drawn, planned or sampled while the camera is farther than RANGE_M (= GSE_FAR_M of the static layer) from
+//     every served stand (a grid of RANGE_M cells finds the stands near the camera without visiting the others);
+//   - the stands within range are taken nearest first until the caps (BUDGET) are spent, whole stands at a time, the
+//     farthest dropped; an instance is one matrix in a pool, written when a stand enters the set. The detailed level
+//     (inside NEAR_M) has its own cap (`instances`), the far boxes another (`far`): a stand the near cap cannot hold is
+//     shown as far boxes rather than dropped;
+//   - the jet bridges are structures, not vehicles: every bridge of the service table is drawn, at its mapped pose, from one
+//     pool of its own whatever the distance and the instance caps (they are few: one per contact stand); only their
+//     docking animation is limited to the stands that are in range and working;
+//   - ten draw calls and an eleventh for the far level, whatever the number of stands: one InstancedMesh per part (stairs,
+//     belt loader, ground power unit, baggage tug, cart, pushback tractor, follow-me car, chock/cone markers, beacons, jet
+//     bridges, far boxes); the stairs flight, the belt, the bridge tunnel and cab move in the vertex shader;
+//   - between NEAR_M (GSE_NEAR_M) and RANGE_M a vehicle is one flat box of its footprint (as the static layer's far level),
+//     in a pool of its own, so that its triangles are not drawn; the instances are compacted, not zero-scaled;
+//   - a plan is built lazily (2 to 15 ms), for the occupancy that is current at the clock time of a stand that is selected,
+//     nearest stand first and at most one per PLAN_INTERVAL_S of wall time (until it exists the stand is drawn idle, at its
+//     home slots; the next one is planned PREPLAN_S ahead), kept in a small LRU; the occupancies of a stand are derived from the flight
+//     service's ground paths on first need, at most DERIVE_PER_FRAME stands per frame;
+//   - per frame only the nearest `active` stands that are in the view are sampled (the rest hold their last pose and are
+//     refreshed round-robin, `robin` a frame); the sampling buffers, matrices and instance arrays are reused: nothing is
+//     allocated in steady state.
+// The static vehicles of the object layer that this layer replaces (stairs, belt loaders, baggage trains, ground power
+// units and the jet bridges of the served stands) are hidden through `objects.setHide` (airfield-objects.js).
+import * as THREE from 'three';
+import * as planner from './flight-turnaround.js';
+import {CART_GAP_M, GSE_FAR_M, GSE_NEAR_M, NIGHT_ON, VEHICLE, composeMatrix} from './airfield-objects.js';
+import {
+  BEACON_AT, BELT_PIVOT, BRIDGE, FAR_BOXES, FLIGHT_BASE_Y, FLIGHT_PLATFORM_Y, PALETTE, TURNAROUND_FAR, buildTurnaroundPart,
+} from './airfield-object-shapes.js';
+
+export const RANGE_M = GSE_FAR_M, NEAR_M = GSE_NEAR_M;
+export const MAX_DRAW_CALLS = 12;
+export const LEVEL_NEAR = 0, LEVEL_FAR = 1;
+const HYSTERESIS_M = 25;
+// Instances in all (vehicles, bridges, beacons, chocks and cones, the follow-me car) and the stands sampled each frame.
+// `instances`: detailed vehicles (inside NEAR_M); `far`: flat boxes of the vehicles beyond it (one instance each).
+export const BUDGET = {
+  desktop: {instances: 640, far: 640, active: 16, robin: 3, stands: 128, plans: 48},
+  phone: {instances: 192, far: 320, active: 6, robin: 2, stands: 64, plans: 16},
+};
+export const DYNAMIC_SHARE = 0.25;           // of the instances: beacons, markers and the follow-me car (compacted every frame)
+// A plan costs 2 to 15 ms (measured, Node): one a frame, the current occupancy before an upcoming one.
+export const PLAN_INTERVAL_S = 0.12, DERIVE_PER_FRAME = 2, PREPLAN_S = 300;
+export const TAIL_S = 240;                   // the tug drives home this long after the pushback ends
+export const STAND_RADIUS_M = 95;            // what one stand's equipment and bridge fit in, for the view test
+export const MAX_CARTS = 4, MARKERS_PER_STAND = 12;
+export const FOLLOW_LEAD_M = 60;
+const HOME_KINDS = ['stairs', 'beltloader', 'baggage', 'gpu', 'tug'];
+const STATIC_KINDS = ['stairs', 'beltloader', 'baggage', 'gpu'];       // the kinds of the object layer this layer replaces
+const BEACON_PERIOD_HZ = 1.4;
+const STAIRS_LOW_SCALE = 0.5, BELT_STOW_RAD = -0.1, BELT_REACH_M = 5.3, BELT_MIN_RAD = 0.07, BELT_MAX_RAD = 0.5;
+const FOLLOW_LEAD_BEFORE_S = 5;
+
+const clamp01 = x => (x < 0 ? 0 : x > 1 ? 1 : x);
+const ease = x => { x = clamp01(x); return x * x * (3 - 2 * x); };
+const radians = Math.PI / 180;
+export const isPhone = profile => profile?.name === 'low' || profile?.name === 'minimal';
+export const budgetFor = profile => {
+  const base = isPhone(profile) ? BUDGET.phone : BUDGET.desktop;
+  const instances = Number.isFinite(profile?.turnaroundInstances) ? Math.max(0, Math.floor(profile.turnaroundInstances)) : base.instances;
+  const dynamic = Math.floor(instances * DYNAMIC_SHARE);
+  const far = Number.isFinite(profile?.turnaroundFar) ? Math.max(0, Math.floor(profile.turnaroundFar)) : base.far;
+  return {...base, instances, far, dynamic, fixed: instances - dynamic};
+};
+
+// ---------------------------------------------------------------------------------------------------- the service table
+// The stand service table (manifest.airfield_objects.service) as {stands: Map id -> {id, home: {kind: {x, z, heading (deg), carts}},
+// bridge: {object, rotunda: [x, z], cab: [x, z]} | null}, objects: Map bridge object id -> [stand ids]}, positions in scene
+// metres (`project([lon, lat])`). Null for no table.
+export function decodeService(table, project) {
+  if (!table?.rows || !table.columns || !table.kinds) return null;
+  const c = Object.fromEntries(table.columns.map((name, i) => [name, i]));
+  for (const name of ['stand', 'kind', 'lon', 'lat', 'heading', 'carts']) if (c[name] === undefined) throw new Error(`stand service table: no column ${name}`);
+  const stands = new Map(), objects = new Map();
+  const standOf = id => {
+    if (!stands.has(id)) stands.set(id, {id, home: {}, bridge: null});
+    return stands.get(id);
+  };
+  for (const row of table.rows) {
+    const kind = table.kinds[row[c.kind]];
+    if (!HOME_KINDS.includes(kind)) continue;
+    const [x, z] = project([row[c.lon], row[c.lat]]);
+    if (!Number.isFinite(x) || !Number.isFinite(z)) continue;
+    standOf(String(row[c.stand])).home[kind] = {x, z, heading: Number.isFinite(row[c.heading]) ? row[c.heading] : 0, carts: row[c.carts] ?? null};
+  }
+  const b = table.bridges;
+  if (b?.rows?.length) {
+    const k = Object.fromEntries(b.columns.map((name, i) => [name, i]));
+    for (const row of b.rows) {
+      const rotunda = project([row[k.rotundaLon], row[k.rotundaLat]]), cab = project([row[k.cabLon], row[k.cabLat]]);
+      if (![...rotunda, ...cab].every(Number.isFinite)) continue;
+      const stand = standOf(String(row[k.stand])), object = String(row[k.object]);
+      stand.bridge = {object, rotunda, cab};
+      if (!objects.has(object)) objects.set(object, []);
+      objects.get(object).push(stand.id);
+    }
+  }
+  return {stands, objects};
+}
+
+// The served stands: those of the decoded table that the flight network also has (`fieldStands`: the network's stands, with
+// `id`, `stop` [x, z], `heading_deg`, `size_class`, `bridge`), sorted by id. A stand's home slots and bridge come from the
+// table, where it is and which way it faces from the network. `hide` is the set of static row ids of the object layer that
+// these stands replace: `<kind>-<stand>` of stairs, belt loader, baggage and ground power unit, and the jet bridge rows.
+export function bindStands(decoded, fieldStands) {
+  const stands = [];
+  if (decoded) {
+    for (const f of fieldStands ?? []) {
+      const record = decoded.stands.get(String(f.id));
+      if (!record || !Array.isArray(f.stop) || !Number.isFinite(f.stop[0]) || !Number.isFinite(f.stop[1]) || !Number.isFinite(f.heading_deg)) continue;
+      if (f.size_class === 'A') continue;                          // light aircraft taxi under their own power: no table rows, no turnaround
+      stands.push(makeStand(String(f.id), f, record));
+    }
+    stands.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    stands.forEach((s, i) => { s.index = i; });
+  }
+  const hide = new Set();
+  for (const s of stands) {
+    for (const kind of STATIC_KINDS) if (s.home[kind]) hide.add(`${kind}-${s.id}`);
+    if (s.bridge) hide.add(s.bridge.object);
+  }
+  const byId = new Map(stands.map(s => [s.id, s]));
+  return {stands, byId, hide, hidden: id => hide.has(id), bridges: bridgeEntries(stands, byId)};
+}
+
+function makeStand(id, f, record) {
+  const homePose = {};
+  for (const kind of HOME_KINDS) {
+    const h = record.home[kind];
+    if (h) homePose[kind] = {kind, x: h.x, z: h.z, heading: h.heading * radians, carts: Math.max(1, Math.min(MAX_CARTS, Math.round(h.carts ?? 2))), raise: 0, moving: false, beacon: false};
+  }
+  const weight = HOME_KINDS.reduce((n, kind) => n + (homePose[kind] ? vehicleElements(kind, homePose[kind].carts).length : 0), 0);   // vehicles; bridges are not capped
+  return {
+    index: -1, id, x: f.stop[0], z: f.stop[1], headingDeg: f.heading_deg, sizeClass: f.size_class ?? 'C', bridgeFlag: f.bridge, field: f,
+    home: record.home, bridge: record.bridge, homePose, weight, sphere: new THREE.Sphere(new THREE.Vector3(f.stop[0], 0, f.stop[1]), STAND_RADIUS_M),
+    // runtime
+    slotted: false, level: -1, want: -1, levelFreed: false, mark: 0, ground: NaN, handles: {}, d2: 0,
+    occupancies: null, active: null, plan: null, out: [], aircraft: null, planned: null, stale: false, sampledAt: NaN, forceSample: false,
+    follow: null, followOcc: null, entry: null, groundTry: 0, sills: null,
+  };
+}
+
+// One entry per jet bridge object of the served stands (a bridge may serve two neighbouring stands).
+function bridgeEntries(stands, byId) {
+  const entries = new Map();
+  for (const s of stands) {
+    if (!s.bridge) continue;
+    let e = entries.get(s.bridge.object);
+    if (!e) {
+      const [rx, rz] = s.bridge.rotunda, [cx, cz] = s.bridge.cab;
+      e = {object: s.bridge.object, stands: [], rotunda: s.bridge.rotunda, cab: s.bridge.cab, yaw: Math.atan2(cx - rx, -(cz - rz)), length: Math.hypot(cx - rx, cz - rz),
+        g0: 0, g1: 0, handle: null, controller: null};
+      entries.set(s.bridge.object, e);
+    }
+    e.stands.push(s);
+    s.entry = e;
+  }
+  return entries;
+}
+
+// The jet bridges of one object, whichever stands name it, are drawn once. Which stand has the bridge at a time: the one
+// whose occupancy is current and started first (the lower id on a tie); the others plan without a bridge (so their stairs
+// work) for the occupancy that overlaps it.
+export function bridgeLoses(stand, occupancy, siblings) {
+  for (const other of siblings) {
+    if (other === stand) continue;
+    for (const o of other.occupancies ?? []) {
+      if (!(o.start < occupancy.end && occupancy.start < o.end)) continue;
+      if (o.start < occupancy.start || (o.start === occupancy.start && other.id < stand.id)) return true;
+    }
+  }
+  return false;
+}
+
+// ------------------------------------------------------------------------------------------------------- occupancies
+// An occupancy of a stand: {start (the aircraft stops), end (its pushback starts), pushSeconds, tailEnd, arrives, departs,
+// arrival, departure (the movements), target, taxiStart (an arrival's taxi begins)}, in clock seconds. They are found by
+// bisection in the flight service's own paths, not guessed from the reserved window `m.occupancy`: the arrival's ground
+// path ends where the sampled phase becomes 'parked', the departure's begins where it stops being 'parked', and the
+// pushback lasts while the phase is 'pushback'. A rotation (arrival and departure of one aircraft on a stand) is one trip
+// whose sampler changes movement at the midpoint of the parked interval: that is where to start both searches.
+const EPS_S = 0.05;
+const scratchPose = {};
+const phaseOf = (trip, t) => { trip.sample(t, scratchPose); return scratchPose.phase; };
+const isGround = phase => phase === 'taxi' || phase === 'hold' || phase === 'parked' || phase === 'pushback';
+// The smallest t in (lo, hi] where pred holds, given pred(lo) false and pred(hi) true.
+function firstTrue(pred, lo, hi) {
+  while (hi - lo > EPS_S) { const mid = (lo + hi) / 2; if (pred(mid)) hi = mid; else lo = mid; }
+  return hi;
+}
+
+// The trips of a compiled flight service, by the stand each parks at: {trip, offset} (offset: seconds the trip is shifted
+// on the clock; the adjacent days of a weekly table and the loop of a dated one), found once from the minute buckets.
+const targetCache = new WeakMap();
+export function standTargets(compiled) {
+  if (targetCache.has(compiled)) return targetCache.get(compiled);
+  const seen = new Set(), byStand = new Map(), pose = {};
+  for (const bucket of compiled.buckets ?? []) {
+    for (const c of bucket) {
+      const target = c.target;
+      if (seen.has(target)) continue;
+      seen.add(target);
+      const m = target.trip.sample(target.trip.start, pose);
+      const id = m?.stand?.id;
+      if (id === undefined || id === null) continue;
+      if (!byStand.has(String(id))) byStand.set(String(id), []);
+      byStand.get(String(id)).push(target);
+    }
+  }
+  targetCache.set(compiled, byStand);
+  return byStand;
+}
+
+function pushbackSeconds(trip, pushStart, end) {
+  if (phaseOf(trip, pushStart + 0.2) !== 'pushback') return 0;
+  const hi = Math.min(end, pushStart + 900);
+  if (phaseOf(trip, hi) === 'pushback') return hi - pushStart;
+  return firstTrue(t => phaseOf(trip, t) !== 'pushback', pushStart + 0.2, hi) - pushStart;
+}
+
+export function deriveOccupancy(target) {
+  const {trip, offset} = target, t0 = trip.start, t1 = trip.end;
+  if (!(t1 > t0)) return null;
+  const first = trip.sample(t0, scratchPose), last = trip.sample(t1, scratchPose);
+  if (!first || !last) return null;
+  let stop, pushStart, arrival = null, departure = null;
+  if (first !== last) {                                          // a rotation: arrival, then departure
+    const change = firstTrue(t => trip.sample(t, scratchPose) !== first, t0, t1);
+    if (phaseOf(trip, change) !== 'parked') return null;
+    stop = firstTrue(t => phaseOf(trip, t) === 'parked', t0, change);
+    pushStart = firstTrue(t => phaseOf(trip, t) !== 'parked', change, t1);
+    arrival = first; departure = last;
+  } else if (first.direction === 'arrival') {                    // arrival only: parked until the trip ends
+    if (phaseOf(trip, t1) !== 'parked') return null;
+    stop = firstTrue(t => phaseOf(trip, t) === 'parked', t0, t1);
+    pushStart = t1; arrival = first;
+  } else {                                                       // departure only: parked from the start of the trip
+    if (phaseOf(trip, t0) !== 'parked') return null;
+    stop = t0;
+    pushStart = firstTrue(t => phaseOf(trip, t) !== 'parked', t0, t1);
+    departure = first;
+  }
+  if (!(pushStart > stop)) return null;
+  const pushSeconds = departure ? pushbackSeconds(trip, pushStart, t1) : 0;
+  let taxiStart = NaN;
+  if (arrival) taxiStart = firstTrue(t => isGround(phaseOf(trip, t)), t0, stop);
+  return {
+    start: stop + offset, end: pushStart + offset, pushSeconds, tailEnd: pushStart + offset + pushSeconds + TAIL_S,
+    arrives: !!arrival, departs: !!departure, arrival, departure, target, taxiStart: taxiStart + offset,
+  };
+}
+
+// Every occupancy of a stand in the compiled service, by start time.
+export function occupanciesOf(compiled, standId) {
+  const list = [];
+  for (const target of standTargets(compiled).get(String(standId)) ?? []) {
+    const o = deriveOccupancy(target);
+    if (o) list.push(o);
+  }
+  return list.sort((a, b) => a.start - b.start);
+}
+
+// The occupancy current at `t`: the latest that has started and whose tail (pushback and the tug's way home) has not ended.
+export function occupancyAt(list, t) {
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i].start <= t) return t < list[i].tailEnd ? list[i] : null;
+  }
+  return null;
+}
+
+// ----------------------------------------------------------------------------------------------------------- selection
+// How many of the stands, nearest first, fit in `cap` instances: the longest prefix whose weights add up to at most the cap
+// (and at most `max` stands). The farthest are dropped as whole stands.
+export function fitPrefix(weights, count, cap, max = Infinity) {
+  let sum = 0, n = 0;
+  while (n < count && n < max && sum + weights[n] <= cap) { sum += weights[n]; n++; }
+  return n;
+}
+
+// --------------------------------------------------------------------------------------------- the follow-me carry-on
+// Where the follow-me car carries on when the aircraft turns off the taxiway for its stand: from the junction at the end of the
+// stand's lead-in edge, along the taxi edge that continues the aircraft's direction of travel most nearly straight (at most
+// CARRY_TURN_MAX_DEG of turn; a lead-in or a runway never counts), following such edges for CARRY_MIN_M to CARRY_MAX_M along their
+// mapped shapes. No such edge, or less than CARRY_FLOOR_M of them (a T-junction, a dead end): null, and the arrival has no car.
+// `network` is an airfield network ({nodes, edges [a, b, kind, name, length, oneway, flat inner shape, src], stand(id)} in the
+// world frame, airfield-network.js); `heading` is the direction of travel at the junction in radians from north, clockwise.
+export const CARRY_MIN_M = 80, CARRY_MAX_M = 150, CARRY_FLOOR_M = 40, CARRY_TURN_MAX_DEG = 45;
+const CARRY_PROBE_M = 6;
+const adjacencyCache = new WeakMap();
+function adjacency(network) {
+  if (adjacencyCache.has(network)) return adjacencyCache.get(network);
+  const list = Array.from({length: network.nodes.length}, () => []);
+  network.edges.forEach((e, i) => { list[e[0]].push(i); list[e[1]].push(i); });
+  adjacencyCache.set(network, list);
+  return list;
+}
+const standOf = (network, id) => network?.stand?.(id) ?? network?.stands?.find(s => s.id === id) ?? null;
+// The junction (the lead-in edge's end that is not the stand's own node) of a stand, [x, z], or null.
+export function junctionOf(network, standId) {
+  const stand = standOf(network, standId);
+  const lead = stand && Number.isInteger(stand.lead) ? network.edges?.[stand.lead] : null;
+  if (!lead) return null;
+  const node = lead[0] === stand.node ? lead[1] : lead[0];
+  return network.nodes[node] ? [network.nodes[node][0], network.nodes[node][1]] : null;
+}
+// The shape of edge `index` leaving `from`, as [x, z, x, z, ...] starting at the node; null when the edge is one-way the other way.
+function leaving(network, index, from) {
+  const e = network.edges[index], forward = e[0] === from;
+  if (!forward && (e[1] !== from || e[5])) return null;
+  const flat = [...network.nodes[e[0]], ...e[6], ...network.nodes[e[1]]];
+  if (forward) return flat;
+  const out = [];
+  for (let i = flat.length - 2; i >= 0; i -= 2) out.push(flat[i], flat[i + 1]);
+  return out;
+}
+const headingOf = (dx, dz) => Math.atan2(dx, -dz);
+const turnBetween = (a, b) => Math.abs((((b - a) % (2 * Math.PI)) + 3 * Math.PI) % (2 * Math.PI) - Math.PI);
+function straightest(network, node, heading, used) {
+  let best = null;
+  for (const index of adjacency(network)[node]) {
+    const e = network.edges[index];
+    if (used.has(index) || e[2] === 'lead_in' || e[2] === 'runway') continue;
+    const shape = leaving(network, index, node);
+    if (!shape) continue;
+    let k = 2;
+    while (k < shape.length - 2 && Math.hypot(shape[k] - shape[0], shape[k + 1] - shape[1]) < CARRY_PROBE_M) k += 2;
+    const dx = shape[k] - shape[0], dz = shape[k + 1] - shape[1];
+    if (!(Math.hypot(dx, dz) > 0.5)) continue;
+    const turn = turnBetween(heading, headingOf(dx, dz));
+    if (turn <= CARRY_TURN_MAX_DEG * radians && (!best || turn < best.turn)) best = {index, shape, turn, node: e[0] === node ? e[1] : e[0]};
+  }
+  return best;
+}
+export function carryOnFromNetwork(network, standId, heading, {minM = CARRY_MIN_M, maxM = CARRY_MAX_M} = {}) {
+  const start = junctionOf(network, standId);
+  const stand = standOf(network, standId);
+  if (!start || !Number.isFinite(heading)) return null;
+  const lead = network.edges[stand.lead];
+  let node = lead[0] === stand.node ? lead[1] : lead[0];
+  const used = new Set([stand.lead]), points = [start];
+  let length = 0, h = heading;
+  while (length < minM) {
+    const next = straightest(network, node, h, used);
+    if (!next) break;
+    used.add(next.index);
+    for (let i = 2; i < next.shape.length; i += 2) {
+      const prev = points[points.length - 1], x = next.shape[i], z = next.shape[i + 1], d = Math.hypot(x - prev[0], z - prev[1]);
+      if (d < 0.01) continue;
+      if (length + d > maxM) {                                          // cut at maxM
+        const f = (maxM - length) / d;
+        points.push([prev[0] + (x - prev[0]) * f, prev[1] + (z - prev[1]) * f]);
+        length = maxM;
+        break;
+      }
+      points.push([x, z]); length += d;
+      h = headingOf(x - prev[0], z - prev[1]);
+    }
+    if (length >= maxM) break;
+    node = next.node;
+  }
+  return length >= CARRY_FLOOR_M && points.length > 1 ? points : null;
+}
+// The direction a ground path (`ground.sample(t, out)`, x, z) was travelling in when it passed `point` between seconds `from` and
+// `to`: the bearing from where it was CARRY_BACK_M before to the nearest approach; NaN when the path never gets near the point.
+const CARRY_BACK_M = 25, CARRY_NEAR_M = 50;
+export function arrivalHeadingAt(ground, point, from, to) {
+  if (!(to > from)) return NaN;
+  const steps = Math.min(1200, Math.max(2, Math.ceil(to - from))), dt = (to - from) / steps;
+  const pose = {x: 0, z: 0, heading: 0, phase: ''}, xs = new Float64Array(steps + 1), zs = new Float64Array(steps + 1);
+  let best = -1, bestD = Infinity;
+  for (let i = 0; i <= steps; i++) {
+    ground.sample(from + i * dt, pose);
+    xs[i] = pose.x; zs[i] = pose.z;
+    const d = Math.hypot(pose.x - point[0], pose.z - point[1]);
+    if (d < bestD) { bestD = d; best = i; }
+  }
+  if (!(bestD <= CARRY_NEAR_M)) return NaN;
+  let k = best;
+  while (k > 0 && Math.hypot(xs[k] - point[0], zs[k] - point[1]) < CARRY_BACK_M) k--;
+  const dx = point[0] - xs[k], dz = point[1] - zs[k];
+  return Math.hypot(dx, dz) > 1 ? headingOf(dx, dz) : NaN;
+}
+
+// The aircraft's path cuts the corner onto its lead-in, so it never touches the junction itself. The follow-me car must hand over
+// where the path leaves the taxiway: the last point of the path, going back from its nearest approach to the carry-on's first
+// point, that is on the line of the carry-on's first segment (within CARRY_LINE_M) and not past it. That point is put in front.
+const CARRY_LINE_M = 1.2;
+export function anchorCarry(ground, carry, from, to) {
+  if (!carry || carry.length < 2 || !(to > from)) return carry;
+  const [a, b] = carry, len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  if (!(len > 0.5)) return carry;
+  const ux = (b[0] - a[0]) / len, uz = (b[1] - a[1]) / len;
+  const steps = Math.min(1200, Math.max(2, Math.ceil(to - from))), dt = (to - from) / steps;
+  const pose = {x: 0, z: 0, heading: 0, phase: ''}, xs = new Float64Array(steps + 1), zs = new Float64Array(steps + 1);
+  let best = -1, bestD = Infinity;
+  for (let i = 0; i <= steps; i++) {
+    ground.sample(from + i * dt, pose);
+    xs[i] = pose.x; zs[i] = pose.z;
+    const d = Math.hypot(pose.x - a[0], pose.z - a[1]);
+    if (d < bestD) { bestD = d; best = i; }
+  }
+  if (!(bestD <= CARRY_NEAR_M)) return carry;
+  for (let k = best; k >= 0; k--) {
+    const dx = xs[k] - a[0], dz = zs[k] - a[1], along = dx * ux + dz * uz, across = Math.abs(dx * uz - dz * ux);
+    if (across <= CARRY_LINE_M && along <= 0.5 && Math.hypot(dx, dz) >= 1) return [[xs[k], zs[k]], ...carry];
+    if (Math.hypot(dx, dz) > CARRY_NEAR_M * 2) break;
+  }
+  return carry;
+}
+
+// A least-recently-used cache of at most `limit` entries.
+export function createPlanCache(limit) {
+  const map = new Map();
+  return {
+    get(key) {
+      if (!map.has(key)) return undefined;
+      const value = map.get(key);
+      map.delete(key); map.set(key, value);
+      return value;
+    },
+    set(key, value) {
+      map.delete(key); map.set(key, value);
+      while (map.size > limit) map.delete(map.keys().next().value);
+    },
+    get size() { return map.size; },
+    clear() { map.clear(); },
+  };
+}
+
+// --------------------------------------------------------------------------------------------------------- the vehicles
+// The pool and the far box of each element of a vehicle. A baggage train is its tug and `carts` carts.
+const FAR_OF = {
+  stairs: FAR_BOXES.stairs, beltloader: FAR_BOXES.beltloader, gpu: FAR_BOXES.gpu, tug: TURNAROUND_FAR.pushTug, baggageTug: FAR_BOXES.tug, cart: FAR_BOXES.cart,
+};
+const ELEMENT_CACHE = new Map();
+export function vehicleElements(kind, carts = 2) {
+  const key = `${kind}:${kind === 'baggage' ? carts : 0}`;
+  if (!ELEMENT_CACHE.has(key)) {
+    let list;
+    switch (kind) {
+      case 'stairs': list = [{pool: 'stairs', far: FAR_OF.stairs}]; break;
+      case 'beltloader': list = [{pool: 'belt', far: FAR_OF.beltloader}]; break;
+      case 'gpu': list = [{pool: 'gpu', far: FAR_OF.gpu}]; break;
+      case 'tug': list = [{pool: 'pushTug', far: FAR_OF.tug}]; break;
+      case 'baggage': list = [{pool: 'tug', far: FAR_OF.baggageTug}, ...Array.from({length: carts}, () => ({pool: 'cart', far: FAR_OF.cart}))]; break;
+      default: throw new Error(`turnaround: unknown vehicle ${kind}`);
+    }
+    ELEMENT_CACHE.set(key, Object.freeze(list));
+  }
+  return ELEMENT_CACHE.get(key);
+}
+// Distance behind the tug of the centre of cart i (the static layer's train, airfield-objects.js expandRow).
+export const trainOffset = i => VEHICLE.tug[0] / 2 + CART_GAP_M + VEHICLE.cart[0] / 2 + i * (VEHICLE.cart[0] + CART_GAP_M);
+
+// ------------------------------------------------------------------------------------------------------------ shaders
+const FLOOR = BRIDGE.floor.toFixed(3), CAB_LEN = BRIDGE.cabLength.toFixed(3);
+const GLSL = {
+  stairs: {
+    declare: 'attribute float aSeg;\nattribute vec2 aRaise;',
+    normal: '',
+    begin: `if (aSeg > 0.5) transformed.y = ${FLIGHT_BASE_Y.toFixed(3)} + (transformed.y - ${FLIGHT_BASE_Y.toFixed(3)}) * aRaise.x;`,
+  },
+  belt: {
+    declare: 'attribute float aSeg;\nattribute vec2 aRaise;',
+    normal: `if (aSeg > 0.5) { float bc = cos(aRaise.x), bs = sin(aRaise.x); vec3 bn = objectNormal;
+      objectNormal.z = bn.z * bc - bn.y * bs; objectNormal.y = -bn.z * bs + bn.y * bc; }`,
+    begin: `if (aSeg > 0.5) { float bc = cos(aRaise.x), bs = sin(aRaise.x); vec2 bd = vec2(transformed.z - ${BELT_PIVOT[0].toFixed(3)}, transformed.y - ${BELT_PIVOT[1].toFixed(3)});
+      transformed.z = ${BELT_PIVOT[0].toFixed(3)} + bd.x * bc - bd.y * bs; transformed.y = ${BELT_PIVOT[1].toFixed(3)} - bd.x * bs + bd.y * bc; }`,
+  },
+  bridge: {
+    declare: 'attribute float aSeg;\nattribute vec4 aBridge;',
+    normal: '',
+    begin: `if (aSeg > 0.5 && aSeg < 1.5) { transformed.y += -position.z * aBridge.y; transformed.z *= (aBridge.x - ${CAB_LEN}); }
+      else if (aSeg > 1.5) { transformed.z -= aBridge.x - ${CAB_LEN} * 0.5; transformed.y += mix(aBridge.z, aBridge.y, smoothstep(0.9, ${FLOOR} - 0.35, position.y)); }`,
+  },
+  plain: {declare: '', normal: '', begin: ''},
+};
+const glowOf = (rgb = 'vColor') => `totalEmissiveRadiance += ${rgb} * vGlow * smoothstep(${NIGHT_ON[0]}, ${NIGHT_ON[1]}, uNight) * 2.6;`;
+
+function vehicleMaterial(kind, lit, uniforms) {
+  const material = new THREE.MeshStandardMaterial({vertexColors: true, roughness: 0.66, metalness: 0.12});
+  const g = GLSL[kind];
+  material.customProgramCacheKey = () => `turnaround-${kind}-${lit ? 'lit' : 'dull'}-v1`;
+  material.onBeforeCompile = shader => {
+    shader.uniforms.uNight = uniforms.night;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\n${lit ? 'attribute float aGlow;\nattribute float aLit;\nvarying float vGlow;' : ''}\n${g.declare}`)
+      .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>\n${g.normal}`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n${g.begin}`)
+      .replace('#include <project_vertex>', `#include <project_vertex>\n${lit ? 'vGlow = aGlow * aLit;' : ''}`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>\nuniform float uNight;\n${lit ? 'varying float vGlow;' : ''}`)
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>\n${lit ? glowOf() : ''}`);
+  };
+  return material;
+}
+// The shadow of a part that moves in the vertex shader moves with it.
+function depthMaterial(kind) {
+  const material = new THREE.MeshDepthMaterial({depthPacking: THREE.RGBADepthPacking});
+  const g = GLSL[kind];
+  material.customProgramCacheKey = () => `turnaround-depth-${kind}-v1`;
+  material.onBeforeCompile = shader => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\n${g.declare}`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n${g.begin}`);
+  };
+  return material;
+}
+function markerMaterial() {
+  const material = new THREE.MeshStandardMaterial({vertexColors: true, roughness: 0.8, metalness: 0.05});
+  material.customProgramCacheKey = () => 'turnaround-marker-v1';
+  material.onBeforeCompile = shader => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float aSeg;\nattribute float aKind;')
+      .replace('#include <project_vertex>', '#include <project_vertex>\n  if (abs(aSeg - aKind) > 0.5) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);');
+  };
+  return material;
+}
+// The beacon lens: unlit amber, flashing by the shared clock (`uBlink`, seconds) and a phase per instance.
+function beaconMaterial(uniforms) {
+  const material = new THREE.MeshBasicMaterial({vertexColors: true, toneMapped: false});
+  material.customProgramCacheKey = () => 'turnaround-beacon-v1';
+  material.onBeforeCompile = shader => {
+    shader.uniforms.uBlink = uniforms.blink;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\nattribute float aPhase;\nuniform float uBlink;`)
+      .replace('#include <project_vertex>', `#include <project_vertex>\n  if (fract(uBlink * ${BEACON_PERIOD_HZ.toFixed(2)} + aPhase) > 0.45) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);`);
+  };
+  return material;
+}
+
+// ------------------------------------------------------------------------------------------------------------- pools
+// The instances of one part: a mesh with `capacity` matrices and per-instance attributes, `count` of them in use. A static
+// pool hands out handles and keeps the used instances together by moving the last one into a freed place; a dynamic pool is
+// emptied and refilled each frame.
+function createPool({name, geometry, material, capacity, attributes = {}, colour = false, casts = false, depth = null, group}) {
+  for (const [key, size] of Object.entries(attributes)) geometry.setAttribute(key, new THREE.InstancedBufferAttribute(new Float32Array(capacity * size), size));
+  const mesh = new THREE.InstancedMesh(geometry, material, capacity);
+  mesh.name = `Turnaround ${name}`;
+  mesh.count = 0;
+  mesh.visible = false;
+  mesh.frustumCulled = false;
+  mesh.matrixAutoUpdate = false;
+  mesh.receiveShadow = true;
+  mesh.castShadow = casts;
+  if (casts && depth) mesh.customDepthMaterial = depth;
+  mesh.raycast = () => {};
+  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  if (colour) mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3), 3);
+  group.add(mesh);
+  const pool = {
+    name, mesh, capacity, count: 0, owners: new Array(capacity).fill(null), matrix: mesh.instanceMatrix.array, dirty: false, geometry,
+    triangles: geometry.userData.triangles ?? 12,
+    attr: Object.fromEntries(Object.entries(attributes).map(([key, size]) => [key, {array: geometry.getAttribute(key).array, size, buffer: geometry.getAttribute(key)}])),
+    colour: colour ? mesh.instanceColor.array : null,
+    alloc(handle) {
+      if (pool.count >= capacity) return false;
+      const i = pool.count++;
+      handle.pool = pool; handle.index = i; pool.owners[i] = handle;
+      for (const a of Object.values(pool.attr)) a.array.fill(0, i * a.size, (i + 1) * a.size);
+      pool.dirty = true;
+      return true;
+    },
+    free(handle) {
+      const i = handle.index, last = --pool.count;
+      if (i < 0 || i > last) { pool.count++; return; }
+      if (i !== last) {
+        pool.matrix.copyWithin(i * 16, last * 16, last * 16 + 16);
+        for (const a of Object.values(pool.attr)) a.array.copyWithin(i * a.size, last * a.size, (last + 1) * a.size);
+        if (pool.colour) pool.colour.copyWithin(i * 3, last * 3, last * 3 + 3);
+        const moved = pool.owners[last];
+        pool.owners[i] = moved; moved.index = i;
+      }
+      pool.owners[last] = null;
+      handle.pool = null; handle.index = -1;
+      pool.dirty = true;
+    },
+    flush() {
+      mesh.count = pool.count;
+      mesh.visible = pool.count > 0;
+      if (!pool.dirty) return;
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      for (const a of Object.values(pool.attr)) a.buffer.needsUpdate = true;
+      pool.dirty = false;
+    },
+  };
+  return pool;
+}
+
+// ----------------------------------------------------------------------------------------------------------- the layer
+const standardNight = night => (typeof night === 'number' ? night : night ? 1 : 0);
+
+export function createTurnaroundLayer({
+  scene, service, flights, network = null, project = null, elevation = null, profile = null, night = false, setting = 'never',
+  followMe = null, carryOn = null, objects = null, now = () => (globalThis.performance?.now?.() ?? Date.now()) / 1000, planner: plannerModule = planner,
+}) {
+  const budget = budgetFor(profile);
+  const phone = isPhone(profile);
+  const decoded = service && typeof service.stands?.get === 'function' ? service : decodeService(service, project ?? (p => p));
+  const off = () => ({enabled: false, frame: () => false, status: () => null, setVisible() {}, stats: () => ({enabled: false, drawCalls: 0, instances: 0}), dispose() {}, object: null, hide: () => false});
+  if (!decoded || !decoded.stands.size || !budget.instances) return off();
+  const uniforms = {night: {value: 0}, blink: {value: 0}};
+  const group = new THREE.Group();
+  group.name = 'Turnaround';
+  group.visible = false;
+  scene.add(group);
+  const bridgeGroup = new THREE.Group();            // the jet bridges: structures, drawn whatever the distance (see ensureBridgePool)
+  bridgeGroup.name = 'Turnaround jet bridges';
+  scene.add(bridgeGroup);
+  let bridgePool = null, bridgesPending = 0, bridgeTryAt = 0;
+
+  let compiled = null, bound = {stands: [], byId: new Map(), hide: new Set(), hidden: () => false, bridges: new Map()};
+  let pools = null, grid = new Map(), disposed = false, frameNo = 0, nightValue = standardNight(night), visible = true;
+  const plans = createPlanCache(budget.plans);
+  const candidates = [], candidateD2 = [], selected = [], stale = [];
+  const frustum = new THREE.Frustum(), vp = new THREE.Matrix4(), cam = new THREE.Vector3();
+  const counters = {planned: 0, derived: 0, sampled: 0, written: 0, planBuilds: 0, followPlans: 0};
+  let last = {inRange: 0, selected: 0, active: 0, sampled: 0, planned: 0, derived: 0, staticInstances: 0, dynamicInstances: 0, beacons: 0, markers: 0, dropped: 0, nearInstances: 0, farInstances: 0};
+  let rr = 0, deriveThisFrame = 0, wall = 0, lastPlanAt = -Infinity, planAllowed = false;
+  // A plan costs up to 15 ms: at most one per PLAN_INTERVAL_S of wall time, whichever stand asks first (they ask nearest first).
+  const takePlan = () => {
+    if (!planAllowed) return false;
+    planAllowed = false; lastPlanAt = wall;
+    return true;
+  };
+  const followScratch = {x: 0, z: 0, heading: 0, moving: false, beacon: false, visible: false};
+  const standGroundRefresh = 60;
+  let frameMark = 0;
+
+  const groundAt = (x, z) => {
+    if (!elevation) return 0;
+    const y = elevation(x, z);
+    return Number.isFinite(y) ? y : NaN;
+  };
+
+  // ---------------------------------------------------------------------------------------------------------- binding
+  function rebind(next) {
+    releaseAll();
+    compiled = next;
+    plans.clear();
+    const field = compiled?.field;
+    bound = bindStands(decoded, field?.stands ?? network?.stands ?? []);
+    grid = new Map();
+    for (const s of bound.stands) {
+      const key = cellKey(Math.floor(s.x / RANGE_M), Math.floor(s.z / RANGE_M));
+      if (!grid.has(key)) grid.set(key, []);
+      grid.get(key).push(s);
+    }
+    ensureBridgePool();
+    objects?.setHide?.(bound.stands.length ? bound.hidden : null);
+  }
+  // Every jet bridge of the served stands in one pool: written once at its mapped pose when its ground is known (terrain may
+  // load later: tried again every 30 frames), moved only by the docking of an occupied stand within range.
+  function ensureBridgePool() {
+    if (bridgePool) { bridgePool.geometry.dispose(); bridgePool.mesh.material.dispose(); bridgePool.mesh.customDepthMaterial?.dispose?.(); bridgePool.mesh.dispose?.(); bridgeGroup.remove(bridgePool.mesh); bridgePool = null; }
+    bridgesPending = bound.bridges.size;
+    if (!bridgesPending) return;
+    bridgePool = createPool({name: 'jet bridges', geometry: buildTurnaroundPart('bridge'), material: vehicleMaterial('bridge', false, uniforms), capacity: bridgesPending,
+      attributes: {aBridge: 4}, casts: !phone, depth: depthMaterial('bridge'), group: bridgeGroup});
+    bridgeTryAt = 0;
+  }
+  function resolveBridges() {
+    if (!bridgePool) return false;
+    if (bridgesPending > 0 && frameNo >= bridgeTryAt) {
+      bridgeTryAt = frameNo + 30;
+      for (const e of bound.bridges.values()) {
+        if (e.handle) continue;
+        e.g0 = groundAt(e.rotunda[0], e.rotunda[1]); e.g1 = groundAt(e.cab[0], e.cab[1]);
+        if (!Number.isFinite(e.g0)) continue;
+        if (!Number.isFinite(e.g1)) e.g1 = e.g0;
+        e.handle = {pool: null, index: -1};
+        bridgePool.alloc(e.handle);
+        writeBridge(e, e.yaw, e.length, 0);
+        bridgesPending--;
+      }
+    } else if (elevation && frameNo % 300 === 0) {                   // the terrain under a bridge may have been refined
+      for (const e of bound.bridges.values()) {
+        if (!e.handle || e.controller) continue;
+        const g0 = groundAt(e.rotunda[0], e.rotunda[1]), g1 = groundAt(e.cab[0], e.cab[1]);
+        if (Number.isFinite(g0) && Number.isFinite(g1) && (Math.abs(g0 - e.g0) > 0.05 || Math.abs(g1 - e.g1) > 0.05)) { e.g0 = g0; e.g1 = g1; writeBridge(e, e.yaw, e.length, 0); }
+      }
+    }
+    const wrote = bridgePool.dirty;
+    bridgePool.flush();
+    bridgeGroup.visible = visible;
+    return wrote;
+  }
+  const cellKey = (cx, cz) => cx * 100003 + cz;
+
+  // ------------------------------------------------------------------------------------------------------------ pools
+  function ensurePools() {
+    if (pools) return pools;
+    const cap = budget.fixed, dyn = Math.max(1, budget.dynamic);
+    const make = (name, partName, kind, lit, attributes, casts) => {
+      const geometry = buildTurnaroundPart(partName);
+      const lights = lit ? {aLit: 1} : {};
+      return createPool({
+        name, geometry, material: vehicleMaterial(kind, lit, uniforms), capacity: cap, attributes: {...lights, ...attributes}, group,
+        casts: casts && !phone, depth: kind === 'plain' ? null : depthMaterial(kind),
+      });
+    };
+    const farGeometry = new THREE.BoxGeometry(1, 1, 1);
+    farGeometry.translate(0, 0.5, 0);
+    farGeometry.userData.triangles = 12;
+    pools = {
+      stairs: make('stairs', 'stairs', 'stairs', true, {aRaise: 2}, true),
+      belt: make('belt loader', 'belt', 'belt', true, {aRaise: 2}, true),
+      gpu: make('ground power unit', 'gpu', 'plain', true, {}, true),
+      tug: make('baggage tug', 'tug', 'plain', true, {}, true),
+      cart: make('baggage cart', 'cart', 'plain', true, {}, true),
+      pushTug: make('pushback tractor', 'pushTug', 'plain', true, {}, true),
+      far: createPool({name: 'far boxes', geometry: farGeometry, material: new THREE.MeshStandardMaterial({roughness: 0.8, metalness: 0.1}), capacity: budget.far, colour: true, group}),
+      follow: createPool({name: 'follow-me car', geometry: buildTurnaroundPart('followme'), material: vehicleMaterial('plain', true, uniforms), capacity: dyn, attributes: {aLit: 1}, group}),
+      marker: createPool({name: 'chocks and cones', geometry: buildTurnaroundPart('marker'), material: markerMaterial(), capacity: dyn, attributes: {aKind: 1}, group}),
+      beacon: createPool({name: 'beacons', geometry: buildTurnaroundPart('beacon'), material: beaconMaterial(uniforms), capacity: dyn, attributes: {aPhase: 1}, group}),
+    };
+    return pools;
+  }
+
+  // ------------------------------------------------------------------------------------------- writing the instances
+  function putMatrix(h, x, y, z, yaw, far) {
+    const pool = h.pool;
+    if (far) composeMatrix(pool.matrix, h.index * 16, x, y, z, yaw, 0, far.size[0], far.size[1], far.size[2]);
+    else composeMatrix(pool.matrix, h.index * 16, x, y, z, yaw, 0, 1, 1, 1);
+    pool.dirty = true;
+  }
+  // One vehicle at pose `o` {x, z, heading (rad), carts, raise, beacon}: every element of it, near or far.
+  function writeVehicle(s, kind, o, sills) {
+    const handles = s.handles[kind];
+    if (!handles) return;
+    const far = s.level === LEVEL_FAR, y = s.ground, elements = vehicleElements(kind, o.carts || handles.length - 1);
+    const h0 = handles[0];
+    if (far) {
+      putMatrix(h0, o.x, y, o.z, o.heading, elements[0].far);
+      if (kind === 'baggage') {
+        const fx = Math.sin(o.heading), fz = -Math.cos(o.heading);
+        for (let i = 1; i < handles.length; i++) {
+          const back = trainOffset(i - 1);
+          putMatrix(handles[i], o.x - fx * back, y, o.z - fz * back, o.heading, elements[i].far);
+        }
+      }
+      return;
+    }
+    putMatrix(h0, o.x, y, o.z, o.heading, null);
+    const lit = o.beacon ? 1 : 0;
+    if (h0.pool.attr.aLit) h0.pool.attr.aLit.array[h0.index] = lit;
+    if (kind === 'stairs') {
+      const high = Math.max(0.7, Math.min(2.2, ((sills?.stairs ?? 2.8) - FLIGHT_BASE_Y) / (FLIGHT_PLATFORM_Y - FLIGHT_BASE_Y)));
+      h0.pool.attr.aRaise.array[2 * h0.index] = STAIRS_LOW_SCALE + (high - STAIRS_LOW_SCALE) * o.raise;
+    } else if (kind === 'beltloader') {
+      const work = Math.max(BELT_MIN_RAD, Math.min(BELT_MAX_RAD, Math.asin(Math.max(-1, Math.min(1, ((sills?.belt ?? 1.3) + 0.35 - BELT_PIVOT[1]) / BELT_REACH_M)))));
+      h0.pool.attr.aRaise.array[2 * h0.index] = BELT_STOW_RAD + (work - BELT_STOW_RAD) * o.raise;
+    } else if (kind === 'baggage') {
+      const fx = Math.sin(o.heading), fz = -Math.cos(o.heading);
+      for (let i = 1; i < handles.length; i++) {
+        const back = trainOffset(i - 1), h = handles[i];
+        putMatrix(h, o.x - fx * back, y, o.z - fz * back, o.heading, null);
+        h.pool.attr.aLit.array[h.index] = lit;
+      }
+    }
+  }
+  function writeIdle(s) {
+    for (const kind of HOME_KINDS) if (s.homePose[kind]) writeVehicle(s, kind, s.homePose[kind], null);
+  }
+
+  // The bridge of an entry at yaw/length and a floor `lift` metres above the mapped one.
+  function writeBridge(e, yaw, length, lift) {
+    const h = e.handle;
+    if (!h) return;
+    const pool = h.pool, a = pool.attr.aBridge.array, dg = e.g1 - e.g0;
+    composeMatrix(pool.matrix, h.index * 16, e.rotunda[0], e.g0, e.rotunda[1], yaw, 0, 1, 1, 1);
+    a[4 * h.index] = length; a[4 * h.index + 1] = dg + lift; a[4 * h.index + 2] = dg; a[4 * h.index + 3] = 0;
+    pool.dirty = true;
+  }
+  // The bridge follows the stand that has it (an active plan with a bridge), else it stands as mapped.
+  function refreshBridge(e, t) {
+    if (!e.handle) return;
+    let owner = null;
+    for (const s of e.stands) {
+      if (s.slotted && s.active && s.plan && s.out.bridge) {
+        if (!owner || s.active.start < owner.active.start) owner = s;
+      }
+    }
+    if (!owner) { writeBridge(e, e.yaw, e.length, 0); e.controller = null; return; }
+    const b = owner.out.bridge, plan = owner.plan.bridge;
+    let progress = b.docked ? 1 : 0;
+    if (plan && Number.isFinite(plan.dockStart) && Number.isFinite(plan.undockStart)) {
+      const D = plannerModule.TURNAROUND?.BRIDGE_DOCK_S ?? 30;
+      progress = plan.docks ? ease((t - plan.dockStart) / D) * (1 - ease((t - plan.undockStart) / D)) : 0;
+    }
+    const lift = (b.sill - BRIDGE.floor) * ease(3 * progress - 2);
+    writeBridge(e, b.yaw, b.length, lift);
+    e.controller = owner;
+  }
+
+  // ------------------------------------------------------------------------------------------------ slots and levels
+  function allocLevel(s, level) {
+    s.level = level;
+    s.handles = {};
+    const p = pools;
+    for (const kind of HOME_KINDS) {
+      const home = s.homePose[kind];
+      if (!home) continue;
+      const handles = [];
+      for (const element of vehicleElements(kind, home.carts)) {
+        const pool = level === LEVEL_FAR ? p.far : p[element.pool], h = {pool: null, index: -1};
+        pool.alloc(h);
+        if (level === LEVEL_FAR) {
+          const rgb = colourOf(element.far.colour);
+          pool.colour[3 * h.index] = rgb[0]; pool.colour[3 * h.index + 1] = rgb[1]; pool.colour[3 * h.index + 2] = rgb[2];
+        }
+        handles.push(h);
+      }
+      s.handles[kind] = handles;
+    }
+  }
+  function freeLevel(s) {
+    for (const handles of Object.values(s.handles)) for (const h of handles) h.pool?.free(h);
+    s.handles = {};
+    s.level = -1;
+  }
+  function admit(s, level) {
+    allocLevel(s, level);
+    s.slotted = true;
+    writeIdle(s);
+    s.forceSample = true;
+    if (s.entry) refreshBridge(s.entry, 0);
+  }
+  function release(s) {
+    freeLevel(s);
+    s.slotted = false; s.active = null; s.plan = null; s.aircraft = null; s.planned = null; s.followOcc = null; s.follow = null;
+    s.out.length = 0; s.out.bridge = null;
+    if (s.entry) refreshBridge(s.entry, 0);                         // out of range: the bridge stands at its mapped pose again
+  }
+  function releaseAll() {
+    for (const s of bound.stands) if (s.slotted) release(s);
+    for (const s of bound.stands) { s.occupancies = null; }
+    selected.length = 0;
+  }
+  const colours = new Map();
+  const colourOf = name => {
+    if (!colours.has(name)) { const c = new THREE.Color(PALETTE[name] ?? name); colours.set(name, [c.r, c.g, c.b]); }
+    return colours.get(name);
+  };
+
+  // --------------------------------------------------------------------------------------------- plans and occupancies
+  function ensureOccupancies(s) {
+    if (s.occupancies) return true;
+    if (!compiled) return false;
+    s.occupancies = occupanciesOf(compiled, s.id);
+    counters.derived++;
+    return true;
+  }
+  const seedOf = (s, o) => `${compiled?.plan?.date ?? ''}|${s.id}|${(o.arrival ?? o.departure)?.sourceIndex ?? ''}`;
+  function planInput(s, o, withBridge) {
+    const m = o.departure ?? o.arrival;
+    const home = {};
+    for (const kind of HOME_KINDS) if (s.home[kind]) home[kind] = s.home[kind];
+    const bridge = withBridge && s.bridge ? s.bridge : null;
+    return {
+      start: o.start, end: o.end, arrives: o.arrives, departs: o.departs, pushback: {seconds: o.pushSeconds},
+      type: m.visualType ?? m.type, airframe: m.aircraftDescriptor?.airframe, sizeClass: m.sizeClass ?? s.sizeClass,
+      stand: {id: s.id, stop: [s.x, s.z], heading_deg: s.headingDeg, bridge: s.bridgeFlag},
+      service: {home, bridge}, seed: seedOf(s, o),
+    };
+  }
+  const planKey = (s, o, withBridge) => `${s.id}|${Math.round(o.start * 10)}|${Math.round(o.end * 10)}|${withBridge ? 1 : 0}`;
+  function bridgeLosesNow(s, o) {
+    if (!s.bridge || s.entry.stands.length < 2) return false;
+    for (const other of s.entry.stands) ensureOccupancies(other);
+    return bridgeLoses(s, o, s.entry.stands);
+  }
+  const cachedPlan = (s, o) => plans.get(planKey(s, o, !!s.bridge && !bridgeLosesNow(s, o)));
+  function planFor(s, o) {
+    const withBridge = !!s.bridge && !bridgeLosesNow(s, o);
+    const key = planKey(s, o, withBridge);
+    let plan = plans.get(key);
+    if (plan === undefined) {
+      plan = plannerModule.planTurnaround(planInput(s, o, withBridge));
+      plans.set(key, plan);
+      counters.planBuilds++;
+    }
+    return plan;
+  }
+  function sill(plan) { return {stairs: plan?.st?.door1?.sill, belt: plan?.st?.holdAft?.sill}; }
+
+  function bindPlan(s, o, plan) {
+    s.active = o; s.plan = plan;
+    s.sills = sill(plan);
+    s.sampledAt = NaN; s.forceSample = true;
+    const target = o.target;
+    s.aircraft = (t, pose) => { target.trip.sample(t - target.offset, pose); };
+  }
+  function toIdle(s) {
+    s.active = null; s.plan = null; s.aircraft = null; s.out.length = 0; s.out.bridge = null;
+    writeIdle(s);
+    if (s.entry) refreshBridge(s.entry, 0);
+  }
+
+  function updateState(s, t) {
+    if (!ensureOccupancies(s)) return;
+    const o = occupancyAt(s.occupancies, t);
+    if (!o) {
+      if (s.active || s.planned) { toIdle(s); s.planned = null; }
+      // Nothing is on the stand: plan the next occupancy shortly before it starts, so that no plan is built when it begins.
+      if (planAllowed) {
+        const next = s.occupancies.find(x => x.start > t && x.start - t < PREPLAN_S);
+        if (next && cachedPlan(s, next) === undefined && takePlan()) planFor(s, next);
+      }
+      return;
+    }
+    if (s.active === o) return;
+    if (s.planned === o) return;                                   // the planner has nothing for this one (a light stand)
+    let plan = cachedPlan(s, o);
+    if (plan === undefined) {
+      if (!takePlan()) return;                                     // until its plan exists the stand is drawn idle, equipment at home
+      plan = planFor(s, o);
+    }
+    if (!plan.active) { if (s.active) toIdle(s); s.planned = o; return; }
+    bindPlan(s, o, plan);
+    s.planned = null;
+  }
+
+  function sampleStand(s, t) {
+    plannerModule.sampleTurnaround(s.plan, t, s.out, s.aircraft);
+    s.sampledAt = t; s.stale = false; s.forceSample = false;
+    counters.sampled++;
+    for (let i = 0; i < s.out.length; i++) {
+      const o = s.out[i];
+      writeVehicle(s, o.kind, o, s.sills);
+    }
+    if (s.entry) refreshBridge(s.entry, t);
+  }
+
+  // ---------------------------------------------------------------------------------------------- dynamic instances
+  const beaconCap = () => pools.beacon.capacity, markerCap = () => pools.marker.capacity;
+  const BEACON_OF = {stairs: 'stairs', beltloader: 'beltloader', gpu: 'gpu', baggage: 'baggage', tug: 'tug'};
+  function pushBeacon(s, kind, o, slot) {
+    const p = pools.beacon;
+    if (p.count >= p.capacity) return false;
+    const at = BEACON_AT[BEACON_OF[kind] ?? kind], i = p.count++;
+    const sn = Math.sin(o.heading), cs = Math.cos(o.heading);
+    composeMatrix(p.matrix, i * 16, o.x + at[0] * cs - at[2] * sn, s.ground + at[1], o.z + at[0] * sn + at[2] * cs, o.heading, 0, 1, 1, 1);
+    p.attr.aPhase.array[i] = ((s.index * 0.37 + slot * 0.21) % 1 + 1) % 1;
+    return true;
+  }
+  function pushMarker(s, prop) {
+    const p = pools.marker;
+    if (p.count >= p.capacity) return false;
+    const i = p.count++;
+    composeMatrix(p.matrix, i * 16, prop.x, s.ground, prop.z, prop.heading, 0, 1, 1, 1);
+    p.attr.aKind.array[i] = prop.kind === 'cone' ? 1 : 0;
+    return true;
+  }
+  function emitBeacons(s) {
+    let slot = 0;
+    for (let i = 0; i < s.out.length; i++) {
+      const o = s.out[i];
+      if (o.beacon && !pushBeacon(s, o.kind, o, slot++)) break;
+    }
+  }
+  function emitMarkers(s, t) {
+    if (!s.plan.props) return true;
+    let n = 0;
+    for (const prop of s.plan.props) {
+      if (!(t >= prop.from && t < prop.to)) continue;
+      if (n++ >= MARKERS_PER_STAND) break;
+      if (!pushMarker(s, prop)) return false;
+    }
+    return true;
+  }
+  // The follow-me car of an arrival (flight-followme.js): for the occupancy whose taxi is on, when the airfield asks for one.
+  function followFor(s, t) {
+    if (!followMe || !s.occupancies) return null;
+    for (let i = s.occupancies.length - 1; i >= 0; i--) {
+      const o = s.occupancies[i];
+      if (!o.arrives) continue;
+      if (t < o.taxiStart - 60 - FOLLOW_LEAD_BEFORE_S) continue;
+      if (t > o.start + 60) return null;
+      if (o.wanted === undefined) o.wanted = followMe.followMeWanted(setting, [compiled?.plan?.date ?? '', s.id, o.arrival.sourceIndex ?? '']);
+      return o.wanted ? o : null;
+    }
+    return null;
+  }
+  function followPlan(s, o) {
+    const key = `f|${planKey(s, o, true)}`;
+    const target = o.target, m = o.arrival;
+    const ground = {start: o.taxiStart, end: o.start, sample: (t, out) => { target.trip.sample(t - target.offset, out); }};
+    // Where the car carries on: from the network's taxi edges (or the supplied function), never by driving beside the aircraft.
+    const ctx = {headingAt: point => arrivalHeadingAt(ground, point, o.taxiStart, o.start)};
+    let carry = null;
+    if (typeof carryOn === 'function') carry = carryOn(s, m, o, ctx);
+    else if (network?.edges) {
+      const junction = junctionOf(network, s.id);
+      if (junction) carry = carryOnFromNetwork(network, s.id, ctx.headingAt(junction));
+    }
+    if (carry) carry = anchorCarry(ground, carry, o.taxiStart, o.start);
+    const plan = followMe.planFollowMe({ground, taxiStart: o.taxiStart, parkedAt: o.start, lead: FOLLOW_LEAD_M, seed: seedOf(s, o),
+      carryOn: carry, sideStep: false, halfSpan: (m.aircraftDescriptor?.airframe?.span ?? 36) / 2});
+    plans.set(key, plan);
+    counters.followPlans++;
+    return plan;
+  }
+  function emitFollow(s, t) {
+    const o = followFor(s, t);
+    if (!o) return;
+    let plan = plans.get(`f|${planKey(s, o, true)}`);
+    if (plan === undefined) {
+      if (!takePlan()) return;
+      plan = followPlan(s, o);
+    }
+    if (!plan.active) return;
+    followMe.sampleFollowMe(plan, t, followScratch);
+    if (!followScratch.visible || pools.follow.count >= pools.follow.capacity) return;
+    const p = pools.follow, i = p.count++;
+    composeMatrix(p.matrix, i * 16, followScratch.x, s.ground, followScratch.z, followScratch.heading, 0, 1, 1, 1);
+    p.attr.aLit.array[i] = followScratch.beacon ? 1 : 0;
+    if (followScratch.beacon) pushBeacon(s, 'followme', followScratch, 7);
+  }
+
+  // ------------------------------------------------------------------------------------------------------------- frame
+  function frame(camera, seconds, nightNow) {
+    if (disposed) return false;
+    frameNo++;
+    const nextCompiled = flights?.() ?? null;
+    if (nextCompiled !== compiled) rebind(nextCompiled);
+    nightValue = standardNight(nightNow);
+    uniforms.night.value = nightValue;
+    wall = now();
+    planAllowed = wall - lastPlanAt >= PLAN_INTERVAL_S;
+    uniforms.blink.value = wall;
+    camera.updateMatrixWorld?.();
+    const e = camera.matrixWorld.elements;
+    cam.set(e[12], e[13], e[14]);
+    // The stands near the camera, nearest first, at most budget.stands of them (their ground must be known).
+    const cx = Math.floor(cam.x / RANGE_M), cz = Math.floor(cam.z / RANGE_M), max = budget.stands;
+    let n = 0;
+    if (bound.stands.length) {
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const list = grid.get(cellKey(cx + dx, cz + dz));
+          if (!list) continue;
+          for (let i = 0; i < list.length; i++) {
+            const s = list[i], ddx = s.x - cam.x, ddz = s.z - cam.z;
+            if (ddx * ddx + ddz * ddz > RANGE_M * RANGE_M) continue;
+            if (!Number.isFinite(s.ground)) {
+              if (frameNo < s.groundTry) continue;
+              s.groundTry = frameNo + standGroundRefresh / 2;
+              s.ground = groundAt(s.x, s.z);
+              if (!Number.isFinite(s.ground)) continue;
+            }
+            const dy = s.ground - cam.y, d2 = ddx * ddx + ddz * ddz + dy * dy;
+            if (d2 > RANGE_M * RANGE_M) continue;
+            let j;
+            if (n < max) j = n++;
+            else if (d2 >= candidateD2[max - 1]) continue;
+            else j = max - 1;
+            while (j > 0 && candidateD2[j - 1] > d2) { candidates[j] = candidates[j - 1]; candidateD2[j] = candidateD2[j - 1]; j--; }
+            candidates[j] = s; candidateD2[j] = d2;
+          }
+        }
+      }
+    }
+    last.inRange = n;
+    if (n === 0 && !selected.length) {
+      if (pools) for (const p of Object.values(pools)) { if (p.count || p.mesh.visible) { p.count = 0; p.flush(); } }
+      group.visible = false;
+      return resolveBridges();                                          // the jet bridges stay, as mapped
+    }
+    ensurePools();
+    group.visible = visible;
+    // The part of them that fits, nearest first: a stand inside NEAR_M takes its vehicles' weight from the detailed cap, or, when that
+    // is spent, is shown as far boxes; every other stand takes it from the far-box cap; the first that fits neither (and so all
+    // the farther ones) is dropped, whole.
+    frameMark++;
+    let nearLeft = budget.fixed, farLeft = budget.far, kept = 0;
+    for (let i = 0; i < n; i++) {
+      const s = candidates[i], d2 = candidateD2[i];
+      let level = s.level === -1 ? (d2 < NEAR_M * NEAR_M ? LEVEL_NEAR : LEVEL_FAR)
+        : s.level === LEVEL_NEAR ? (d2 > (NEAR_M + HYSTERESIS_M) ** 2 ? LEVEL_FAR : LEVEL_NEAR)
+          : (d2 < (NEAR_M - HYSTERESIS_M) ** 2 ? LEVEL_NEAR : LEVEL_FAR);
+      if (level === LEVEL_NEAR && s.weight > nearLeft) level = LEVEL_FAR;
+      if (level === LEVEL_NEAR) nearLeft -= s.weight;
+      else if (s.weight > farLeft) break;
+      else farLeft -= s.weight;
+      s.mark = frameMark; s.want = level; kept++;
+    }
+    last.dropped = n - kept;
+    last.nearInstances = budget.fixed - nearLeft; last.farInstances = budget.far - farLeft;
+    for (let i = selected.length - 1; i >= 0; i--) if (selected[i].mark !== frameMark) release(selected[i]);
+    selected.length = 0;
+    let changed = false;
+    for (let i = 0; i < kept; i++) {                                    // free before allocating: a pool never holds both levels' vehicles
+      const s = candidates[i];
+      selected[i] = s;
+      if (s.slotted && s.level !== s.want) { freeLevel(s); s.levelFreed = true; }
+    }
+    for (let i = 0; i < kept; i++) {
+      const s = candidates[i];
+      if (!s.slotted) { admit(s, s.want); changed = true; }
+      else if (s.levelFreed) { s.levelFreed = false; relevel(s, s.want, seconds); changed = true; }
+    }
+    // The ground under the stands may become known or change as terrain loads.
+    if (frameNo % standGroundRefresh === 0 && elevation) {
+      for (const s of selected) {
+        const y = groundAt(s.x, s.z);
+        if (Number.isFinite(y) && Math.abs(y - s.ground) > 0.02) { s.ground = y; s.forceSample = true; if (!s.active) writeIdle(s); changed = true; }
+      }
+    }
+    // The state of each: idle at home, or planned for the current occupancy.
+    deriveThisFrame = 0;
+    let actives = 0;
+    stale.length = 0;
+    for (let i = 0; i < selected.length; i++) {
+      const s = selected[i];
+      if (!s.occupancies) { if (deriveThisFrame >= DERIVE_PER_FRAME) continue; deriveThisFrame++; }
+      updateState(s, seconds);
+      if (s.active && s.plan) actives++;
+    }
+    // Sampling: the nearest stands in the view, then a few of the others round-robin.
+    vp.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    frustum.setFromProjectionMatrix(vp);
+    let sampled = 0;
+    for (let i = 0; i < selected.length; i++) {
+      const s = selected[i];
+      if (!s.active || !s.plan) continue;
+      const inView = frustum.intersectsSphere(s.sphere);
+      if (inView && sampled < budget.active) {
+        if (s.forceSample || s.sampledAt !== seconds) { sampleStand(s, seconds); sampled++; }
+      } else if (s.forceSample || s.sampledAt !== seconds) stale.push(s);
+    }
+    for (let k = 0; k < budget.robin && stale.length; k++) {
+      const s = stale[(rr++) % stale.length];
+      sampleStand(s, seconds);
+      sampled++;
+    }
+    last.sampled = sampled; last.active = actives;
+    resolveBridges();
+    // Beacons, chocks and cones and the follow-me car are rebuilt every frame from the stands that are working.
+    const had = pools.beacon.count + pools.marker.count + pools.follow.count;
+    pools.beacon.count = 0; pools.marker.count = 0; pools.follow.count = 0;
+    // Beacons and the follow-me car first, so that chocks and cones never crowd them out of the budget.
+    for (let i = 0; i < selected.length; i++) {
+      const s = selected[i];
+      if (s.active && s.plan) emitBeacons(s);
+      if (followMe) emitFollow(s, seconds);
+    }
+    for (let i = 0; i < selected.length; i++) {
+      const s = selected[i];
+      if (s.active && s.plan && s.level === LEVEL_NEAR && !emitMarkers(s, seconds)) break;
+    }
+    last.beacons = pools.beacon.count; last.markers = pools.marker.count;
+    const dynamicNow = pools.beacon.count + pools.marker.count + pools.follow.count;
+    if (had > 0 || dynamicNow > 0) pools.beacon.dirty = pools.marker.dirty = pools.follow.dirty = true;
+    let statics = 0;
+    for (const p of Object.values(pools)) { if (p === pools.beacon || p === pools.marker || p === pools.follow || p === pools.far) continue; statics += p.count; }
+    last.staticInstances = statics;
+    last.dynamicInstances = pools.beacon.count + pools.marker.count + pools.follow.count;
+    last.selected = selected.length;
+    last.planned = counters.planBuilds;
+    last.derived = counters.derived;
+    let drew = false;
+    for (const p of Object.values(pools)) { if (p.dirty) drew = true; p.flush(); }
+    return resolveBridges() || drew || changed || pools.beacon.count > 0;
+  }
+  function relevel(s, level, t) {                                       // its handles were freed by the frame loop
+    allocLevel(s, level);
+    writeIdle(s);
+    s.forceSample = true;
+    if (s.entry) refreshBridge(s.entry, t);
+    if (s.active && s.plan) sampleStand(s, t);
+  }
+
+  // The flight card line of a movement on its stand: the plan of its occupancy at `t`, or null.
+  function status(m, t) {
+    const statusOf = plannerModule.turnaroundStatus;
+    if (typeof statusOf !== 'function' || !m?.stand || !compiled) return null;
+    const s = bound.byId.get(String(m.stand.id));
+    if (!s) return null;
+    ensureOccupancies(s);
+    const o = s.occupancies.find(x => (x.arrival === m || x.departure === m) && t >= x.start && t < x.end);
+    if (!o) return null;
+    const plan = o === s.active ? s.plan : planFor(s, o);
+    return plan?.active ? statusOf(plan, t) ?? null : null;
+  }
+
+  rebind(flights?.() ?? null);
+  return {
+    enabled: true,
+    frame, status,
+    setVisible(value) { visible = value; group.visible = value && !!pools && selected.length > 0; bridgeGroup.visible = value; },
+    hide: id => bound.hidden(id),
+    // For tests and the debug overlay: the stands drawn now, nearest first, and one stand's state.
+    selectedIds: () => selected.map(s => s.id),
+    inspect(id) {
+      const s = bound.byId.get(String(id));
+      if (!s) return null;
+      return {id: s.id, slotted: s.slotted, level: s.level, ground: s.ground, active: s.active, plan: s.plan, out: s.out, occupancies: s.occupancies,
+        handles: s.handles, bridgeController: s.entry?.controller?.id ?? null, bridgeHandle: s.entry?.handle ?? null, weight: s.weight};
+    },
+    pools: () => pools,
+    bridgePool: () => bridgePool,
+    stats() {
+      const p = pools ?? {};
+      const meshes = Object.values(p);
+      const bridges = bridgePool?.count ?? 0;
+      const drawCalls = (group.visible ? meshes.filter(x => x.mesh.visible && x.count > 0).length : 0) + (bridgeGroup.visible && bridges > 0 ? 1 : 0);
+      const triangles = meshes.reduce((sum, x) => sum + x.count * x.triangles, 0) + bridges * (bridgePool?.triangles ?? 0);
+      return {
+        enabled: true, stands: bound.stands.length, ...last, plans: plans.size, planBuilds: counters.planBuilds, followPlans: counters.followPlans,
+        sampledTotal: counters.sampled, instances: last.staticInstances + last.dynamicInstances, cap: budget.instances, fixedCap: budget.fixed, dynamicCap: budget.dynamic,
+        bridges, farCap: budget.far, sampleLimit: budget.active, drawCalls, maxDrawCalls: MAX_DRAW_CALLS, triangles, hiddenRows: bound.hide.size, night: nightValue,
+        pools: {...Object.fromEntries(Object.entries(p).map(([key, x]) => [key, x.count])), bridge: bridges},
+      };
+    },
+    dispose() {
+      disposed = true;
+      objects?.setHide?.(null);
+      releaseAll();
+      scene.remove(group);
+      scene.remove(bridgeGroup);
+      if (bridgePool) { bridgePool.geometry.dispose(); bridgePool.mesh.material.dispose(); bridgePool.mesh.customDepthMaterial?.dispose?.(); bridgePool.mesh.dispose?.(); bridgePool = null; }
+      if (pools) {
+        for (const p of Object.values(pools)) { p.geometry.dispose(); p.mesh.material.dispose(); p.mesh.customDepthMaterial?.dispose?.(); p.mesh.dispose?.(); }
+        pools = null;
+      }
+      plans.clear();
+    },
+    object: group,
+    bridgeObject: bridgeGroup,
+  };
+}

@@ -237,9 +237,14 @@ const cart = () => shape(s => {
   s.box([-0.06, 0.3, -2.1], [0.06, 0.4, -1.5], 'grey');                                    // draw bar to the vehicle in front
   s.wheels([-1.05, 1.05], 0.25, 0.18, 0.88, 'tyre');
 });
-const stairs = () => shape(s => {                       // platform at the front (-z), steps down to the back
+// The stairs are two things: the truck (chassis, cab, wheels) and the flight (platform, rails, steps), which the
+// turnaround layer raises to the door sill by stretching it in height (`aSeg` 0 and 1, turnaround-layer.js).
+const stairsTruck = s => {
   s.box([-1.1, 0.5, -3.4], [1.1, 1.2, 1.7], 'white');                                     // chassis
   s.box([-1.1, 1.2, -3.4], [1.1, 2.3, -1.85], 'white', 0, {front: 'glass'});                // cab
+  s.wheels([-2.4, 0.9], 0.45, 0.3, 1.0, 'tyre');
+};
+const stairsFlight = s => {                              // platform at the front (-z), steps down to the back
   s.box([-0.95, 2.3, -3.4], [0.95, 2.7, -1.5], 'yellow', 0, {top: 'steel'});               // platform
   for (const x of [-0.93, 0.93]) {                                                         // open platform rails: two posts and a top rail a side
     s.box([x - 0.03, 2.7, -3.3], [x + 0.03, 3.5, -3.24], 'yellow');
@@ -252,17 +257,23 @@ const stairs = () => shape(s => {                       // platform at the front
   }
   s.extrude([[-1.5, 3.5], [-1.5, 3.4], [3.4, 1.3], [3.4, 1.4]], -0.98, -0.9, 'yellow');   // handrails along the stairs
   s.extrude([[-1.5, 3.5], [-1.5, 3.4], [3.4, 1.3], [3.4, 1.4]], 0.9, 0.98, 'yellow');
-  s.wheels([-2.4, 0.9], 0.45, 0.3, 1.0, 'tyre');
-});
-const beltLoader = () => shape(s => {                   // the belt rises towards the front (-z), the aircraft's hold
+};
+const stairs = () => shape(s => { stairsTruck(s); stairsFlight(s); });
+// The belt loader is the truck (chassis, cab, wheels, the belt's pedestal) and the belt with its rails, which the
+// turnaround layer pitches about BELT_PIVOT (z, y) (`aSeg` 0 and 1). Authored level, the tip at -z.
+export const BELT_PIVOT = [2.1, 1.4];
+const beltTruck = s => {
   s.box([-1.0, 0.45, -1.2], [1.0, 1.3, 3.3], 'white');
   s.box([-1.0, 1.3, 1.9], [1.0, 2.6, 3.3], 'white', 0, {back: 'glass'});                    // cab at the back
-  s.extrude([[2.1, 1.4], [-3.2, 3.5], [-3.3, 3.7], [2.1, 1.7]], -0.45, 0.45, 'dark');       // the belt
-  s.extrude([[2.1, 1.4], [-3.2, 3.5], [-3.2, 3.3]], -0.6, -0.5, 'yellow');                  // side rails and frame
-  s.extrude([[2.1, 1.4], [-3.2, 3.5], [-3.2, 3.3]], 0.5, 0.6, 'yellow');
   s.extrude([[0.3, 1.3], [-1.2, 1.3], [-1.2, 2.1]], -0.3, 0.3, 'grey');                     // support strut
   s.wheels([-0.6, 2.4], 0.42, 0.28, 0.95, 'tyre');
-});
+};
+const beltBelt = (s, rise = 2.1) => {                    // rise: how far the tip stands above the pivot in the static model
+  s.extrude([[2.1, 1.4], [-3.2, 1.4 + rise], [-3.3, 1.6 + rise], [2.1, 1.7]], -0.45, 0.45, 'dark');       // the belt
+  s.extrude([[2.1, 1.4], [-3.2, 1.4 + rise], [-3.2, 1.2 + rise]], -0.6, -0.5, 'yellow');                  // side rails and frame
+  s.extrude([[2.1, 1.4], [-3.2, 1.4 + rise], [-3.2, 1.2 + rise]], 0.5, 0.6, 'yellow');
+};
+const beltLoader = () => shape(s => { beltTruck(s); beltBelt(s); });
 const bowser = () => shape(s => {
   s.box([-1.0, 0.55, -4.5], [1.0, 1.0, 4.5], 'dark');                                      // chassis
   s.box([-1.1, 1.0, -4.5], [1.1, 3.0, -2.9], 'white', 0, {front: 'white'});                 // cab
@@ -346,6 +357,95 @@ export const KIND_BUDGET = {
   bowser: 300, bus: 240, followme: 170, deicer: 260, firetruck: 280,
 };
 export const FAR_BOX_TRIANGLES = 12;
+
+// ------------------------------------------------------------------------------------------ the turnaround's own parts
+// The vehicles that work at a stand while an aircraft is parked (turnaround-layer.js). They reuse the shapes above; what is
+// new is a pushback tractor, a wheel chock, a cone, a beacon lens and lamps (headlights white, tail lights red, `aGlow` 1:
+// the layer lights them at night while the vehicle moves). Parts that move in the vertex shader carry `aSeg` per vertex:
+//   stairs: 0 truck, 1 flight (stretched in y about FLIGHT_BASE_Y: the platform rises to the sill)
+//   belt:   0 truck, 1 belt (pitched about BELT_PIVOT)
+//   bridge: 0 rotunda, 1 tunnel (unit length, stretched to the tunnel), 2 cab (moved to the end, its floor lifted)
+//   marker: 0 chock, 1 cone (one of the two is drawn: `aKind` per instance)
+// Frames as above: front -z, origin on the ground at the centre of the footprint.
+export const FLIGHT_BASE_Y = 0.45, FLIGHT_PLATFORM_Y = 2.7;
+export const BEACON_SIZE_M = [0.3, 0.24, 0.3];
+const pushTug = () => shape(s => {                                                         // a pushback tractor: low, wide, flat (5.0 x 2.4 m)
+  s.box([-1.1, 0.35, -2.4], [1.1, 0.95, 2.4], 'orange');
+  s.box([-0.95, 0.95, -2.4], [0.95, 1.35, -0.55], 'orange');                               // bonnet
+  s.box([-0.95, 0.95, -0.45], [0.95, 2.05, 1.5], 'glass');                                 // cab glazing
+  s.box([-1.0, 2.05, -0.55], [1.0, 2.15, 1.6], 'white');                                   // roof
+  s.box([-1.0, 0.95, 1.5], [1.0, 1.45, 2.4], 'dark');                                      // counterweight
+  s.box([-0.55, 0.4, -2.8], [0.55, 0.8, -2.4], 'grey');                                    // the cradle that takes the nose wheel
+  s.wheels([-1.55, 1.55], 0.5, 0.45, 1.2, 'tyre');
+});
+export const CHOCK_SIZE_M = [0.5, 0.28, 0.2];                                              // length, width, height: larger than a real chock so that it reads
+const chock = s => s.extrude([[-0.25, 0], [0.25, 0], [0.25, CHOCK_SIZE_M[2]]], -CHOCK_SIZE_M[1] / 2, CHOCK_SIZE_M[1] / 2, 'yellow');   // the tall end at +z
+const cone = s => {
+  s.box([-0.2, 0, -0.2], [0.2, 0.03, 0.2], 'orange');
+  s.frustum('y', 0, 0, 0.03, 0.72, 0.16, 0.03, 6, 'orange', 0, 'none');
+  s.frustum('y', 0, 0, 0.3, 0.46, 0.115, 0.085, 6, 'white', 0, 'none');
+};
+const beacon = () => shape(s => s.box([-0.15, 0, -0.15], [0.15, 0.24, 0.15], 'amber', 1));
+// Lamps: a pair at each end, [x, y, z] of the lamp centres of a part.
+const LAMPS = {
+  stairs: {front: [[-0.8, 1.55, -3.4]], back: [[-0.85, 0.95, 1.7]]},
+  beltloader: {front: [[-0.75, 0.9, -1.2]], back: [[-0.8, 1.0, 3.3]]},
+  tug: {front: [[-0.5, 0.55, -1.4]], back: [[-0.5, 0.6, 1.4]]},
+  pushTug: {front: [[-0.8, 0.75, -2.4]], back: [[-0.8, 1.2, 2.4]]},
+  followme: {front: [[-0.65, 0.65, -2.3]], back: [[-0.65, 0.7, 2.3]]},
+};
+const lamps = (s, kind) => {
+  const at = LAMPS[kind];
+  for (const [x, y, z] of at.front) for (const side of [-1, 1]) s.box([side * x - 0.11, y - 0.07, z - 0.05], [side * x + 0.11, y + 0.07, z], 'white', 1);
+  for (const [x, y, z] of at.back) for (const side of [-1, 1]) s.box([side * x - 0.1, y - 0.07, z], [side * x + 0.1, y + 0.07, z + 0.05], 'red', 1);
+  return s;
+};
+const lit = (name, extra = () => {}) => () => { const s = PARTS[name].build(); extra(s); return lamps(s, name); };
+// Several shapes in one geometry, `aSeg` naming each (a vertex attribute the layer's shader reads).
+function segmented(list) {
+  const merged = new Shape(), seg = [];
+  for (const [part, id] of list) {
+    for (let i = 0; i < part.pos.length; i += 3) merged.pos.push(part.pos[i], part.pos[i + 1], part.pos[i + 2]);
+    for (let i = 0; i < part.col.length; i += 3) merged.col.push(part.col[i], part.col[i + 1], part.col[i + 2]);
+    for (const g of part.glow) merged.glow.push(g);
+    for (let i = 0; i < part.glow.length; i++) seg.push(id);
+  }
+  const geometry = merged.geometry();
+  geometry.setAttribute('aSeg', new THREE.Float32BufferAttribute(seg, 1));
+  return geometry;
+}
+const part = fn => shape(fn);
+const TURN_BUILD = {
+  stairs: () => segmented([[lamps(part(stairsTruck), 'stairs'), 0], [part(stairsFlight), 1]]),
+  belt: () => segmented([[lamps(part(beltTruck), 'beltloader'), 0], [part(s => beltBelt(s, 0)), 1]]),
+  gpu: () => PARTS.gpu.build().geometry(),
+  tug: () => lit('tug')().geometry(),
+  cart: () => PARTS.cart.build().geometry(),
+  pushTug: () => lamps(pushTug(), 'pushTug').geometry(),
+  followme: () => lit('followme')().geometry(),
+  marker: () => segmented([[part(chock), 0], [part(cone), 1]]),
+  beacon: () => beacon().geometry(),
+  bridge: () => segmented([[PARTS.bridgeRotunda.build(), 0], [PARTS.bridgeTunnel.build(), 1], [PARTS.bridgeCab.build(), 2]]),
+};
+// name -> the triangle budget of the part. The turnaround layer draws one of each per instance (a marker is one chock and
+// one cone of which one is drawn; a stand never shows more than the instances counted in turnaround-layer.js).
+export const TURNAROUND_PARTS = {
+  stairs: {tris: 340}, belt: {tris: 240}, gpu: {tris: 160}, tug: {tris: 240}, cart: {tris: 220}, pushTug: {tris: 200},
+  followme: {tris: 220}, marker: {tris: 50}, beacon: {tris: 12}, bridge: {tris: 268},
+};
+// Vehicle roof positions of the blinking beacon lens, [x, y, z] in the vehicle frame (z positive: back).
+export const BEACON_AT = {
+  stairs: [0.8, 1.2, 1.5], beltloader: [0, 2.6, 2.6], gpu: [0, 1.4, 0.7], baggage: [0, 2.05, 0.6], tug: [0, 2.15, 0.9], followme: [0, 2.15, 0.1],
+};
+// What the far level of the new vehicles looks like (the others use FAR_BOXES): width, height, length, colour.
+export const TURNAROUND_FAR = {pushTug: {size: [2.4, 2.1, 5.0], colour: 'orange'}};
+// The geometry of a turnaround part (the caller owns and disposes it).
+export function buildTurnaroundPart(name) {
+  const geometry = TURN_BUILD[name]();
+  geometry.userData.triangles = geometry.getAttribute('position').count / 3;
+  return geometry;
+}
+
 // The geometry of a part (built on each call: the caller owns and disposes it).
 export function buildPart(name) {
   const built = PARTS[name].build();

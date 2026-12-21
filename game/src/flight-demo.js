@@ -2,7 +2,7 @@
 import * as T from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {createFlightLayer} from './flight-entry.js';
-import {createPracticeField} from './flight-apron.js';
+import {createPracticeField,practiceCarryOn,practiceRouter,practiceService,practiceTaxiGraph} from './flight-apron.js';
 import {chooseProfile,readSignals} from './device-profile.js';
 import schedule from '../tests/fixtures/flights.json';
 import airfields from '../tests/fixtures/flight-network.json';
@@ -45,15 +45,10 @@ const dome=new T.Mesh(new T.SphereGeometry(19500,32,16),new T.ShaderMaterial({
 dome.renderOrder=-10;
 scene.add(dome);
 const airport=airfields.airfields[0];
-// A tiny synthetic router for this apron. The unconnected fallback is tested separately.
-const network={route(from,to) {
-  const arrival=typeof from!=='string';
-  const [x,z]=airport.stands.find(s=>s.id===(arrival?to:from)).stop;
-  const [hx,hz]=airport.nodes[(arrival?from:to).node];
-  const points=[[hx,hz],[90,hz],[90,z],[x,z]];
-  return {points:arrival?points:points.reverse(),length:Math.abs(hx-90)+Math.abs(hz-z)+Math.abs(x-90)};
-}};
-const layer=createFlightLayer({scene,block:{schedule,options:{runway:'18'}},airfields,profile,network});
+const network=practiceRouter(airport);
+// The practice field serves every stand with a hand-written service table and sends a follow-me car to every arrival.
+const layer=createFlightLayer({scene,block:{schedule,options:{runway:'18',followMe:'always'}},airfields,profile,network,
+  serviceTable:practiceService(airport.stands),project:p=>p,carryOn:practiceCarryOn(practiceTaxiGraph(airport))});
 scene.getObjectByName('Scheduled aircraft').castShadow=true;
 const shotsAt={lamps:43198.04,final:43193.08,touchdown:43200.08,takeoff:44139.08,above:43500.08,cockpit:43164.08};
 let seconds,night=false,playing=false,previous=0;
