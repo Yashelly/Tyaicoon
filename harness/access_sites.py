@@ -385,3 +385,76 @@ def area_sites(context, geography, buildings, network, parking):
     network["lanes"] = [l | {"site": owner[l["id"]]} if l["id"] in owner else l for l in network["lanes"]]
     network["accessSites"] = result
     return network
+
+
+REVIEW_ORDER = ("fallback", "capped", "guess", "estimate", "rest")
+
+
+def _group(site, guesses):
+    """Why a site is worth a look: nothing known, a cap, a value without a source, another assumption, or nothing."""
+    if site["rule"] == "fallback":
+        return "fallback"
+    if site.get("capped"):
+        return "capped"
+    if guesses & set(site["assumptions"]):
+        return "guess"
+    return "estimate" if site["assumptions"] else "rest"
+
+
+def review(network, *, rule=None, assumption=None, way=None):
+    """The sites of a lane network for a city author: weakest estimates first, then the busiest."""
+    if "accessSites" not in network:
+        raise ValueError("The scene has no minor-road estimates. Build it with traffic and access_sites enabled")
+    access = network["accessSites"]
+    for value, known, what in (
+        (rule, access["report"]["byRule"], "rule"),
+        (assumption, access["report"]["assumptions"], "assumption"),
+    ):
+        if value is not None and value not in known:
+            raise ValueError(f"No site has the {what} {value!r}. This area has: {', '.join(known) or 'none'}")
+    # A city's own replacement is no longer a guess of ours. "Synthetic" marks the ones nobody has a source for.
+    guesses = {k for k, v in access["defaults"]["values"].items() if v["status"] == "Synthetic"}
+    guesses |= {"unknown-building-as-housing", "unknown-use-as-public"}
+    where = {}
+    for lane in network["lanes"]:
+        if lane.get("site"):
+            where.setdefault(lane["site"], lane["coordinates"][0])
+    sites = [
+        dict(s, review=_group(s, guesses), at=where[s["id"]])
+        for s in access["sites"]
+        if (rule is None or s["rule"] == rule)
+        and (assumption is None or assumption in s["assumptions"])
+        and (way is None or way in s["ways"])
+    ]
+    if way is not None and not sites:
+        raise ValueError(f"Way {way} belongs to no site")
+    sites.sort(key=lambda s: (REVIEW_ORDER.index(s["review"]), -s["arrivalsPerDay"], s["id"]))
+    return dict(count=len(sites), report=access["report"], sites=sites)
+
+
+def review_text(found):
+    """One line per site under a heading per review group."""
+    headings = dict(
+        fallback="Nothing known",
+        capped="Capped",
+        guess="Rests on a guess without a source",
+        estimate="Rests on another assumption",
+        rest="From mapped data, a city number or an emergency access",
+    )
+    lines = [f"{found['count']} of {found['report']['sites']} sites. Arrivals on an average day are estimates."]
+    group = None
+    for s in found["sites"]:
+        if s["review"] != group:
+            group = s["review"]
+            lines += ["", f"{headings[group]} ({sum(x['review'] == group for x in found['sites'])})"]
+        uses = " + ".join(f"{use} {share:.0%}" for use, share in s["uses"].items()) or "use unknown"
+        size = [f"{s[key]} {unit}" for key, unit in (("spaces", "spaces"), ("floorAreaM2", "m2 floor")) if key in s]
+        ways = ", ".join(map(str, s["ways"][:3])) + (f" and {len(s['ways']) - 3} more" if len(s["ways"]) > 3 else "")
+        notes = s["assumptions"] if group != "fallback" else []
+        parts = [s["rule"], uses, *size, f"way {ways}", "{:.5f},{:.5f}".format(*s["at"])]
+        parts += [] if s["gates"] else ["not connected to a street"]
+        parts += [", ".join(notes)] if notes else []
+        lines.append(f"{s['arrivalsPerDay']:>8g}/day  " + "  |  ".join(parts))
+    if lost := found["report"]["parkingWithoutSite"]:
+        lines += ["", f"Car parks no access road reaches ({len(lost)})", *(f"  {key}" for key in lost)]
+    return "\n".join(lines)

@@ -480,6 +480,8 @@ The optional `clock` object takes an ISO `date` and an IANA `timeZone`. The cent
 
 Set `access_sites` to `true` to estimate how many cars each minor road gets from what it leads to. It needs `traffic`. The [parking stage](../harness/parking.py) reads mapped car parks and garage entrances. The [site stage](../harness/access_sites.py) groups connected access lanes, attaches the car parks and buildings they serve, and adds `accessSites` to the lane network with a `site` on each access lane. Each site has its arrivals on an average day, the rule that gave them, a status and the assumptions behind it. The build prints a summary by rule. The game does not read these values yet.
 
+Run `./city minor-roads <area>` to review them. Sites where nothing is known come first, then capped ones, then those that rest on a guess, with the busiest first in each group. Narrow the list with `--rule fallback`, `--assumption noParkingFactor` or `--way 1234`, or print every field with `--json`.
+
 The [default rates](../harness/access_demand.json) are generic and name their basis. Some are guesses without a source, such as `noParkingFactor`, the 15% used for buildings with no mapped parking. Replace the object's values for a city, and state a known number for a road by its OSM way:
 
 ```json

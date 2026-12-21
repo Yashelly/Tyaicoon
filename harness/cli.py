@@ -323,6 +323,7 @@ def main():
         ("export-tiles", "Tile a version 1 scene and verify the feature round trip."),
         ("water", "Report open and buried water features in a built district or tiled scene."),
         ("access-exits", "List street lanes whose only movement leads into a driveway or other access road."),
+        ("minor-roads", "List the estimated traffic of minor roads, the weakest estimates first."),
         ("verify", "Check a scene or bundle and its file hashes."),
         ("preview", "Draw a static SVG map of a version 1 scene."),
         ("package", "Stage a local preview site and a verified version 3 bundle for a viewer."),
@@ -336,6 +337,11 @@ def main():
             sub.add_argument("--facts", type=Path, help="Use a checked municipal facts or cards folder.")
         if command == "export-tiles":
             sub.add_argument("--city", help="Optional area configuration for tile size and shared origin.")
+        if command == "minor-roads":
+            sub.add_argument("--rule", help="Only sites decided by this rule, for example fallback.")
+            sub.add_argument("--assumption", help="Only sites resting on this assumption, for example noParkingFactor.")
+            sub.add_argument("--way", type=int, help="Only the sites of this OSM way.")
+            sub.add_argument("--json", action="store_true", help="Print every field as JSON.")
         if command == "water":
             for role in ("surface", "channel"):
                 sub.add_argument(f"--expect-{role}", action="append", default=[], metavar="TYPE",
@@ -415,6 +421,13 @@ def main():
                 traffic = json.loads((path.parent / ref["file"]).read_text())
                 found = access_only_exits(traffic["lanes"], traffic["movements"])
                 print(json.dumps(dict(count=len(found), lanes=found), indent=2))
+            elif args.command == "minor-roads":
+                from .access_sites import review, review_text
+
+                ref = json.loads(path.read_text()).get("trafficNetwork")
+                network = json.loads((path.parent / ref["file"]).read_text()) if ref else {}
+                found = review(network, rule=args.rule, assumption=args.assumption, way=args.way)
+                print(json.dumps(found, indent=2, ensure_ascii=False) if args.json else review_text(found))
             elif args.command == "export-tiles":
                 export(path, args.out, args.city)
             elif args.command == "package":

@@ -6,8 +6,8 @@ from pathlib import Path
 
 from shapely.geometry import Point, box, mapping
 
-from harness.access_sites import compile_sites, load_defaults
-from harness.area_pipeline import AREA
+from harness.access_sites import compile_sites, load_defaults, review, review_text
+from harness.area_pipeline import AREA, scene_of
 from harness.context import BuildContext
 from test_parking import Extract
 
@@ -209,6 +209,48 @@ class AccessSiteTests(unittest.TestCase):
                 self.compile(settings=settings)
 
 
+class ReviewTests(unittest.TestCase):
+    def network(self, **options):
+        """Way 10 has flats, 11 nothing, 12 an overstated tower, 13 an office car park with a mapped capacity."""
+        lanes = DRIVEWAY + both(11, 1, 21, (200, 500), (200, 440)) + both(12, 3, 22, (600, 500), (600, 560))
+        lanes += both(13, 4, 23, (800, 500), (800, 440))
+        buildings = [building("flats", 410, 540, 20, 50), building("tower", 610, 540, 80, 80, "retail", floors=26),
+                     building("offices", 810, 430, 20, 20, "office")]
+        park = parking([lot(1, 790, 430, 15, 20, capacity=10), lot(2, 900, 900, 9, 9)])
+        result, owner = compile_sites(BBOX, street() + lanes, buildings, park, **options)
+        lanes = [l | ({"site": owner[l["id"]]} if l["id"] in owner else {}) for l in street() + lanes]
+        return dict(lanes=lanes, accessSites=result)
+
+    def ways(self, *args, **filters):
+        return [(s["review"], s["ways"][0]) for s in review(*args, **filters)["sites"]]
+
+    def test_the_weakest_estimates_come_first(self):
+        self.assertEqual(self.ways(self.network()), [("fallback", 11), ("capped", 12), ("guess", 10), ("rest", 13)])
+
+    def test_a_city_value_is_no_guess(self):
+        network = self.network(settings=dict(defaults=dict(values=dict(noParkingFactor=0.3))))
+        self.assertIn(("estimate", 10), self.ways(network))
+
+    def test_filters(self):
+        network = self.network()
+        self.assertEqual(self.ways(network, rule="fallback"), [("fallback", 11)])
+        self.assertEqual(self.ways(network, assumption="noParkingFactor"), [("capped", 12), ("guess", 10)])
+        self.assertEqual(self.ways(network, way=13), [("rest", 13)])
+        for filters, message in ((dict(rule="fallbak"), "This area has: buildings"), (dict(assumption="x"), "noParkingFactor"),
+                                 (dict(way=1), "belongs to no site")):
+            with self.assertRaisesRegex(ValueError, message):
+                review(network, **filters)
+        with self.assertRaisesRegex(ValueError, "access_sites"):
+            review({})
+
+    def test_text_names_the_rule_the_way_and_the_lost_car_park(self):
+        text = review_text(review(self.network()))
+        self.assertIn("4 of 4 sites", text)
+        self.assertRegex(text, r"17/day  parking-capacity  \|  work 100%  \|  10 spaces")
+        self.assertRegex(text, r"Nothing known \(1\)\n +1/day  fallback  \|  use unknown  \|  way 11")
+        self.assertIn("Car parks no access road reaches (1)\n  parking-osm-way-2", text)
+
+
 class PipelineTests(unittest.TestCase):
     def test_sites_from_an_extract(self):
         """A street with a hotel drive, an emergency access and a garage door, from OSM tags to the lane network."""
@@ -240,6 +282,16 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual((sites[10]["uses"], sites[12]["spaces"]), ({"hotel": 1}, 40))
         self.assertEqual({l["way"]: l.get("site") for l in network["lanes"]},
                          {1: None, **{way: s["id"] for way, s in sites.items()}})
+
+    def test_a_fictional_district_keeps_the_origin_of_the_rates(self):
+        model = load_defaults({})
+        lanes = dict(provenance={}, accessSites=dict(sites=[dict(status="Estimated")], defaults=model))
+        state = dict(_lanes=lanes, buildings=dict(features=[]), geography=dict(features=[]),
+                     metrics=dict(land_cover=dict(areaBySourceM2={}), buildings={}, geography={}))
+        source = dict(name="Test", url="urn:test", license="GPL-3.0-or-later", status="Synthetic")
+        result = scene_of(state, dict(source=source))[1]["accessSites"]
+        self.assertEqual(result["sites"][0]["status"], "Synthetic")
+        self.assertEqual(result["defaults"], model)
 
     def test_access_sites_needs_the_lane_network(self):
         with tempfile.TemporaryDirectory() as folder:
