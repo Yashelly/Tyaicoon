@@ -135,6 +135,36 @@ class OsmSignalTests(unittest.TestCase):
         self.assertEqual((head["control"], a["heads"]), (a["id"], ["h"]))
         self.assertNotIn("heads", b)
 
+    def test_a_pedestrian_head_names_its_crossing_in_the_compiled_network(self):
+        from harness.traffic_network import compile_network
+
+        nodes = {4: (-100, 0), 6: (-60, 0), 7: (-54, 0), 1: (0, 0), 2: (100, 0)}
+        town = Town(nodes, [(10, [4, 6, 7, 1, 2], STREET)], {6: ZEBRA})
+        at = {n: (x * M, y * M) for n, (x, y) in nodes.items()}
+        point = lambda key, n, **p: dict(  # noqa: E731
+            id=key, geometry=dict(type="Point", coordinates=at[n]), properties=dict(osmId=n, **p)
+        )
+        features = [
+            dict(
+                id="road-10",
+                geometry=dict(type="LineString", coordinates=[at[n] for n in (4, 6, 7, 1, 2)]),
+                properties=dict(kind="road", osmId=10, highway="tertiary", motorDirections=[True, True]),
+            ),
+            point("osm-node-6-regulation", 6, kind="regulated"),
+            point("osm-node-6-crossing-0", 6, kind="crossing"),
+            point("osm-node-7-crossing-0", 7, kind="crossing"),
+            *town.heads,
+        ]
+        network = compile_network(
+            list(BOUNDS.bounds), at, [[10, 4, 4, [4, 6, 7, 1, 2]]], [], {}, features, edge_metadata={}
+        )
+        heads = [c for c in network["controls"] if c["kind"] == "signalHead"]
+        self.assertEqual(
+            sorted((h["purpose"], h["control"], h.get("crossing")) for h in heads),
+            [("Pedestrian", "osm-node-6-regulation", "osm-node-6-crossing-0")] * 2
+            + [("Vehicle", "osm-node-6-regulation", None)] * 2,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

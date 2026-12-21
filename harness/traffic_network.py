@@ -501,6 +501,13 @@ def compile_network(
 
     _assign_signal_controllers(controls, index)
     _connect_heads(controls, index)
+    # An estimated pedestrian head names the crossing it stands at: a cycle crossing often lies a few metres away.
+    at_node = {f["properties"].get("osmId"): f["id"] for f in points if f["properties"]["kind"] == "crossing"}
+    head_nodes = {f["id"]: f["properties"] for f in points if f["properties"].get("regulation")}
+    for head in controls:
+        props = head_nodes.get(head["id"])
+        if props and props.get("purpose") == "Pedestrian" and props.get("osmId") in at_node:
+            head["crossing"] = at_node[props["osmId"]]
     _bind_platforms(platforms, all_lanes, index)
     way_ids = {lane["way"] for lane in all_lanes.values()}
     turn_restrictions = [
