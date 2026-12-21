@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "note": "Generic starting values for the traffic of minor roads (harness/access_sites.py). Arrivals per average weekday (Monday to Sunday); departures are the same number. A city replaces any value under access_sites.defaults in its area profile. Every value names its status and basis. Synthetic means a guess without a source.",
+  "references": {
+    "crow-381": "CROW publication 381 (2018, Netherlands), centre of a very strongly urban municipality. Movements in and out were halved. Only derived numbers are kept here.",
+    "tfnsw": "Transport for NSW (Australia): high-density housing in Sydney (2017 survey) and shopping centres (2011 report).",
+    "warsaw-2013": "Five Warsaw shopping centres counted on two Thursdays in September 2013, 17:30-18:30."
+  },
+  "rates": {
+    "housing": {"perSpace": 1.0, "per100M2": 1.4, "status": "Estimated", "basis": "Between crow-381 and tfnsw"},
+    "work": {"perSpace": 1.7, "per100M2": 1.5, "status": "Derived", "basis": "crow-381"},
+    "shop": {"perSpace": 3.5, "per100M2": 8.4, "status": "Estimated", "basis": "Between crow-381 and tfnsw; plausible against warsaw-2013"},
+    "hotel": {"perSpace": 1.5, "per100M2": 1.0, "status": "Estimated", "basis": "Space from crow-381; floor area assumes 45 m2 per room"},
+    "school": {"perSpace": 1.7, "per100M2": 0.5, "status": "Estimated", "basis": "Space from crow-381; floor area assumes 10 m2 per pupil"},
+    "care": {"perSpace": 2.2, "per100M2": 2.6, "status": "Derived", "basis": "crow-381 (hospital)"},
+    "public": {"perSpace": 2.0, "per100M2": 1.0, "status": "Synthetic", "basis": "No source found"}
+  },
+  "values": {
+    "noParkingFactor": {"value": 0.15, "status": "Synthetic", "basis": "Guess: share of the floor-area rate that drives in where no parking is mapped"},
+    "buildingsCapPerDay": {"value": 300, "status": "Synthetic", "basis": "Guess: limit for a site known only by its buildings, whose floor area can be overstated"},
+    "fallbackPerDay": {"value": 1, "status": "Synthetic", "basis": "Close to zero, with an occasional car where the map is incomplete"},
+    "areaPerSpaceM2": {"value": 25, "status": "Estimated", "basis": "Common gross area of a space with its share of the aisle"},
+    "storeyM": {"value": 3.2, "status": "Estimated", "basis": "The storey height of ordinary buildings (harness/ordinary_defaults.py)"}
+  }
+}

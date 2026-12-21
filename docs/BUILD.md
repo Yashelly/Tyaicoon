@@ -478,7 +478,16 @@ These are advanced inputs. Follow the linked loaders for their structures. Keep 
 
 The optional `clock` object takes an ISO `date` and an IANA `timeZone`. The centre of the district provides the default solar coordinates. The `traffic` option builds a directed lane network and turn movements from mapped roads. It does not predict actual congestion. Lane turn markings (`turn:lanes`) apply at the junction with the next street: a driveway or other access road on the way there does not take a marked lane's through movement, and it stays an extra option for the lane marked towards it. Run `./city access-exits <area>` to list street lanes whose only movement still leads into an access road, for example because of an explicit turn restriction.
 
-Set `access_sites` to `true` to collect the [mapped car parks](../harness/parking.py) that minor roads lead to: outlines, storeys, capacities and garage entrances from the OSM extract. The build prints how many have a capacity. Values that are missing or unreadable stay absent. This is the input for estimating traffic on minor roads. The scene does not contain it yet, so the option does not change the scene or the game.
+Set `access_sites` to `true` to estimate how many cars each minor road gets from what it leads to. It needs `traffic`. The [parking stage](../harness/parking.py) reads mapped car parks and garage entrances. The [site stage](../harness/access_sites.py) groups connected access lanes, attaches the car parks and buildings they serve, and adds `accessSites` to the lane network with a `site` on each access lane. Each site has its arrivals on an average day, the rule that gave them, a status and the assumptions behind it. The build prints a summary by rule. The game does not read these values yet.
+
+The [default rates](../harness/access_demand.json) are generic and name their basis. Some are guesses without a source, such as `noParkingFactor`, the 15% used for buildings with no mapped parking. Replace the object's values for a city, and state a known number for a road by its OSM way:
+
+```json
+"access_sites": {
+  "defaults": {"values": {"noParkingFactor": 0.3}, "rates": {"shop": {"perSpace": 4.2}}},
+  "sites": [{"way": 1234, "arrivals_per_day": 60, "uses": {"hotel": 1}, "source": "Count on 3 March"}]
+}
+```
 
 The [game](../game/README.md#seasons) starts spring on March 15, summer on June 1, autumn on September 15 and winter on December 1 by default. To change the calendar, set `experience.seasons` in the area or city profile. Supply all four inclusive starts as distinct `MM-DD` dates that occur every year. Keep the seasons in cyclic order. Any season can span New Year, as summer does in this synthetic example.
 

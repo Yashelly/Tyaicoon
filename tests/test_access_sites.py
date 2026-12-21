@@ -1,0 +1,252 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Traffic of minor roads from what they serve, on a fictional street with driveways."""
+import tempfile
+import unittest
+from pathlib import Path
+
+from shapely.geometry import Point, box, mapping
+
+from harness.access_sites import compile_sites, load_defaults
+from harness.area_pipeline import AREA
+from harness.context import BuildContext
+from test_parking import Extract
+
+BBOX = [0.0, 0.0, 0.02, 0.02]
+M = 1 / 111320  # degrees per metre at the equator
+
+
+def lane(way, a, b, start, end, role="local-access", order=0, **extra):
+    points = [[start[0] * M, start[1] * M], [end[0] * M, end[1] * M]]
+    return {"id": f"{way}:{a}:{b}:{order}", "way": way, "from": a, "to": b, "coordinates": points, "trafficRole": role,
+            "highway": "service", **extra}
+
+
+def both(way, a, b, start, end, **extra):
+    return [lane(way, a, b, start, end, **extra), lane(way, b, a, end, start, order=1, **extra)]
+
+
+def street():
+    """A street along y = 500 with junction nodes 1..4 at x = 200, 400, 600, 800."""
+    xs = [200, 400, 600, 800]
+    return [l for i in range(3) for l in both(1, i + 1, i + 2, (xs[i], 500), (xs[i + 1], 500), role="through")]
+
+
+def building(key, x, y, w, d, use="residential", floors=1, **props):
+    return dict(id=key, geometry=mapping(box(x * M, y * M, (x + w) * M, (y + d) * M)),
+                properties=dict(use=use, floors=floors, height_m=3.2 * floors, **props))
+
+
+def lot(key, x, y, w, d, **extra):
+    return dict(id=f"parking-osm-way-{key}", area_m2=float(w * d),
+                geometry=mapping(box(x * M, y * M, (x + w) * M, (y + d) * M)), **extra)
+
+
+def spot(key, x, y, **extra):
+    return dict(id=f"parking-osm-node-{key}", geometry=mapping(Point(x * M, y * M)), **extra)
+
+
+def parking(lots=(), points=(), entrances=()):
+    return dict(lots=list(lots), points=list(points), entrances=list(entrances))
+
+
+DRIVEWAY = both(10, 2, 20, (400, 500), (400, 560))
+
+
+class AccessSiteTests(unittest.TestCase):
+    def compile(self, lanes=None, buildings=(), park=None, **options):
+        result, self.owner = compile_sites(BBOX, street() + (lanes or DRIVEWAY), list(buildings), park or parking(), **options)
+        self.report = result["report"]
+        return result["sites"]
+
+    def one(self, *args, **options):
+        sites = self.compile(*args, **options)
+        self.assertEqual(len(sites), 1)
+        return sites[0]
+
+    # Grouping
+
+    def test_driveways_sharing_a_street_node_stay_apart(self):
+        sites = self.compile(DRIVEWAY + both(11, 2, 30, (400, 500), (400, 440)))
+        self.assertEqual([(s["ways"], s["gates"]) for s in sites], [([10], [2]), ([11], [2])])
+
+    def test_lanes_joined_behind_the_street_are_one_site_with_two_gates(self):
+        site = self.one(DRIVEWAY + both(11, 20, 21, (400, 560), (600, 560)) + both(12, 21, 3, (600, 560), (600, 500)))
+        self.assertEqual((site["ways"], site["gates"]), ([10, 11, 12], [2, 3]))
+        self.assertEqual(set(self.owner.values()), {site["id"]})
+
+    def test_both_directions_between_two_gates_are_one_site(self):
+        self.assertEqual(self.one(both(10, 2, 3, (400, 500), (600, 500)))["gates"], [2, 3])
+
+    def test_a_site_away_from_every_street_has_no_gate(self):
+        self.assertEqual(self.one(both(10, 50, 51, (400, 900), (400, 950)))["gates"], [])
+        self.assertEqual(self.report["connected"], 0)
+
+    def test_private_roads_and_bus_lanes_are_no_sites(self):
+        lanes = both(10, 2, 20, (400, 500), (400, 560), role="restricted-access")
+        lanes += both(11, 3, 21, (600, 500), (600, 560), transit=True)
+        self.assertEqual(self.compile(lanes), [])
+
+    def test_site_ids_do_not_depend_on_the_lane_order(self):
+        lanes = DRIVEWAY + both(11, 20, 21, (400, 560), (400, 600))
+        self.assertEqual(self.one(lanes), self.one(lanes[::-1]))
+
+    def test_a_network_without_streets_or_lanes(self):
+        result, _ = compile_sites(BBOX, DRIVEWAY, [building("b", 410, 550, 10, 10)], parking())
+        self.assertEqual(result["sites"][0]["rule"], "buildings")
+        result, _ = compile_sites(BBOX, [], [building("b", 410, 550, 10, 10)], parking([lot(1, 0, 0, 9, 9)]))
+        self.assertEqual((result["sites"], result["report"]["parkingWithoutSite"]), ([], ["parking-osm-way-1"]))
+
+    # Rules
+
+    def test_mapped_capacity_takes_the_turnover_of_the_buildings(self):
+        site = self.one(buildings=[building("mall", 410, 540, 20, 20, "retail")],
+                        park=parking([lot(1, 390, 550, 20, 40, capacity=100)]))
+        self.assertEqual((site["rule"], site["status"], site["spaces"], site["arrivalsPerDay"]),
+                         ("parking-capacity", "Derived", 100, 350))
+
+    def test_parking_without_a_capacity_uses_its_area_and_storeys(self):
+        site = self.one(buildings=[building("offices", 410, 540, 20, 20, "office")],
+                        park=parking([lot(1, 390, 550, 20, 50, levels=2)]))
+        self.assertEqual((site["rule"], site["status"], site["spaces"], site["arrivalsPerDay"]),
+                         ("parking-area", "Estimated", 80, 136))
+        self.assertIn("areaPerSpaceM2", site["assumptions"])
+
+    def test_buildings_without_parking_are_reduced_and_say_so(self):
+        site = self.one(buildings=[building("flats", 410, 540, 20, 50, floors=5)])
+        self.assertEqual(site["rule"], "buildings")
+        self.assertAlmostEqual(site["floorAreaM2"], 5000, delta=20)
+        self.assertAlmostEqual(site["arrivalsPerDay"], 5000 / 100 * 1.4 * 0.15, delta=0.3)
+        self.assertEqual(site["assumptions"], ["noParkingFactor"])
+
+    def test_parking_of_unknown_size_lifts_the_reduction(self):
+        site = self.one(buildings=[building("flats", 410, 540, 20, 50, floors=5)], park=parking(points=[spot(9, 402, 555)]))
+        self.assertAlmostEqual(site["arrivalsPerDay"], 70, delta=0.3)
+        self.assertEqual(site["assumptions"], [])
+
+    def test_overstated_floor_area_is_capped(self):
+        site = self.one(buildings=[building("tower", 410, 540, 150, 170, "retail", floors=26)])
+        self.assertEqual((site["arrivalsPerDay"], site["capped"]), (300, True))
+        self.assertEqual(self.report["capped"], 1)
+
+    def test_nothing_known_is_close_to_zero(self):
+        site = self.one()
+        self.assertEqual((site["rule"], site["status"], site["arrivalsPerDay"]), ("fallback", "Synthetic", 1))
+
+    def test_emergency_access_gets_no_cars(self):
+        site = self.one(buildings=[building("flats", 410, 540, 20, 50)], services={10: "emergency_access"})
+        self.assertEqual((site["rule"], site["arrivalsPerDay"]), ("emergency", 0))
+
+    def test_city_number_wins_and_names_its_source(self):
+        row = dict(way=10, arrivals_per_day=60, uses={"hotel": 1}, source="A count")
+        site = self.one(park=parking([lot(1, 390, 550, 20, 40, capacity=100)]), settings=dict(sites=[row]))
+        self.assertEqual((site["rule"], site["status"], site["arrivalsPerDay"], site["uses"], site["source"]),
+                         ("city", "City", 60, {"hotel": 1}, "A count"))
+
+    # What belongs to a site
+
+    def test_a_building_nearer_to_the_street_is_no_destination(self):
+        self.assertEqual(self.one(buildings=[building("front", 420, 505, 20, 10)])["rule"], "fallback")
+
+    def test_a_garage_entrance_takes_the_use_of_the_building_above(self):
+        mall = building("mall", 420, 505, 100, 100, "retail")
+        site = self.one(buildings=[mall], park=parking(entrances=[spot(20, 400, 560, capacity=800)]))
+        self.assertEqual((site["arrivalsPerDay"], site["uses"], site["assumptions"]), (2800, {"shop": 1}, ["use-of-neighbours"]))
+
+    def test_doors_of_one_garage_and_a_mapped_lot_count_once(self):
+        doors = [spot(8, 401, 555, capacity=50), spot(9, 401, 558, capacity=50)]
+        self.assertEqual(self.one(park=parking(entrances=doors))["spaces"], 50)
+        self.assertEqual(self.one(park=parking([lot(1, 395, 550, 20, 20, capacity=48)], entrances=doors))["spaces"], 48)
+        site = self.one(park=parking([lot(1, 395, 550, 20, 20)], entrances=doors))
+        self.assertEqual((site["spaces"], site["rule"]), (50, "parking-capacity"))
+
+    def test_kerbside_parking_and_a_distant_lot_have_no_site(self):
+        park = parking([lot(1, 395, 510, 10, 30, form="street_side", capacity=9), lot(2, 700, 700, 20, 20, capacity=9)])
+        self.assertEqual(self.one(park=park)["rule"], "fallback")
+        self.assertEqual(self.report["parkingWithoutSite"], ["parking-osm-way-2"])
+
+    def test_tags_describe_a_plain_building(self):
+        plain = building("plain", 410, 540, 20, 50, "unknown")
+        for tags, use in (({"tourism": "hotel"}, "hotel"), ({"amenity": "school"}, "school"), ({"amenity": "clinic"}, "care"),
+                          ({"shop": "supermarket"}, "shop"), ({"office": "company"}, "work")):
+            self.assertEqual(self.one(buildings=[plain], tags={"plain": tags})["uses"], {use: 1}, tags)
+        site = self.one(buildings=[plain])
+        self.assertEqual(site["uses"], {"housing": 1})
+        self.assertIn("unknown-building-as-housing", site["assumptions"])
+
+    def test_sheds_and_garages_are_no_destination(self):
+        rows = [building("shed", 410, 550, 5, 5, "unknown"), building("garage", 410, 540, 20, 5, "service")]
+        self.assertEqual(self.one(buildings=rows)["rule"], "fallback")
+
+    # Settings
+
+    def test_every_default_names_its_status_and_basis(self):
+        model = load_defaults({})
+        for row in [*model["rates"].values(), *model["values"].values()]:
+            self.assertIn(row["status"], {"Derived", "Estimated", "Synthetic"})
+            self.assertTrue(row["basis"])
+        self.assertIn("Guess", model["values"]["noParkingFactor"]["basis"])
+
+    def test_city_replaces_a_guess(self):
+        settings = dict(defaults=dict(values=dict(noParkingFactor=0.3), rates=dict(housing=dict(per100M2=2))))
+        site = self.one(buildings=[building("flats", 410, 540, 20, 50)], settings=settings)
+        self.assertAlmostEqual(site["arrivalsPerDay"], 6, delta=0.1)
+        model = load_defaults(settings)
+        self.assertEqual((model["values"]["noParkingFactor"]["status"], model["rates"]["housing"]["status"]), ("City", "City"))
+
+    def test_mistakes_in_the_profile_stop_the_build(self):
+        row = dict(way=10, arrivals_per_day=5, source="A count")
+        for settings, message in (
+            (dict(default={}), "unknown keys"),
+            (dict(defaults=dict(values=dict(noParking=1))), "unknown key"),
+            (dict(defaults=dict(values=dict(areaPerSpaceM2=0))), "positive"),
+            (dict(defaults=dict(rates=dict(mall={}))), "not a known use"),
+            (dict(sites=[dict(row, way=99)]), "belongs to 0 sites"),
+            (dict(sites=[dict(row, source="")]), "needs a source"),
+            (dict(sites=[dict(row, arrivals_per_day=-1)]), "non-negative"),
+            (dict(sites=[row, row]), "two entries"),
+        ):
+            with self.assertRaisesRegex(ValueError, message):
+                self.compile(settings=settings)
+
+
+class PipelineTests(unittest.TestCase):
+    def test_sites_from_an_extract(self):
+        """A street with a hotel drive, an emergency access and a garage door, from OSM tags to the lane network."""
+        osm = Extract()
+        west, a, b, c, east = (osm.node(x, 50) for x in (5, 30, 50, 70, 95))
+        ends = [osm.node(30, 60), osm.node(50, 60), osm.node(70, 60, 77, amenity="parking_entrance", capacity="40")]
+
+        def way(key, refs, **tags):
+            nds = "".join(f'<nd ref="{r}"/>' for r in refs)
+            osm.ways.append(f'<way id="{key}">{nds}{Extract.tags(tags)}</way>')
+
+        way(1, [west, a, b, c, east], highway="tertiary")
+        way(10, [a, ends[0]], highway="service", service="driveway")
+        way(11, [b, ends[1]], highway="service", service="emergency_access")
+        way(12, [c, ends[2]], highway="service")
+        osm.square(20, 31, 58, 4, {"building": "yes", "tourism": "hotel", "building:levels": "4"})
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "area.osm").write_text(osm.text())
+            config = dict(id="toy", bbox=[5.0, 53.0, 5.01, 53.01], osm_file="area.osm", traffic=True, access_sites=True,
+                          source=dict(name="Test", url="urn:test", license="GPL-3.0-or-later", status="Synthetic"),
+                          _directory=folder)
+            state = {}
+            AREA.run(BuildContext(config, Path(folder) / "cache", offline=True), state,
+                     only={"geography", "buildings", "traffic", "parking", "access-sites"})
+        network = state["_lanes"]
+        sites = {s["ways"][0]: s for s in network["accessSites"]["sites"]}
+        self.assertEqual({way: s["rule"] for way, s in sites.items()},
+                         {10: "buildings", 11: "emergency", 12: "parking-capacity"})
+        self.assertEqual((sites[10]["uses"], sites[12]["spaces"]), ({"hotel": 1}, 40))
+        self.assertEqual({l["way"]: l.get("site") for l in network["lanes"]},
+                         {1: None, **{way: s["id"] for way, s in sites.items()}})
+
+    def test_access_sites_needs_the_lane_network(self):
+        with tempfile.TemporaryDirectory() as folder:
+            context = BuildContext(dict(id="toy", bbox=BBOX, access_sites=True, _directory=folder), Path(folder) / "cache")
+            with self.assertRaisesRegex(ValueError, "traffic"):
+                AREA.run(context, {}, only={"access-sites"})
+
+
+if __name__ == "__main__":
+    unittest.main()

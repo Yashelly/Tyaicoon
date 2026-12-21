@@ -211,6 +211,11 @@ def _build_locked(args, config, directory):
         print(f"Parking: {report['lots']} lots, {report['points']} points, {report['entrances']} entrances; "
               f"{report['with_capacity']} with a capacity, {len(report['unreadable_capacity'])} unreadable, "
               f"{len(report['incomplete_relations'])} incomplete relations")
+    if lanes and (access := lanes.get("accessSites")):
+        report = access["report"]
+        rules = ", ".join(f"{rule} {count}" for rule, count in report["byRule"].items())
+        print(f"Minor roads: {report['sites']} sites, {report['connected']} connected to a street ({rules}); "
+              f"{report['capped']} capped, {len(report['parkingWithoutSite'])} car parks without a site")
     if lights := scene["metrics"].get("airfield_lights"):
         kinds = ", ".join(f"{kind} {count}" for kind, count in lights["byKind"].items())
         statuses = ", ".join(f"{count} {status}" for status, count in lights["byStatus"].items())

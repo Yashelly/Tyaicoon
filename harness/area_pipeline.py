@@ -225,3 +225,15 @@ def parking(context, slots, args):
         from .parking import area_parking
 
         slots["_parking"] = area_parking(context)
+
+
+@stage("access-sites", version=1, reads=("geography", "buildings", "_lanes", "_parking"), writes=("_lanes",))
+def access_sites(context, slots, args):
+    if context.config.get("access_sites", False):
+        from .access_sites import area_sites
+
+        if "_lanes" not in slots:
+            raise ValueError("access_sites needs traffic: true, which builds the lane network")
+        slots["_lanes"] = area_sites(
+            context, slots["geography"], slots["buildings"], slots["_lanes"], slots["_parking"]
+        )
