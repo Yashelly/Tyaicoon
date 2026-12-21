@@ -39,7 +39,7 @@ class LindenRow(unittest.TestCase):
 
     def test_the_car_parks_are_busy_and_the_driveways_quiet(self):
         order = sorted(self.sites, key=lambda way: -self.sites[way]["arrivalsPerDay"])
-        self.assertEqual(order, [SHOP, GARAGE, OFFICE, COURTYARD, HOTEL, DEAD_END, EMERGENCY])
+        self.assertEqual(order, [SHOP, GARAGE, OFFICE, HOTEL, COURTYARD, DEAD_END, EMERGENCY])
         self.assertEqual(self.sites[OFFICE]["arrivalsPerDay"], 102)
         self.assertLess(self.sites[DEAD_END]["arrivalsPerDay"], 2)
 
@@ -53,9 +53,9 @@ class LindenRow(unittest.TestCase):
             self.assertEqual("site" in lane, lane["trafficRole"] == "local-access", lane["id"])
             self.assertTrue(lane.get("site") is None or lane["site"] in ids)
 
-    def test_the_review_starts_with_the_dead_end_and_the_guesses(self):
-        self.assertEqual([(s["review"], s["ways"][0]) for s in review(self.network)["sites"][:3]],
-                         [("fallback", DEAD_END), ("guess", COURTYARD), ("guess", HOTEL)])
+    def test_the_review_starts_with_the_dead_end_and_the_guess(self):
+        self.assertEqual([(s["review"], s["ways"][0]) for s in review(self.network)["sites"][:2]],
+                         [("fallback", DEAD_END), ("guess", COURTYARD)])
 
     def test_the_district_is_the_same_without_the_option(self):
         config = json.loads(PROFILE.read_text()) | {"_directory": str(PROFILE.parent)}

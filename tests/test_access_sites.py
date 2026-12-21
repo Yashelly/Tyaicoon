@@ -118,6 +118,23 @@ class AccessSiteTests(unittest.TestCase):
         self.assertAlmostEqual(site["arrivalsPerDay"], 5000 / 100 * 1.4 * 0.15, delta=0.3)
         self.assertEqual(site["assumptions"], ["noParkingFactor"])
 
+    def test_a_hotel_is_not_reduced_but_the_flats_beside_it_are(self):
+        hotel, flats = building("hotel", 410, 540, 20, 50, "hotel", floors=5), building("flats", 370, 540, 20, 50, floors=5)
+        site = self.one(buildings=[hotel])
+        self.assertAlmostEqual(site["arrivalsPerDay"], 50, delta=0.3)
+        self.assertEqual(site["assumptions"], [])
+        site = self.one(buildings=[hotel, flats])
+        self.assertAlmostEqual(site["arrivalsPerDay"], 50 + 70 * 0.15, delta=0.4)
+        self.assertEqual(site["assumptions"], ["noParkingFactor"])
+
+    def test_a_small_car_park_does_not_make_a_hotel_quieter(self):
+        hotel = building("hotel", 410, 540, 20, 50, "hotel", floors=5)
+        site = self.one(buildings=[hotel], park=parking([lot(1, 390, 550, 15, 20, capacity=4)]))
+        self.assertAlmostEqual(site["arrivalsPerDay"], 50, delta=0.3)
+        self.assertEqual((site["rule"], site["assumptions"]), ("parking-capacity", ["drop-off-by-floor-area"]))
+        site = self.one(buildings=[hotel], park=parking([lot(1, 390, 550, 15, 20, capacity=100)]))
+        self.assertEqual((site["arrivalsPerDay"], site["assumptions"]), (150, []))
+
     def test_parking_of_unknown_size_lifts_the_reduction(self):
         site = self.one(buildings=[building("flats", 410, 540, 20, 50, floors=5)], park=parking(points=[spot(9, 402, 555)]))
         self.assertAlmostEqual(site["arrivalsPerDay"], 70, delta=0.3)
@@ -181,6 +198,21 @@ class AccessSiteTests(unittest.TestCase):
         site = self.one(buildings=[plain])
         self.assertEqual(site["uses"], {"housing": 1})
         self.assertIn("unknown-building-as-housing", site["assumptions"])
+
+    def test_building_types_outside_the_shared_vocabulary(self):
+        for kind, use in (("commercial", "work"), ("museum", "public"), ("apartments", "housing"), ("yes", "housing")):
+            site = self.one(buildings=[building("b", 410, 540, 20, 50, "unknown", building_type=kind)])
+            self.assertEqual(site["uses"], {use: 1}, kind)
+            self.assertEqual("unknown-building-as-housing" in site["assumptions"], kind == "yes", kind)
+        for kind in ("outbuilding", "farm_auxiliary", "ruins"):
+            rows = [building("b", 410, 540, 20, 50, "unknown", building_type=kind)]
+            self.assertEqual(self.one(buildings=rows)["rule"], "fallback", kind)
+
+    def test_a_car_park_behind_the_end_of_a_drive(self):
+        behind = lot(1, 390, 585, 20, 20, capacity=9)
+        self.assertEqual(self.one(park=parking([behind]))["spaces"], 9)
+        nearer_street = lot(1, 430, 520, 20, 10, capacity=9)
+        self.assertEqual(self.one(park=parking([nearer_street]))["rule"], "fallback")
 
     def test_sheds_and_garages_are_no_destination(self):
         rows = [building("shed", 410, 550, 5, 5, "unknown"), building("garage", 410, 540, 20, 5, "service")]

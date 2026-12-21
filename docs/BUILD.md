@@ -487,7 +487,7 @@ Run `./city minor-roads <area>` to review them. Sites where nothing is known com
 ./city minor-roads linden-row
 ```
 
-The [default rates](../harness/access_demand.json) are generic and name their basis. Some are guesses without a source, such as `noParkingFactor`, the 15% used for buildings with no mapped parking. Replace the object's values for a city, and state a known number for a road by its OSM way:
+The [default rates](../harness/access_demand.json) are generic and name their basis. Some are guesses without a source, such as `noParkingFactor`, the 15% used for buildings with no mapped parking. Hotels are not reduced, because taxis stop at the door. Replace the object's values for a city, and state a known number for a road by its OSM way:
 
 ```json
 "access_sites": {

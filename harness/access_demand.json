@@ -16,7 +16,7 @@
     "public": {"perSpace": 2.0, "per100M2": 1.0, "status": "Synthetic", "basis": "No source found"}
   },
   "values": {
-    "noParkingFactor": {"value": 0.15, "status": "Synthetic", "basis": "Guess: share of the floor-area rate that drives in where no parking is mapped"},
+    "noParkingFactor": {"value": 0.15, "status": "Synthetic", "basis": "Guess: share of the floor-area rate that drives in where no parking is mapped. Hotels are not reduced"},
     "buildingsCapPerDay": {"value": 300, "status": "Synthetic", "basis": "Guess: limit for a site known only by its buildings, whose floor area can be overstated"},
     "fallbackPerDay": {"value": 1, "status": "Synthetic", "basis": "Close to zero, with an occasional car where the map is incomplete"},
     "areaPerSpaceM2": {"value": 25, "status": "Estimated", "basis": "Common gross area of a space with its share of the aisle"},

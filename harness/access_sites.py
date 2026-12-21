@@ -9,7 +9,9 @@ arrivals of an average day:
 1. `city`: the area profile states the number.
 2. `parking-capacity`: mapped spaces × the daily turnover of the use.
 3. `parking-area`: some spaces had to be estimated from the footprint of a car park.
-4. `buildings`: floor area × the rate of the use. Reduced where no parking is mapped, and capped.
+4. `buildings`: floor area × the rate of the use. Reduced where no parking is mapped, and capped. A hotel is not
+   reduced: its taxis and coaches stop at the door and need no car park. For the same reason a hotel with a small
+   car park gets no fewer than its floor area gives.
 5. `fallback`: nothing is known.
 
 An emergency access gets none. The rates and guesses live in access_demand.json. Each site lists the assumptions
@@ -27,6 +29,7 @@ from shapely.geometry import shape
 
 from .buildings import projection
 from .context import ROOT
+from .osm_activity import USE_FOR
 
 DEFAULTS = ROOT / "harness/access_demand.json"
 USES = ("housing", "work", "shop", "hotel", "school", "care", "public")
@@ -43,8 +46,20 @@ FOR_BUILDING = {
 SCHOOLS = {"school", "kindergarten", "college", "university"}
 CARE = {"hospital", "clinic"}
 HOTELS = {"hotel", "hostel", "guest_house"}
+# Building types the shared vocabulary (osm_activity.USES) leaves unknown.
+PUBLIC_TYPES = set(
+    "palace museum theatre cinema library monastery convent religious presbytery synagogue mosque temple shrine "
+    "transportation train_station sports_hall sports_centre stadium hall pavilion fire_station".split()
+)
+NO_DESTINATION = set(
+    "outbuilding farm_auxiliary allotment_house summer_house greenhouse garbage_shed hut barn stable silo container "
+    "storage_tank elevator_housing toilets guardhouse gatehouse corridor bridge boat aviary belfry tower plinth "
+    "ruins construction demolished parking".split()
+)
+DROP_OFF_USES = {"hotel"}  # guests arrive by car whether or not there is a car park
 STREET_FORMS = {"street_side", "lane", "on_kerb", "half_on_kerb", "shoulder", "layby"}  # reached from the street itself
-LOT_REACH_M = 15  # a car park from the lane that serves it
+LOT_REACH_M = 15  # a car park from the lane that serves it, even with a street nearby
+FAR_LOT_REACH_M = 40  # and as far as this where no street is as near
 BUILDING_REACH_M = 40  # a building from the lane that serves it
 NEIGHBOUR_REACH_M = 50  # buildings that lend their use to a car park whose own site has none
 SAME_LOT_M = 10  # an entrance this close to a mapped lot leads to that lot
@@ -80,16 +95,19 @@ def load_defaults(settings):
 
 def building_use(props, tags):
     """Weights by demand use, or None for an outbuilding. `unknown` is a building nothing describes."""
-    kind = {props.get("building_type"), tags.get("building:use")}
+    kinds = {props.get("building_type"), tags.get("building:use"), tags.get("amenity")}
     if tags.get("tourism") in HOTELS:
         return {"hotel": 1}
-    if (kind | {tags.get("amenity")}) & SCHOOLS:
+    if kinds & SCHOOLS:
         return {"school": 1}
-    if (kind | {tags.get("amenity")}) & CARE:
+    if kinds & CARE:
         return {"care": 1}
     use = props.get("use")
-    if use == "service" or props.get("building_type") == "parking":
+    kind = props.get("building_type")
+    if use == "service" or kind in NO_DESTINATION:
         return None
+    if use not in FOR_BUILDING:
+        use = "public" if kind in PUBLIC_TYPES else "office" if kind == "commercial" else USE_FOR.get(kind)
     if use in FOR_BUILDING:
         return FOR_BUILDING[use]
     for key, name in (("shop", "shop"), ("office", "work")):
@@ -202,8 +220,10 @@ def compile_sites(bbox, lanes, buildings, parking, *, services=None, tags=None, 
         owner = by_node.get(int(node)) if node.isdigit() else None
         if owner is None and inside:
             owner = min(inside, key=lambda s: (-round(inside[s], 3), s))
-        if owner is None and (near := nearest_site(geometry, LOT_REACH_M)):
-            owner = near[1]
+        if owner is None and (near := nearest_site(geometry, FAR_LOT_REACH_M)):
+            street = nearest_street(geometry, FAR_LOT_REACH_M)
+            if near[0] <= LOT_REACH_M or not street or near[0] < street[0]:
+                owner = near[1]
         if owner is None:
             unserved.append(record["id"])
         else:
@@ -315,17 +335,25 @@ def compile_sites(bbox, lanes, buildings, parking, *, services=None, tags=None, 
                 uses = {"public": 1.0}
                 assumptions.add("unknown-use-as-public")
             rule, status = ("parking-area", "Estimated") if guessed else ("parking-capacity", "Derived")
-            arrivals = spaces * sum(share * rates[use]["perSpace"] for use, share in uses.items())
+            by_space = {use: spaces * share * rates[use]["perSpace"] for use, share in uses.items()}
+            if "use-of-neighbours" not in assumptions:
+                for use in DROP_OFF_USES & set(uses) & set(area):
+                    at_the_door = area[use] / 100 * rates[use]["per100M2"]
+                    if at_the_door > by_space[use]:
+                        by_space[use] = at_the_door
+                        assumptions.add("drop-off-by-floor-area")
+            arrivals = sum(by_space.values())
             if guessed:
                 assumptions.add("areaPerSpaceM2")
             if assumptions and status == "Derived":
                 status = "Estimated"
         elif area:
             rule, status = "buildings", "Estimated"
-            arrivals = sum(m2 / 100 * rates[use]["per100M2"] for use, m2 in area.items())
-            if not unsized:
-                arrivals *= values["noParkingFactor"]
+            by_rate = {use: m2 / 100 * rates[use]["per100M2"] for use, m2 in area.items()}
+            if not unsized and set(area) - DROP_OFF_USES:
+                by_rate = {use: n if use in DROP_OFF_USES else n * values["noParkingFactor"] for use, n in by_rate.items()}
                 assumptions.add("noParkingFactor")
+            arrivals = sum(by_rate.values())
             if arrivals > values["buildingsCapPerDay"]:
                 arrivals, capped = values["buildingsCapPerDay"], True
                 assumptions.add("buildingsCapPerDay")
