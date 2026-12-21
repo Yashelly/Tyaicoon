@@ -1108,14 +1108,22 @@ def export(
         from .airfield_network import join_blocks
 
         network = join_blocks([source.scene.get("airfield_network") for source in sources], origin)
-    object_rows, object_meta = {}, None
+    object_rows, object_meta, object_services = {}, None, []
     for source in sources:
         layer = source.scene.get("airfield_objects")
         if not layer:
             continue
-        object_meta = object_meta or {k: v for k, v in layer.items() if k != "rows"}
+        object_meta = object_meta or {k: v for k, v in layer.items() if k not in ("rows", "service")}
+        if layer.get("service"):
+            object_services.append(layer["service"])
         for row in layer["rows"]:
             object_rows.setdefault(row[0], row)
+    if object_services:
+        # The stand service table (airfield_service.py) is small (a few hundred bytes a stand) and the game reads it whole:
+        # it is never split by tile. The tables of windows that overlap merge into one.
+        from .airfield_service import merge_service
+
+        object_meta["service"] = object_services[0] if len(object_services) == 1 else merge_service(object_services)
     object_far_rows, object_far_report = [], []
     if object_rows:
         # The same for the objects (airfield_objects.py): one row per object across windows, a far set per airfield with the
@@ -1837,7 +1845,7 @@ GLOBAL_REASONS = {
     "airfield_lights": "the legend of the tiled light rows (columns, kinds, colours, statuses) and their count; the "
     "rows are tiled",
     "airfield_objects": "the legend of the tiled object rows (columns, kinds, parameters, statuses), their count and the far "
-    "set of each airfield (towers and masts); the other rows are tiled",
+    "set of each airfield (towers and masts), and the stand service table of each airfield, whole; the other rows are tiled",
     "airfield_network": "the taxi graph, runway ends, stands, holding positions and exits of each airfield, one bounded block "
     "per airfield in the city frame (docs/SCENES.md): needed whole by the planner of the flights, whichever tiles are loaded",
     "fountains": "mapped fountain basins and jets; kept whole in the city manifest",
