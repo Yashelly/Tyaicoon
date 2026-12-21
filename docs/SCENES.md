@@ -136,3 +136,7 @@ Reading it: the nodes are `(0, 0)`, `(271.25, 0)`, `(300.0, -28.75)` and so on (
 ## Optional boarding index
 
 The JSON file referenced by `liveTransit.file` may include `platformStops`, a dictionary from point feature ID to a string key in the same timetable's `stops` dictionary. A producer can supply this for an existing tiled city without repacking its geometry. Each dated service owns its mapping. The link affects the service digest and dependent traffic assets. For example, `{"platformStops":{"pier-east":"east-1"}}` assigns the eastbound board to one point. An empty index means no confirmed links. Omission retains legacy matching. See [platform identity](LIVE_TRANSIT.md#platform-identity-and-clearance-checks) for selection and QA.
+
+### Presentation credits
+
+Version 1 credit profiles accept either the legacy ordered `cards` or a `groups` object for people, tools, data and thanks. Both use the same role, name and optional public link rows. The scene retains the editorial profile. The viewer build supplies the engine and public city contributors separately. See [presentation](PRESENTATION.md#credit-people-and-sources).
