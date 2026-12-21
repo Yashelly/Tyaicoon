@@ -353,7 +353,7 @@ function snowDetails(report) {
 // on time, also without a city clock or between polls. An unreachable provider keeps the last report, whose fields
 // carry their own validity. Only the snow is drawn for now. Returns {started, report, stop}.
 export function followWeatherReports({settings, params, clock = null, fetch = globalThis.fetch,
-  now = () => Date.now() / 1000, timers = globalThis, events = globalThis.document, base} = {}) {
+  now = () => Date.now() / 1000, timers = globalThis, events = globalThis.document, base = globalThis.location?.href} = {}) {
   if (!settings || !liveSnowWanted(params)) return null;
   const provider = reportProviders[settings.provider];
   let answer = null, shown = false, timer = null, expiry = null, stopped = false;
