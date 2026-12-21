@@ -28,7 +28,9 @@ function harness(body, {live = true, at = observed + hour} = {}) {
     timers: {setTimeout: (f, ms) => timers.push([f, ms]), clearTimeout: () => {}},
     events,
   });
-  return {run, feed, asked, timers, tick: () => events.dispatchEvent(new Event('city-time-change'))};
+  // The poll timers, apart from the reading's own expiry timers (`timers` holds both).
+  const polls = () => timers.filter(([f]) => f.name === 'poll');
+  return {run, feed, asked, timers, polls, tick: () => events.dispatchEvent(new Event('city-time-change'))};
 }
 
 test('settings come from the experience block, and the request names the stations in order', () => {
@@ -65,10 +67,10 @@ test('a reading is valid for its window from the observation time', () => {
 
 test('a live reading replaces the calendar while it is valid and the clock is live', async () => {
   setDefaultWeather({snow: 0.8}, {replaceReport: true});
-  const {run, feed, asked, timers, tick} = harness(answer(clear));
+  const {run, feed, asked, polls, tick} = harness(answer(clear));
   await feed.started;
   assert.equal(asked[0], 'https://city.test/api/snow?stations=00101%2C00102&hours=24');
-  assert.equal(timers[0][1], 1800 * 1000);
+  assert.equal(polls()[0][1], 1800 * 1000);
   // A fresh explicit zero clears the calendar's deep snow.
   assert.equal(weather.snow, 0);
   assert.equal(weatherReport().station, '00101');
@@ -93,21 +95,21 @@ test('a live reading replaces the calendar while it is valid and the clock is li
 
 test('an unreachable feed keeps the last reading until it is stale, and no reading leaves the calendar', async () => {
   setDefaultWeather({snow: 0.1}, {replaceReport: true});
-  const {run, feed, timers, tick} = harness(answer(snowy));
+  const {run, feed, polls, tick} = harness(answer(snowy));
   await feed.started;
   assert.equal(weather.snow, 1);
   run.body = new Error('offline');
   const warn = console.warn;
   console.warn = () => {};
-  await timers[0][0]();
+  await polls()[0][0]();
   console.warn = warn;
   assert.equal(weather.snow, 1);
   run.body = answer(null);
-  await timers[1][0]();
+  await polls()[1][0]();
   assert.equal(weather.snow, 0.1);
   // A season change ends a report; the next city time puts it back.
   run.body = answer(snowy);
-  await timers[2][0]();
+  await polls()[2][0]();
   setDefaultWeather({snow: 0.3}, {replaceReport: true});
   assert.equal(weather.snow, 0.3);
   tick();
@@ -115,6 +117,59 @@ test('an unreachable feed keeps the last reading until it is stale, and no readi
   // Stopping returns to the calendar.
   feed.stop();
   assert.equal(weather.snow, 0.3);
+});
+
+test('an incomplete answer without a reading keeps a reading that is still valid', async () => {
+  // Review case: at 05:45 UTC the edge adapter ran out of requests before yesterday's 06 UTC report.
+  setDefaultWeather({snow: 0.2}, {replaceReport: true});
+  const {run, feed, polls} = harness(answer(snowy), {at: observed + 23 * hour});
+  await feed.started;
+  assert.equal(weather.snow, 1);
+  run.now = observed + 23.75 * hour;
+  run.body = {...answer(null), complete: false};
+  await polls()[0][0]();
+  assert.equal(weather.snow, 1);
+  assert.equal(feed.reading().depth, 24);
+  // A complete answer without a reading ends it.
+  run.body = {...answer(null), complete: true};
+  await polls()[1][0]();
+  assert.equal(weather.snow, 0.2);
+  // A fresh explicit zero in an incomplete answer takes effect at once.
+  run.body = answer({...snowy, time: observed + 18 * hour});
+  await polls()[2][0]();
+  assert.equal(weather.snow, 1);
+  run.body = {...answer({...clear, time: observed + 23 * hour}), complete: false};
+  await polls()[3][0]();
+  assert.equal(weather.snow, 0);
+  assert.equal(weatherReport().station, '00101');
+  feed.stop();
+});
+
+test('without a city clock the reading expires on its own timer, not at the next poll', async () => {
+  // Review case: clock null, hours 1, interval a day.
+  setDefaultWeather({snow: 0.4}, {replaceReport: true});
+  const short = snowSettings({weather: {snow: {...experience.weather.snow, hours: 1, interval: 86400}}});
+  const timers = [];
+  let time = observed + 0.25 * hour;
+  const feed = followSnowReports({settings: short, params: new URLSearchParams(), clock: null,
+    base: 'https://city.test/game/', now: () => time,
+    fetch: async () => ({ok: true, json: async () => answer(snowy)}),
+    timers: {setTimeout: (f, ms) => timers.push([f, ms]) - 1, clearTimeout: id => { if (id != null) timers[id] = null; }},
+    events: null});
+  await feed.started;
+  assert.equal(weather.snow, 1);
+  const pending = timers.filter(Boolean);
+  const expire = pending.find(([f]) => f.name === 'expire');
+  assert.equal(pending.find(([f]) => f.name === 'poll')[1], 86400 * 1000);
+  assert.equal(expire[1], 0.75 * hour * 1000);
+  time = observed + hour;
+  expire[0]();
+  assert.equal(feed.reading(), null);
+  assert.equal(weather.snow, 0.4);
+  assert.equal(weatherReport(), null);
+  // No new expiry is scheduled without a reading.
+  assert.equal(timers.filter(t => t?.[0].name === 'expire').length, 1);
+  feed.stop();
 });
 
 test('a host report without details and clearWeather', () => {

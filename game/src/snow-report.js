@@ -98,15 +98,24 @@ export function validReading(answer, settings, now) {
   return reading;
 }
 
-// Poll the provider every `interval` seconds and apply the reading whenever the city time changes. `clock` is the
-// city clock (city-clock.js), or null for a scene without one. Returns {started, reading, stop}.
+// The longest delay a browser timer keeps (about 24.8 days); a longer wait is taken in steps.
+const LONGEST_TIMER = 2 ** 31 - 1;
+
+// Poll the provider every `interval` seconds and apply the reading whenever the city time changes, and when the
+// reading expires (its own timer, so a scene without a city clock or with a long interval goes back to the calendar
+// on time). `clock` is the city clock (city-clock.js), or null for a scene without one. An answer that says it is
+// incomplete (`complete: false`, the edge adapter ran out of requests) and has no reading does not end a reading that
+// is still valid; any reading, a fresh explicit zero included, takes effect at once. Returns {started, reading, stop}.
 export function followSnowReports({settings, params, clock = null, fetch = globalThis.fetch,
   now = () => Date.now() / 1000, timers = globalThis, events = globalThis.document, base} = {}) {
   if (!settings || !liveSnowWanted(params)) return null;
-  let answer = null, shown = false, timer = null, stopped = false;
+  let answer = null, shown = false, timer = null, expiry = null, stopped = false;
   const reading = () => validReading(answer, settings, now());
   function apply() {
-    const usable = clock?.live !== false ? reading() : null;
+    timers.clearTimeout(expiry);
+    expiry = null;
+    const current = reading();
+    const usable = clock?.live !== false ? current : null;
     if (usable) {
       setWeather({snow: usable.cover}, {live: true, ...usable});
       shown = true;
@@ -114,12 +123,21 @@ export function followSnowReports({settings, params, clock = null, fetch = globa
       clearWeather();
       shown = false;
     }
+    if (current && !stopped) {
+      const wait = Math.max(0, (current.time + settings.hours * 3600 - now()) * 1000);
+      expiry = timers.setTimeout(function expire() {
+        expiry = null;
+        apply();
+      }, Math.min(Math.ceil(wait), LONGEST_TIMER));
+    }
   }
   async function poll() {
     try {
       const response = await fetch(snowRequest(settings, base));
       if (!response.ok) throw Error(`snow provider ${response.status}`);
-      answer = await response.json();
+      const next = await response.json();
+      const partial = next?.complete === false && !validReading(next, settings, now());
+      if (!(partial && reading())) answer = next;
     } catch (error) {
       // Keep the last answer: its reading carries its own validity.
       console.warn('Snow report unavailable:', error?.message ?? error);
@@ -136,6 +154,7 @@ export function followSnowReports({settings, params, clock = null, fetch = globa
     stop() {
       stopped = true;
       timers.clearTimeout(timer);
+      timers.clearTimeout(expiry);
       events?.removeEventListener('city-time-change', apply);
       if (shown) clearWeather();
       shown = false;

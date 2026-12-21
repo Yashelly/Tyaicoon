@@ -101,16 +101,23 @@ export function parseBulletins(text, received, source = '') {
   return reports;
 }
 
-// The reading for an ordered list of stations, from reports that may come from several files. Each station's newest
-// report about snow within the window counts (a correction, received later, wins over the report it corrects).
+// The reading for an ordered list of stations, from reports that may come from several files. A station's reports of
+// one observation time are first resolved to the one received last, as a correction (CCx, RRx in a later file)
+// replaces the report it corrects, also when it withdraws what that report said about snow. Then the station's newest
+// observation that still says something about snow within the window counts.
 export function chooseReading(reports, stations, {now, hours}) {
   const since = now - hours * 3600;
   const statuses = [];
   let reading = null;
   for (const station of stations) {
     const own = reports.filter(r => r.station === station);
-    const fresh = own.filter(r => r.time > since && r.time <= now + 3600);
-    const told = fresh.filter(r => r.snow).sort((a, b) => b.time - a.time || b.received - a.received)[0];
+    const latest = new Map();
+    for (const r of own) {
+      if (!(r.time > since && r.time <= now + 3600)) continue;
+      if (!latest.has(r.time) || r.received >= latest.get(r.time).received) latest.set(r.time, r);
+    }
+    const fresh = [...latest.values()];
+    const told = fresh.filter(r => r.snow).sort((a, b) => b.time - a.time)[0];
     if (told) {
       statuses.push({station, status: told.snow.state, time: told.time});
       reading ??= {station, time: told.time, ...told.snow, source: told.source};
@@ -136,16 +143,25 @@ export function bulletinFiles(listing, {now, hours, terms, slot}) {
   }).sort((a, b) => b.time - a.time);
 }
 
-// Read the files newest first until the first station's newest report about snow is known (no older file can hold a
-// newer observation), or every file has been read, or `maxFiles` were read (complete: false).
+// The order in which files are read: those of the first `early` minutes after each term (where most reports of the
+// term arrive) newest first, then the rest of the slots newest first. So a station that reports once a day still has
+// its report read within the budget when that report is nearly a whole window old.
+export function readingOrder(files, {terms = [0, 6, 12, 18], early = 20} = {}) {
+  const first = ({time}) => terms.some(term => (Math.floor(time / 60) % 1440 - term * 60 + 1440) % 1440 <= early);
+  return [...files.filter(first), ...files.filter(file => !first(file))];
+}
+
+// Read the files until the first station's newest report about snow is known (a file older than it cannot hold a
+// newer observation and is passed over), or every file has been read, or `maxFiles` were read (complete: false).
 // `get(url)` returns the text of a URL.
-export async function readSynop({stations, hours, now, get, feed = FEED, terms = [0, 6, 12, 18], slot = 60, maxFiles = 40}) {
-  const files = bulletinFiles(await get(feed), {now, hours, terms, slot});
+export async function readSynop({stations, hours, now, get, feed = FEED, terms = [0, 6, 12, 18], slot = 60, maxFiles = 40,
+  early = 20}) {
+  const files = readingOrder(bulletinFiles(await get(feed), {now, hours, terms, slot}), {terms, early});
   const reports = [];
   let read = 0, complete = true;
   for (const file of files) {
     const first = chooseReading(reports, stations.slice(0, 1), {now, hours}).reading;
-    if (first && first.time >= file.time) break;
+    if (first && first.time >= file.time) continue;
     if (read >= maxFiles) {
       complete = false;
       break;

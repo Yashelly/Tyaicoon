@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {bulletinFiles, chooseReading, FEED, parseBulletins, readSynop, reportSnow, request, snowGroup}
+import {bulletinFiles, chooseReading, FEED, parseBulletins, readingOrder, readSynop, reportSnow, request, snowGroup}
   from '../../deploy/live-snow.js';
 
 // Synthetic bulletins in DWD's text layout (fixtures/synop-snow/README.md), read at 2026-01-20 15:00 UTC.
@@ -109,14 +109,61 @@ test('the newest report about snow counts, and a correction replaces its report'
   assert.equal(corrected.reading.source, FEED + 'gda01-synop-202601200631.txt');
 });
 
+test('a correction that withdraws the snow group withdraws the reading', async () => {
+  // Review case: the 06:31 CCA says 4//// instead of 47012; the original 47010 must not win.
+  const withdrawn = async url => url.endsWith('202601200631.txt')
+    ? (await get(url)).replace('47012', '4////') : get(url);
+  const answer = await read(['00105', '00101'], {get: withdrawn});
+  assert.deepEqual(answer.stations.map(s => s.status), ['silent', 'clear']);
+  assert.equal(answer.reading.station, '00101');
+  assert.equal(answer.reading.cover, 0);
+  // The same rule straight on reports: the report received last for an observation time stands.
+  const snow = {depth: 10, cover: 1, state: 'snow', group: '47010'};
+  const reports = [
+    {station: '00201', time: now - 3600, snow, received: now - 3000, source: 'a'},
+    {station: '00201', time: now - 3600, snow: null, received: now - 2000, source: 'b'},
+  ];
+  assert.equal(chooseReading(reports, ['00201'], {now, hours: 2}).reading, null);
+  assert.equal(chooseReading(reports.slice().reverse(), ['00201'], {now, hours: 2}).reading, null);
+});
+
+test('a daily report nearly a window old is read within the request budget', async () => {
+  // Review case: a file every five minutes, 05:45 UTC; the station reports only at 06 UTC, which yesterday's 06:10
+  // file carries, valid 15 more minutes. Newest first, the 40 files would end before it.
+  const late = Date.UTC(2026, 0, 21, 5, 45) / 1000;
+  const names = [];
+  for (let t = late - 25 * 3600; t <= late; t += 300) {
+    const d = new Date(t * 1000).toISOString();
+    names.push(`gda01-synop-${d.slice(0, 4)}${d.slice(5, 7)}${d.slice(8, 10)}${d.slice(11, 13)}${d.slice(14, 16)}.txt`);
+  }
+  const daily = 'gda01-synop-202601200610.txt';
+  const fetched = [];
+  const feed = async url => {
+    fetched.push(url);
+    if (url === FEED) return names.map(n => `<a href="${n}">${n}</a>`).join('\n');
+    return url.endsWith(daily) ? 'SMXX01 XXXX 200600\nAAXX 20061\n00102 11458 72002 333 47024 55028=\n' : '';
+  };
+  const answer = await readSynop({stations: ['00102'], hours: 24, now: late, get: feed});
+  assert.equal(answer.reading.depth, 24);
+  assert.equal(answer.reading.time, at(20, 6));
+  assert.ok(answer.files <= 40);
+  assert.equal(answer.complete, false);
+  assert.ok(fetched.includes(FEED + daily));
+  // The first minutes after each term come first, newest first; then the rest of the slots.
+  const files = bulletinFiles(names.map(n => `<a href="${n}">`).join(''), {now: late, hours: 24, terms: [0, 6, 12, 18], slot: 60});
+  const order = readingOrder(files).map(f => f.name.slice(20, 24));
+  assert.deepEqual(order.slice(0, 5), ['0020', '0015', '0010', '0005', '0000']);
+  assert.equal(order.indexOf('0610'), 17);
+});
+
 test('reading stops once the first station is settled, or at the file limit', async () => {
   const first = await read(['00102', '00104']);
   assert.equal(first.reading.depth, 24);
   assert.equal(first.files, 3);
   assert.equal(requested.length, 4);
   assert.ok(!requested.some(url => url.endsWith('202601191812.txt')));
-  const limited = await read(['00110', '00102'], {maxFiles: 2});
-  assert.equal(limited.files, 2);
+  const limited = await read(['00110', '00102'], {maxFiles: 1});
+  assert.equal(limited.files, 1);
   assert.equal(limited.complete, false);
   assert.equal(limited.reading, null);
 });

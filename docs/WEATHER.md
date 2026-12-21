@@ -28,10 +28,10 @@ Deutscher Wetterdienst republishes the SYNOP bulletins it receives over the WMO 
 
 [`deploy/live-snow.js`](../deploy/live-snow.js) reads these files on the edge. Install it like the [live vehicle feed](LIVE_TRANSIT.md#enable-it): as a Worker (`wrangler deploy deploy/live-snow.js --name CITY-snow`), or as a Pages Function that imports it. It needs no settings. The viewer sends the city's stations and window: `GET /api/snow?stations=12195,12295&hours=24`.
 
-1. The adapter lists the directory. Newest first, it reads the files received within the window in the hour after each main synoptic hour (`TERMS`, default 0, 6, 12 and 18 UTC, from ten minutes before the hour to `SLOT` = 60 minutes after it).
-2. For each station, the newest report about snow within the window counts. A correction (`CCx`, `RRx`) received later replaces the report it corrects.
+1. The adapter lists the directory. It reads the files received within the window in the hour after each main synoptic hour (`TERMS`, default 0, 6, 12 and 18 UTC, from ten minutes before the hour to `SLOT` = 60 minutes after it). The files of the first 20 minutes after each hour, where most reports arrive, are read first, newest first, and then the rest of the slots, newest first. So a station that reports snow once a day still has that report read when it is nearly a whole window old.
+2. For each station and observation time, the report received last stands: a correction (`CCx`, `RRx`) replaces the report it corrects, also when it withdraws the snow group. Then the station's newest observation about snow within the window counts.
 3. The stations are tried in the given order. The first with such a report gives the reading. A fresh explicit zero is a reading too: it clears the snow and the search ends there. A station whose reports are missing, older than the window or silent about snow is passed over.
-4. Reading stops once the first station's newest report is known, or after `MAX_FILES` files (default 40, below the 50 requests a free Cloudflare Worker may make; `complete: false` says so). The answer is cached for `CACHE` seconds (default 1800). Each bulletin file is cached by Cloudflare for a day, because it never changes.
+4. Files older than the first station's newest report are passed over. Reading stops once every other file is read, or after `MAX_FILES` files (default 40, below the 50 requests a free Cloudflare Worker may make; `complete: false` says so). The answer is cached for `CACHE` seconds (default 1800). Each bulletin file is cached by Cloudflare for a day, because it never changes.
 
 An answer, with illustrative values:
 
@@ -116,8 +116,9 @@ Pick stations near the city with the SYNOP station list ([WMO OSCAR/Surface](htt
 
 [`snow-report.js`](../game/src/snow-report.js) asks the provider on opening and then every `interval`. It sets the reading's cover with `setWeather` from [weather.js](../game/src/weather.js), so the roofs, ground, trees and ice follow it as they follow the calendar. `weatherReport()` returns the reading in place (time, depth, source and attribution; the station for SYNOP, the point and `modelled: true` for Open-Meteo), or `null` while the calendar shows.
 
-- The reading holds only while it is valid: up to `hours` after its observation. After that the calendar returns, even if the provider cannot be reached.
+- The reading holds only while it is valid: up to `hours` after its observation. A timer at that moment brings the calendar back, also in a scene without a city clock and between polls, and even if the provider cannot be reached.
+- An answer with `complete: false` and no reading (the adapter ran out of requests) does not end a reading that is still valid. Any reading, a fresh explicit zero included, takes effect at once.
 - It holds only while the clock is live, which is the default on opening. A clock moved to another hour or day shows the calendar until **Now** is pressed.
 - Pinned views keep the calendar: `?season=`, `?snow=`, `?date=`, `?time=`, screenshots (`?shots=1`), benchmarks and survey mode. `?weather=calendar` turns the live reading off.
 
-The offline tests use synthetic bulletins in DWD's layout, `game/tests/fixtures/synop-snow/`: an explicit zero, snow, a missing, silent and stale station, a correction, wind in knots and radiation groups that look like snow groups. Synthetic Open-Meteo answers in `game/tests/fixtures/open-meteo-snow/` cover snow, a thin layer on the ramp, a trace, an explicit zero, a missing value, another unit and an error.
+The offline tests use synthetic bulletins in DWD's layout, `game/tests/fixtures/synop-snow/`: an explicit zero, snow, a missing, silent and stale station, a correction and one that withdraws the snow group, a daily report read within the request budget, wind in knots and radiation groups that look like snow groups. Synthetic Open-Meteo answers in `game/tests/fixtures/open-meteo-snow/` cover snow, a thin layer on the ramp, a trace, an explicit zero, a missing value, another unit and an error.
