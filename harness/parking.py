@@ -5,7 +5,9 @@ Reads the district's OSM extract and keeps three things:
 
 - **lots**: `amenity=parking` or `building=parking` outlines, with footprint, storeys and capacity. A lot that crosses
   the district bounds stays whole, because its capacity belongs to the whole outline.
-- **points**: `amenity=parking` nodes outside every lot. They have no area.
+- **points**: `amenity=parking` nodes outside every lot. They have no area. A node inside a lot is the same car park
+  mapped twice. Its capacity goes to the lot when the lot states none and it is clear which lot and which number are
+  meant. Otherwise `report` lists it.
 - **entrances**: `amenity=parking_entrance` nodes. The capacity may be mapped here and nowhere else, as for a garage
   under a building. An entrance can lead to a mapped lot, so its capacity must not be added to that of the lot.
 
@@ -13,6 +15,7 @@ Nothing is guessed: a missing or unreadable capacity stays absent, and `report` 
 """
 
 import re
+from collections import defaultdict
 
 from shapely import STRtree, transform
 from shapely.geometry import Point, Polygon, box, mapping
@@ -54,7 +57,7 @@ def _record(kind, key, tags):
         if tags.get(name):
             record[name] = tags[name]
     if spaces := capacity(tags):
-        record.update(capacity=spaces, capacity_status="Observed")
+        record.update(capacity=spaces, capacity_status="Observed", capacity_source=url)
     elif tags.get("capacity"):
         record["capacity_tag"] = tags["capacity"]
     return record
@@ -100,7 +103,8 @@ def area_parking(context):
             add("way", key, tags, Polygon(points))
 
     tree = STRtree(shapes)
-    loose, entrances = [], []
+    loose, entrances, unassigned = [], [], []
+    inside = defaultdict(list)  # points with a capacity by the one lot around them
     for node in root.findall("node"):
         tags = _tags(node)
         entrance = tags.get("amenity") == "parking_entrance" and condition(tags) == "unknown"
@@ -109,11 +113,23 @@ def area_parking(context):
         point = Point(nodes[node.get("id")])
         if not bounds.covers(point):
             continue
-        if not entrance and len(tree.query(point, predicate="intersects")):
-            continue  # the same car park mapped twice
-        (entrances if entrance else loose).append(
-            dict(_record("node", node.get("id"), tags), geometry=mapping(point))
-        )
+        record = dict(_record("node", node.get("id"), tags), geometry=mapping(point))
+        around = [] if entrance else tree.query(point, predicate="intersects")
+        if not len(around):
+            (entrances if entrance else loose).append(record)
+        elif "capacity" in record:
+            open_lots = [i for i in around if "capacity" not in lots[i]]
+            if len(around) == 1 and open_lots:
+                inside[int(around[0])].append(record)
+            elif open_lots:
+                unassigned.append(record["id"])
+    for i, records in inside.items():
+        if len({r["capacity"] for r in records}) > 1:
+            unassigned += [r["id"] for r in records]
+            continue
+        first = min(records, key=lambda r: r["id"])
+        lots[i].pop("capacity_tag", None)
+        lots[i].update({k: first[k] for k in ("capacity", "capacity_status", "capacity_source")})
     for records in (lots, loose, entrances):
         records.sort(key=lambda r: r["id"])
     everything = [*lots, *loose, *entrances]
@@ -127,6 +143,7 @@ def area_parking(context):
             entrances=len(entrances),
             with_capacity=sum("capacity" in r for r in everything),
             unreadable_capacity=[r["id"] for r in everything if "capacity_tag" in r],
+            unassigned_capacity=sorted(unassigned),
             incomplete_relations=sorted(incomplete),
         ),
     )

@@ -210,6 +210,7 @@ def _build_locked(args, config, directory):
         report = parking["report"]
         print(f"Parking: {report['lots']} lots, {report['points']} points, {report['entrances']} entrances; "
               f"{report['with_capacity']} with a capacity, {len(report['unreadable_capacity'])} unreadable, "
+              f"{len(report['unassigned_capacity'])} inside a lot without a clear owner, "
               f"{len(report['incomplete_relations'])} incomplete relations")
     if lanes and (access := lanes.get("accessSites")):
         report = access["report"]

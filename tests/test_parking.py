@@ -103,6 +103,35 @@ class ParkingTests(unittest.TestCase):
         self.osm.node(60, 60, 8, **LOT)
         self.assertEqual([p["id"] for p in self.read()["points"]], ["parking-osm-node-8"])
 
+    def test_a_point_gives_its_capacity_to_the_building_around_it(self):
+        self.osm.square(1, 10, 10, 5, {"building": "parking"})
+        self.osm.node(12, 12, 7, **LOT, capacity="300")
+        result = self.read()
+        lot = result["lots"][0]
+        self.assertEqual((lot["capacity"], lot["capacity_status"]), (300, "Observed"))
+        self.assertTrue(lot["capacity_source"].endswith("/node/7"))
+        self.assertEqual((result["points"], result["report"]["with_capacity"]), ([], 1))
+
+    def test_a_lot_keeps_its_own_capacity(self):
+        self.osm.square(1, 10, 10, 5, dict(LOT, capacity="40"))
+        self.osm.node(12, 12, 7, **LOT, capacity="300")
+        result = self.read()
+        lot = result["lots"][0]
+        self.assertEqual(lot["capacity"], 40)
+        self.assertTrue(lot["capacity_source"].endswith("/way/1"))
+        self.assertEqual(result["report"]["unassigned_capacity"], [])
+
+    def test_an_unclear_capacity_is_reported_and_not_assigned(self):
+        self.osm.square(1, 10, 10, 10, LOT)
+        self.osm.square(2, 15, 10, 10, LOT)
+        self.osm.node(17, 12, 7, **LOT, capacity="300")  # inside both lots
+        self.osm.square(3, 50, 10, 10, LOT)
+        self.osm.node(52, 12, 8, **LOT, capacity="20")  # two numbers for one lot
+        self.osm.node(55, 15, 9, **LOT, capacity="30")
+        result = self.read()
+        self.assertFalse(any("capacity" in lot for lot in result["lots"]))
+        self.assertEqual(result["report"]["unassigned_capacity"], [f"parking-osm-node-{n}" for n in (7, 8, 9)])
+
     def test_multipolygon_counts_once_and_leaves_out_its_hole(self):
         self.osm.square(1, 10, 10, 10, LOT)
         self.osm.square(2, 12, 12, 5)
