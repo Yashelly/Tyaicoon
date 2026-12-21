@@ -9,6 +9,7 @@ import unittest
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
+from unittest.mock import patch
 
 from test_cli import CityCommands
 
@@ -59,7 +60,7 @@ class TilePacks(unittest.TestCase):
         # Each block has a pack of render files and one of properties files.
         self.assertEqual(report["packs"], 4)
         for field in ("file", "props"):
-            self.assertEqual({e["pack"][field][0].rsplit("-", 1)[0] for e in packed}, {"pack--4-0", "pack-0-0"})
+            self.assertEqual({e["pack"][field][0].rsplit("-", 1)[0] for e in packed}, {"pack--2-0", "pack-0-0"})
         self.assertFalse({e["pack"]["file"][0] for e in packed} & {e["pack"]["props"][0] for e in packed})
         self.assertEqual(sorted(p.name for p in self.dir.glob("pack-*")), sorted(tile_packs.pack_names(manifest)))
         self.assertEqual(report["files_after"], 2 * len(self.cells) - 2 * len(packed) + 4)
@@ -141,6 +142,98 @@ class TilePacks(unittest.TestCase):
         del next(e for e in manifest["tiles"] if e.get("pack", {}).get("file", [None])[0] == name)["pack"]
         with self.assertRaisesRegex(ValueError, "does not list"):
             tile_packs.verify(self.dir, manifest)
+
+    def split_groups(self, name, props=None, render=None):
+        """Four leaves of one block and a cap that fits two render files: two groups of two."""
+        directory = self.dir / name
+        directory.mkdir()
+        tiles = []
+        for column, row in ((0, 0), (1, 0), (0, 1), (1, 1)):
+            entry = dict(column=column, row=row, counts=dict(buildings=0, architecture=0))
+            entry["file"], size, _, _ = store(directory, f"tile-{column}-{row}", render or dict(cell=[column, row]))
+            entry["props"], *_ = store(directory, f"props-{column}-{row}", props or {})
+            tiles.append(entry)
+        write_json(directory / "scene.json", dict(version=3, tiles=tiles))
+        return directory, {"block": 4, "max_bytes": 2 * (size + 1) + 1}
+
+    def files(self, directory):
+        return {p.name: p.read_bytes() for p in directory.iterdir() if p.is_file()}
+
+    def test_split_groups_with_equal_contents_pack_verify_and_unpack(self):
+        # Equal properties, equal render files, and render files equal to the properties.
+        for name, contents in (("props", {}), ("render", dict(render=dict(a=1))), ("both", dict(render=dict(a=1), props=dict(a=1)))):
+            with self.subTest(name):
+                directory, option = self.split_groups(name, **contents)
+                before = self.files(directory)
+                tile_packs.pack(directory, option)
+                manifest = json.loads((directory / "scene.json").read_text())
+                for field in ("file", "props"):
+                    self.assertEqual(len({e["pack"][field][0] for e in manifest["tiles"]}), 2)
+                self.assertEqual(tile_packs.verify(directory, manifest), 8)
+                reader = tile_packs.Reader(directory)
+                for entry in manifest["tiles"]:
+                    self.assertEqual(reader.bytes(entry), before[entry["file"]])
+                    self.assertEqual(reader.bytes(entry, "props"), before[entry["props"]])
+                self.assertEqual(tile_packs.unpack(directory), 4)
+                self.assertEqual(self.files(directory), before)
+
+    def test_a_failure_leaves_the_bundle_as_it_was(self):
+        directory, option = self.split_groups("failing")
+        before = self.files(directory)
+
+        def refuse(*_):
+            raise ValueError("refused")
+
+        with patch.object(tile_packs, "verify", refuse), self.assertRaisesRegex(ValueError, "refused"):
+            tile_packs.pack(directory, option)
+        self.assertEqual(self.files(directory), before)
+        with self.assertRaisesRegex(ValueError, "refused"):
+            tile_packs.pack(directory, option, check=refuse)
+        self.assertEqual(self.files(directory), before)
+        # The disk fills up at the third pack, then at the manifest.
+        write, calls = tile_packs.write_bytes, []
+
+        def full(path, data):
+            calls.append(path)
+            if len(calls) == 3:
+                raise OSError("No space left on device")
+            write(path, data)
+
+        with patch.object(tile_packs, "write_bytes", full), self.assertRaises(OSError):
+            tile_packs.pack(directory, option)
+        self.assertEqual(self.files(directory), before)
+        with patch.object(tile_packs, "write_json", side_effect=OSError), self.assertRaises(OSError):
+            tile_packs.pack(directory, option)
+        self.assertEqual(self.files(directory), before)
+
+    def test_a_packed_or_damaged_bundle_is_not_touched(self):
+        directory, option = self.split_groups("packed")
+        tile_packs.pack(directory, option)
+        before = self.files(directory)
+        with self.assertRaisesRegex(ValueError, "packed already"):
+            tile_packs.pack(directory, option)
+        self.assertEqual(self.files(directory), before)
+        name = sorted(n for n in before if n.startswith("pack-"))[-1]
+        (directory / name).write_bytes(b"[]")
+        with self.assertRaisesRegex(ValueError, "Checksum mismatch"):
+            tile_packs.unpack(directory)
+        self.assertEqual(self.files(directory), before | {name: b"[]"})
+
+    def test_leftovers_of_an_interrupted_run_are_harmless(self):
+        directory, option = self.split_groups("interrupted")
+        before = self.files(directory)
+        # Stopped before the manifest: packs nobody lists. The next run removes them.
+        (directory / "pack-0-0-0123456789abcdef.json").write_bytes(b"[{}]")
+        tile_packs.pack(directory, option)
+        manifest = json.loads((directory / "scene.json").read_text())
+        self.assertEqual({p.name for p in directory.glob("pack-*")}, tile_packs.pack_names(manifest))
+        # Stopped after the manifest: single files beside their packs.
+        for name, data in before.items():
+            if name != "scene.json":
+                (directory / name).write_bytes(data)
+        self.assertEqual(len(list(tile_packs.render_files(directory))), 4)
+        tile_packs.unpack(directory)
+        self.assertEqual(self.files(directory), before)
 
     def test_unpack_restores_the_single_file_bundle(self):
         original = (self.dir / "scene.json").read_bytes()
@@ -240,7 +333,13 @@ class PackedBuild(CityCommands):
         old = pack.read_bytes()
         pack.write_bytes(old[:-1] + b" ]")
         self.assertIn("Checksum mismatch", self.cli("verify", tiles, success=False))
-        pack.write_bytes(old)
+        # A damaged or missing pack does not stop the next build: the tiles are written again.
+        for damage in (lambda: None, pack.unlink):
+            damage()
+            self.assertIn("not reused", self.build(config, "--tiles"))
+            self.assertEqual(sorted(p.name for p in tiles.glob("pack-*")), names)
+            self.assertEqual(pack.read_bytes(), old)
+            self.cli("verify", tiles, "--against", self.output / "orchard")
         # Turned off again: the next build leaves every leaf a single file, as before.
         del options["tile_packs"]
         config.write_text(json.dumps(options))

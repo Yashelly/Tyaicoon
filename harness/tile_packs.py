@@ -143,10 +143,12 @@ def _z_order(entry, block):
     return sum(((column >> i & 1) | (row >> i & 1) << 1) << 2 * i for i in range(block.bit_length()))
 
 
-def pack(directory, option):
+def pack(directory, option, check=None):
     """Join the plain leaves of the bundle in `directory` into packs (see the module doc) and remove their single
-    files. Returns {packs, tiles, plain, oversized, files_before, files_after, bytes: [render pack sizes]}. The manifest is
-    written before any single file is removed, so a bundle interrupted here still loads."""
+    files. Returns {packs, tiles, plain, oversized, files_before, files_after, bytes: [render pack sizes]}. The packs
+    are verified, and `check(manifest)` called when given, before the new manifest replaces the old one; if anything
+    fails, the packs written so far are removed and the bundle stays as it was. Single files go last, so a bundle
+    interrupted at any point still loads."""
     directory = Path(directory)
     config = settings(option)
     if config is None:
@@ -163,14 +165,41 @@ def pack(directory, option):
             blocks[(entry["column"] // block, entry["row"] // block)].append(entry)
     report = dict(packs=0, tiles=0, plain=sum(map(len, blocks.values())), oversized=0,
                   files_before=2 * len(manifest["tiles"]), bytes=[])
-    removed = []
+    removed, written = set(), set()
+    try:
+        _write_packs(directory, blocks, block, max_bytes, report, removed, written)
+        report["files_after"] = report["files_before"] - len(removed) + report["packs"]
+        if not report["packs"]:
+            return report
+        manifest["tile_packs"] = dict(config, packs=report["packs"], tiles=report["tiles"])
+        verify(directory, manifest)
+        if check:
+            check(manifest)
+        write_json(directory / "scene.json", manifest)
+    except Exception:
+        for name in written:
+            (directory / name).unlink(missing_ok=True)
+        raise
+    single = {entry[field] for entry in manifest["tiles"] if not entry.get("pack") for field in FIELDS}
+    for name in removed - single:
+        (directory / name).unlink(missing_ok=True)
+    # Packs of an earlier run that was interrupted before it published its manifest.
+    for path in directory.glob("pack-*.json"):
+        if PACK_NAME.match(path.name) and path.name not in written:
+            path.unlink()
+    return report
 
-    def flush(cell, chunk):
+
+def _write_packs(directory, blocks, block, max_bytes, report, removed, written):
+    """Write the packs of every block. Adds the names of the single files they replace to `removed` and their own to
+    `written`."""
+
+    def flush(chunk):
         if len(chunk) > 1:
-            _write(directory, cell[0] * block, cell[1] * block, chunk, report)
-            removed.extend(entry[field] for entry, _ in chunk for field in FIELDS)
+            _write(directory, chunk, report, written)
+            removed.update(entry[field] for entry, _ in chunk for field in FIELDS)
 
-    for cell, members in sorted(blocks.items(), key=lambda item: (item[0][1], item[0][0])):
+    for _, members in sorted(blocks.items(), key=lambda item: (item[0][1], item[0][0])):
         members.sort(key=lambda entry: _z_order(entry, block))
         chunk, sizes = [], [1, 1]  # the opening brackets; every file is followed by a separator or the closing one
         for entry in members:
@@ -179,20 +208,11 @@ def pack(directory, option):
                 report["oversized"] += 1
                 continue
             if any(size + len(data) + 1 > max_bytes for size, data in zip(sizes, files)):
-                flush(cell, chunk)
+                flush(chunk)
                 chunk, sizes = [], [1, 1]
             chunk.append((entry, files))
             sizes = [size + len(data) + 1 for size, data in zip(sizes, files)]
-        flush(cell, chunk)
-    report["files_after"] = report["files_before"] - len(removed) + report["packs"]
-    if not report["packs"]:
-        return report
-    manifest["tile_packs"] = dict(config, packs=report["packs"], tiles=report["tiles"])
-    write_json(directory / "scene.json", manifest)
-    verify(directory, manifest)
-    for name in removed:
-        (directory / name).unlink(missing_ok=True)
-    return report
+        flush(chunk)
 
 
 def summary(report):
@@ -204,19 +224,22 @@ def summary(report):
     )
 
 
-def _write(directory, column, row, chunk, report):
-    """Write the render pack and the properties pack of one group of leaves and note the places in their entries."""
+def _write(directory, chunk, report, written):
+    """Write the render pack and the properties pack of one group of leaves and note the places in their entries. The
+    packs are named after the group's first leaf: groups of one block can hold equal bytes (empty properties)."""
+    column, row = chunk[0][0]["column"], chunk[0][0]["row"]
     for entry, _ in chunk:
         entry["pack"] = {}
     for index, field in enumerate(FIELDS):
         raw = b"[" + b",".join(files[index] for _, files in chunk) + b"]"
         name = f"pack-{column}-{row}-{hashlib.sha256(raw).hexdigest()[:16]}.json"
+        report["packs"] += name not in written
+        written.add(name)
         write_bytes(Path(directory) / name, raw)
         offset = 1
         for entry, files in chunk:
             entry["pack"][field] = [name, offset, len(files[index])]
             offset += len(files[index]) + 1
-        report["packs"] += 1
         if field == "file":
             report["bytes"].append(len(raw))
     report["tiles"] += len(chunk)
@@ -233,8 +256,8 @@ def verify(directory, manifest):
                 raise ValueError(f"Bad pack reference of tile {entry['column']},{entry['row']}")
             for field in FIELDS:
                 pack, offset, length = _place(entry, field)
-                members[pack].append((offset, length, entry[field]))
-    for pack, spans in members.items():
+                members[pack, field].append((offset, length, entry[field]))
+    for (pack, _), spans in members.items():
         raw, end = _checked_pack(directory, pack), 0
         for offset, length, name in sorted(spans):
             _checked(raw[offset:offset + length], name, f" in {pack}")
@@ -248,7 +271,8 @@ def verify(directory, manifest):
 
 def unpack(directory):
     """Write the packed members back as single files and the manifest without packs; remove the packs. Returns
-    the number of tiles unpacked (0 for a bundle without packs)."""
+    the number of tiles unpacked (0 for a bundle without packs). The packs are verified first: a damaged one leaves the
+    bundle as it was."""
     directory = Path(directory)
     path = directory / "scene.json"
     if not path.is_file():
@@ -256,6 +280,7 @@ def unpack(directory):
     manifest = json.loads(path.read_text(encoding="utf-8"))
     if not is_packed(manifest):
         return 0
+    verify(directory, manifest)
     reader = Reader(directory)
     names = pack_names(manifest)
     count = 0
@@ -276,15 +301,15 @@ def render_files(directory):
     """The render records of every leaf of a bundle directory: its single tile-*.json files, then its packed
     members (for tools that glob the tile files)."""
     directory = Path(directory)
-    for path in sorted(directory.glob("tile-*.json")):
-        yield json.loads(path.read_text())
     path = directory / "scene.json"
-    if path.is_file():
-        manifest = json.loads(path.read_text(encoding="utf-8"))
-        reader = Reader(directory)
-        for entry in manifest.get("tiles", ()):
-            if entry.get("pack"):
-                yield reader.json(entry)
+    manifest = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    packed = {entry["file"]: entry for entry in manifest.get("tiles", ()) if entry.get("pack")}
+    for path in sorted(directory.glob("tile-*.json")):
+        if path.name not in packed:  # a single file left by an interrupted run
+            yield json.loads(path.read_text())
+    reader = Reader(directory)
+    for entry in packed.values():
+        yield reader.json(entry)
 
 
 def main(argv=None):

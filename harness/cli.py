@@ -227,7 +227,11 @@ def _build_locked(args, config, directory):
         # Packed leaves (harness/tile_packs.py) go back to single files first, so the export, its receipts and
         # every check below read the bundle as always; packing is the last step.
         packing = tile_packs.settings(config.get("tile_packs"))
-        tile_packs.unpack(bundle)
+        try:
+            tile_packs.unpack(bundle)
+        except (OSError, ValueError) as error:
+            # The export below writes every tile it cannot reuse, and drops the damaged packs.
+            print(f"Tile packs of the previous build not reused: {error}")
         with build_cache.TileWriter(bundle, root, shared) as writer:
             manifest = scene_tiles.export_path(path, bundle, args.config, primary=primary, writer=writer)
             if config.get("facts") or config.get("stories_file"):
@@ -243,9 +247,10 @@ def _build_locked(args, config, directory):
             )
         print(scene_tiles.summary(manifest, bundle))
         if packing:
-            report = tile_packs.pack(bundle, packing)
-            # The packed bundle as published: every member's slice and every pack checked against its name.
-            verify_manifest(bundle, json.loads((bundle / "scene.json").read_bytes()), validated=True)
+            # The packed bundle is checked like any other before its manifest replaces the unpacked one.
+            report = tile_packs.pack(
+                bundle, packing, check=lambda packed: verify_manifest(bundle, packed, validated=True)
+            )
             print(tile_packs.summary(report))
         print(f"Verified {bundle / 'scene.json'}")
     if args.preview:
