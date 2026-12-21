@@ -17,12 +17,13 @@ import {measureStream} from './perf.js';
 import {createSharedResources, createTileBuilder, wrapV1} from './tile-build.js';
 export {warmTileDownloads} from './tile-build.js';
 import {createTileLighting} from './tile-lighting.js';
+import {streetBatches} from './street-batches.js';
 import {installStaticRanges} from './static-ranges.js';
 import {createOutdoorAdvertising} from './outdoor-advertising.js';
 import {createAirfieldLights} from './airfield-lights.js';
 import {createAirfieldObjects} from './airfield-objects.js';
 import {createBusinessSigns, signsMode} from './business-signs.js';
-import {sharedUploads, needsTextureUpload, requestFrame, setUploadRenderer, SLICE_BYTES, textureUploader} from './gpu-upload.js';
+import {motionFrames, sharedUploads, needsTextureUpload, requestFrame, setUploadRenderer, SLICE_BYTES, textureUploader} from './gpu-upload.js';
 import {compileTile, tileGeometryUploader, tileTextures} from './gpu-streaming.js';
 import {buildQuadtree, nodeKey, pixelScale, selectNodes} from './hlod.js';
 import {startScan} from './building-scan.js';
@@ -496,8 +497,9 @@ export function createTileManager(options) {
         lastWanted: -Infinity, lastWantedAt: -Infinity, controller: null, result: null, bytes: 0, ids: null});
     }
   }
-  const ids = new Map();              // feature id / architecture target -> record (built tiles only)
-  const featureOwners = new WeakMap();
+  // Keep the inspector index local to each leaf. Growing or pruning one
+  // city-wide table could rehash every loaded feature during a camera move.
+  const indexedLeaves = new Set();
   let detailsBytes = 0;
   const propsCache = new Map();       // props file -> Promise<props>
   const propsLoaded = new Map();      // props file -> props
@@ -692,21 +694,18 @@ export function createTileManager(options) {
   }
 
   function indexIds(record, render) {
-    record.ids = [];
-    if (!render || render.version === 1) return;
+    if (record.entry.parent || !render || render.version === 1) return;
+    const ids = new Set();
     for (const section of FEATURE_SECTIONS) {
       for (const feature of render[section] ?? []) {
-        if (feature.context || feature.id == null) continue;
-        featureOwners.set(feature,record);
-        ids.set(feature.id, record);
-        record.ids.push(feature.id);
+        if (!feature.context && feature.id != null) ids.add(feature.id);
       }
     }
     for (const spec of render.architecture ?? []) {
-      if (spec.target == null) continue;
-      ids.set(spec.target, record);
-      record.ids.push(spec.target);
+      if (spec.target != null) ids.add(spec.target);
     }
+    record.ids = ids;
+    indexedLeaves.add(record);
   }
 
   // ordered: tiles are attached in the order their loads started (nearest first), not in the order the
@@ -830,8 +829,7 @@ export function createTileManager(options) {
         record.builtBox = record.box.clone().union(new THREE.Box3(new THREE.Vector3(record.square[0], record.box.min.y, record.square[1]), new THREE.Vector3(record.square[2], record.box.max.y, record.square[3])));
       }
       record.render = render ?? result.render;
-      if (!record.entry.parent) indexIds(record, record.render);
-      else record.ids = [];
+      indexIds(record, record.render);
       // Include objects attached by listeners before upload releases any
       // CPU buffers. The coarse lighting texture lives in shader uniforms
       // outside the mesh materials and is handed to lighting.add below.
@@ -970,7 +968,7 @@ export function createTileManager(options) {
   }
 
   function unload(record) {
-    for (const id of record.ids ?? []) if (ids.get(id) === record) ids.delete(id);
+    indexedLeaves.delete(record);
     if (record.entry.props) {
       forgetProps(record.entry.props);
     }
@@ -1443,9 +1441,20 @@ export function createTileManager(options) {
     const limit = Math.min(32*1024**2,budgetBytes/8);
     while (detailsBytes > limit && propsLoaded.size) forgetProps(propsLoaded.keys().next().value);
   }
+  // Only picking needs an owner. Check identity in leaves with a matching
+  // ID, and use the last attached live match for copies and architecture.
+  function findOwner(id, feature) {
+    if (id == null) return;
+    let match, exact;
+    for (const record of indexedLeaves) {
+      if (!record.ids.has(id)) continue;
+      if (feature && !feature.context && FEATURE_SECTIONS.some(key => record.render[key]?.includes(feature))) exact = record;
+      match = record;
+    }
+    return exact ?? match;
+  }
   function ownerOf(feature) {
-    const owner = featureOwners.get(feature);
-    return owner?.state === 'built' ? owner : ids.get(feature?.id);
+    return findOwner(feature?.id, feature);
   }
 
   async function props(record) {
@@ -1567,7 +1576,7 @@ export function createTileManager(options) {
     needsProps: [...records.values()].some(record => record.entry.props),
     // Inspector: full feature and architecture records (render record deep-merged with the properties file).
     detailsNow(feature, architecture) {
-      const record = ownerOf(feature) ?? (architecture && ids.get(architecture.target));
+      const record = ownerOf(feature) ?? findOwner(architecture?.target);
       const file = record?.entry.props;
       if (!file) return {feature, architecture};
       const cached = propsLoaded.get(file);
@@ -1577,7 +1586,7 @@ export function createTileManager(options) {
       return mergeDetails(cached.value,feature,architecture);
     },
     async details(feature, architecture) {
-      const record = ownerOf(feature) ?? (architecture && ids.get(architecture.target));
+      const record = ownerOf(feature) ?? findOwner(architecture?.target);
       if (!record?.entry.props) return {feature, architecture};
       return mergeDetails(await props(record), feature, architecture);
     },
@@ -1884,9 +1893,12 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
   const listeners = [];
   let model = null;
   const shared = createSharedResources(manifest);
-  const builder = createTileBuilder({manifest, shared, recycleParentWorkers, recycleEvery, ...(workers == null ? {} : {workers})});
+  const pacing = motionFrames();
+  const builder = createTileBuilder({manifest, shared, recycleParentWorkers, recycleEvery, assemblyFrame: pacing.request,
+    ...(workers == null ? {} : {workers})});
   let render = () => {};
   const advertising = createOutdoorAdvertising({project: frame.project, render: () => render()});
+  const street = manifest.wrapped ? null : streetBatches(scene);
   const signs = createBusinessSigns({project: frame.project, mode: signsMode(globalThis.location?.search, globalThis.__deviceProfile)});
   // Airfield lights (airfield-lights.js): one point layer for every loaded leaf, lit by the clock's night.
   const airfield = createAirfieldLights({scene, manifest, project: frame.project, render: () => render(), profile: globalThis.__deviceProfile,
@@ -1901,7 +1913,7 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
   let gpu = null;
   // The next calm frame: uploads wait while frames take long (the GPU is behind, e.g. after a camera jump), as
   // any upload then stalls until it catches up (100–150 ms tasks for a 77 kB buffer). At most ten frames.
-  const uploads = ordered ? null : sharedUploads();
+  const uploads = ordered ? null : sharedUploads(pacing.request);
   const frameDone = previous => new Promise(resolve => {
     let last = previous, waited = 0;
     const step = now => {
@@ -1975,6 +1987,8 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
     onChange(event) {
       const result = event.record.result;
       if (event.type === 'added') advertising.add(event.record);
+      if (event.type === 'added') street?.add(event.record);
+      if (event.type === 'removed') street?.remove(event.record);
       if (event.type === 'added') signs.add(event.record);
       if (event.type === 'removed') signs.remove(event.record);
       // A version 1 scene keeps its meshes directly in the scene, as before (clock and street lighting
@@ -2061,7 +2075,10 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
       // without the camera moving.
       const now = performance.now();
       if (lastProjection !== null && key !== lastProjection && !ordered && workers == null &&
-          (ceilingBytes ?? Infinity) === Infinity && !manifest.wrapped) builder.cameraMoved();
+          (ceilingBytes ?? Infinity) === Infinity && !manifest.wrapped) {
+        builder.cameraMoved();
+        pacing.cameraMoved(now);
+      }
       if (key !== lastProjection || goal !== lastGoal || manager.releaseDue() || ((manager.overBudget() || manager.heldBack()) && now - lastUpdate > 1000)) {
         lastGoal = goal;
         lastProjection = key;
@@ -2079,7 +2096,7 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
     setRenderer(renderer, camera) {
       gpu = {renderer, camera};
       lighting?.setRenderer(renderer);
-      setUploadRenderer(renderer);
+      setUploadRenderer(renderer, uploads);
     },
     // True while an HLOD cross-fade runs; the viewer keeps drawing frames until it ends.
     animating: () => animating,
