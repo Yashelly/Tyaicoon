@@ -135,22 +135,42 @@ export const modelled = (report, name) => report?.[name]?.modelled ?? report?.so
 // What is falling now. `precipitation.rate` is the average over its `period` (often the preceding hour), so it can be
 // 0 while rain has just started, and above 0 after the sky has cleared. The conditions word describes the moment of
 // its time, so it decides whenever the report has one, and its own `type`, `intensity` and `shower` say exactly what
-// falls, whatever the total. Without those, the precipitation's type refines the kind when there was a total of the
-// same family. Only without conditions does a positive rate count as falling. Returns {falling, type, intensity, shower, by} where
+// falls, whatever the total. Without those, the precipitation's type, intensity and showers are borrowed only from a
+// total of the same kind (never rain details for snow falling now, nor the reverse). Only without conditions does a positive rate count as falling. Returns {falling, type, intensity, shower, by} where
 // `by` is the field that decided, or null when the report says nothing either way.
 export function fallingNow(report) {
   const conditions = report?.conditions?.value, precipitation = report?.precipitation;
   if (conditions) {
     if (!FALLING.includes(conditions)) return {falling: false, by: 'conditions'};
-    const now = report.conditions, total = precipitation?.rate > 0 ? precipitation : null;
-    const type = now.type ?? (total?.type && sameKind(total.type, conditions) ? total.type :
-      conditions === 'thunderstorm' ? 'rain' : conditions);
+    const now = report.conditions;
+    // The interval's total speaks for now only when it fell as the same kind: a rain shower an hour ago says
+    // nothing about how hard the snow falls now, nor whether it comes in showers.
+    const total = precipitation?.rate > 0 && precipitation.type && sameKind(precipitation.type, conditions) &&
+      (!now.type || (KIND[now.type] ?? now.type) === (KIND[precipitation.type] ?? precipitation.type)) ? precipitation : null;
+    const type = now.type ?? total?.type ?? (conditions === 'thunderstorm' ? 'rain' : conditions);
     const exact = now.type || now.intensity || typeof now.shower === 'boolean';
     return {falling: true, type, ...detail(exact ? now : total ?? {}), by: 'conditions'};
   }
   if (!precipitation) return null;
   if (precipitation.rate === 0) return {falling: false, by: 'precipitation'};
   return {falling: true, type: precipitation.type ?? 'rain', ...detail(precipitation), by: 'precipitation'};
+}
+
+// The weather now in one word, for the weather button and panel, decided as fallingNow decides: the conditions word
+// whenever the report has one; else what falls by the precipitation field (a positive rate); else, when nothing is
+// known to fall, the sky from the cloud cover. Returns {word, falling, field} where `field` is the report field that
+// decided (its source and time are the word's), plus the type, intensity and showers of what falls; or null when the
+// report says none of it.
+const WORD_OF_TYPE = {'freezing-rain': 'rain', 'freezing-drizzle': 'drizzle'};
+export function weatherNow(report) {
+  const {by, ...falling} = fallingNow(report) ?? {falling: false};
+  if (report?.conditions?.value) return {word: report.conditions.value, field: 'conditions', ...falling};
+  if (falling.falling) return {word: WORD_OF_TYPE[falling.type] ?? falling.type, field: 'precipitation', ...falling};
+  const cover = report?.cloud?.cover;
+  if (Number.isFinite(cover)) {
+    return {word: cover >= 0.875 ? 'cloudy' : cover >= 0.3 ? 'partly-cloudy' : 'clear', field: 'cloud', falling: false};
+  }
+  return null;
 }
 
 // Whether a precipitation type belongs under a conditions word: freezing rain under rain, hail under a thunderstorm.

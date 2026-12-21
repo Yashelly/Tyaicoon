@@ -114,7 +114,7 @@ Pick stations near the city with the SYNOP station list ([WMO OSCAR/Surface](htt
 
 ## The weather report
 
-Besides snow on the ground, a city can follow a whole weather report: temperature, the current conditions, precipitation, visibility, wind and cloud. [`weather-report.js`](../game/src/weather-report.js) defines its shape, shared by every provider. The viewer keeps the fields that are valid (`liveWeather()` in [weather.js](../game/src/weather.js)) for the weather button. For now it draws only the snow. The snow in `liveWeather()` is always the snow on the map, with its source: the snow block's reading where a city has one, and none while the calendar shows.
+Besides snow on the ground, a city can follow a whole weather report: temperature, the current conditions, precipitation, visibility, wind and cloud. [`weather-report.js`](../game/src/weather-report.js) defines its shape, shared by every provider. The viewer keeps the fields that are valid (`liveWeather()` in [weather.js](../game/src/weather.js)) for the [weather button](#the-weather-button). For now it draws only the snow. The snow in `liveWeather()` is always the snow on the map, with its source: the snow block's reading where a city has one, and none while the calendar shows.
 
 ### Shape
 
@@ -172,6 +172,20 @@ The snow providers declare `fields: ["snow"]`, and `fromSnowReading` turns their
 `hours` is one number for every field, snow included, or an object such as `{"snow": 24, "other": 3}`. `interval` is the polling period, 1800 s by default and at least 300. `attribution` and `source` go into the credits. The harness (`harness/experience.py`) checks the block. No edge adapter in this repository produces the report from SYNOP yet: the SYNOP adapter gives snow only.
 
 Relative report URLs resolve against the viewer's location by default.
+
+## The weather button
+
+A city with `experience.weather.report` gets one more icon in the right-hand column of the game view, under the graphics icon. It shows the current conditions word as an icon (moon instead of sun at night) and the rounded temperature. An unknown temperature is left out, and without any live field the icon is a plain cloud. A city without a report gets no button, and its snow follows the snow block or the calendar as before.
+
+The button opens a panel beside the column. The map stays visible and responds at once.
+
+- **Mode:** *Live weather*, *Seasonal calendar* (with the reason: no live report, or a view pinned to the calendar) or *Manual setting*. While the map's snow follows the calendar but other fields are live, the panel says so.
+- **What the report gives:** the weather now in one word, the temperature and the snow on the ground as the map shows it. The word comes from `weatherNow` in weather-report.js, which decides as [`fallingNow`](#rules) does. It uses the conditions word when there is one. Otherwise it uses what falls by the precipitation field, and when nothing is known to fall it uses the sky from the cloud cover. It adds *light*, *heavy* and *in showers* where known. The icon, the accessible label and the row all use that one decision, and the row carries the source and time of the field that decided. Fields the report does not give are left out, never shown as zero.
+- **Sources:** each source's station or provider, whether it is observed or modelled, how long ago its newest field was valid and its attribution, linked to its `source`. With two sources (observed snow beside modelled weather), each row carries the number of its source.
+- **A line saying that the map draws only the snow on the ground.** Rain, fog and wind are not drawn yet.
+- **Manual controls:** the season (*Calendar* or one of the four: a typical day of it, as with `?season=`) and the snow cover (0–100%). A manual setting lights the button amber and stands until **Use live weather** (or **Back to the calendar** in a pinned view) ends it. Live readings keep arriving underneath and show at once when it ends. A season chosen here does not end the live report: only a change of the city's own season does.
+
+The panel is a non-modal dialog. **Esc** or the close button returns focus to the weather button, and the map's own keys stay with the map while the panel has focus. The texts are in [`hud/weather-text.js`](../game/src/hud/weather-text.js), in one table. A host in another language replaces them before the viewer starts, with `Object.assign(weatherText, {...})`.
 
 ## What the viewer does
 

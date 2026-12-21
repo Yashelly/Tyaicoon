@@ -460,3 +460,31 @@ test('with both providers the live report shows the snow on the map, and the cal
     reportFeed.stop();
     assert.equal(liveWeather(), null);
   });
+
+test('details of an earlier precipitation of another kind are not carried over to what falls now (#91)', () => {
+  const sources = {station: {provider: 'x', fields: FIELDS}};
+  const falling = (conditions, precipitation) => fallingNow(checkReport({version: 1, sources,
+    conditions: {time: 7200, from: 'station', ...conditions},
+    precipitation: {period: 3600, time: 3600, from: 'station', ...precipitation}}));
+  const heavyRainShower = {rate: 2, type: 'rain', intensity: 'heavy', shower: true};
+  assert.deepEqual(falling({value: 'snow'}, heavyRainShower), {falling: true, type: 'snow', by: 'conditions'});
+  // The earlier rain stays on the report.
+  assert.equal(checkReport({version: 1, sources, precipitation: {...heavyRainShower, time: 1, from: 'station'}})
+    .precipitation.intensity, 'heavy');
+  // The reverse, and other changes of kind.
+  assert.deepEqual(falling({value: 'rain'}, {rate: 1, type: 'snow', intensity: 'light', shower: true}),
+    {falling: true, type: 'rain', by: 'conditions'});
+  assert.deepEqual(falling({value: 'sleet'}, heavyRainShower), {falling: true, type: 'sleet', by: 'conditions'});
+  assert.deepEqual(falling({value: 'drizzle'}, heavyRainShower), {falling: true, type: 'drizzle', by: 'conditions'});
+  assert.deepEqual(falling({value: 'rain', type: 'freezing-rain'}, {rate: 1, type: 'hail', intensity: 'heavy'}),
+    {falling: true, type: 'freezing-rain', by: 'conditions'});
+  // A total without a type cannot vouch for its kind.
+  assert.deepEqual(falling({value: 'snow'}, {rate: 1, intensity: 'heavy'}), {falling: true, type: 'snow', by: 'conditions'});
+  // The same kind still lends its details.
+  assert.deepEqual(falling({value: 'snow'}, {rate: 1, type: 'snow', intensity: 'moderate', shower: true}),
+    {falling: true, type: 'snow', intensity: 'moderate', shower: true, by: 'conditions'});
+  assert.deepEqual(falling({value: 'rain'}, {rate: 0.6, type: 'freezing-rain', intensity: 'light', shower: false}),
+    {falling: true, type: 'freezing-rain', intensity: 'light', shower: false, by: 'conditions'});
+  assert.deepEqual(falling({value: 'thunderstorm'}, {rate: 4, type: 'rain', intensity: 'heavy', shower: true}),
+    {falling: true, type: 'rain', intensity: 'heavy', shower: true, by: 'conditions'});
+});
