@@ -63,7 +63,9 @@ RENDER_ALLOWLIST = {
         "fabric.wall_color",
         "fabric.roof_color",
         "fabric.roof_fixtures",
+        "fabric.roof_muted_lids",
         "fabric.roof_caps",
+        "fabric.roof_housings",
         "fabric.gable_color",
         "fabric.balcony_color",
         "fabric.entrance_color",
@@ -294,7 +296,7 @@ def split_feature(section, feature):
     if section == "buildings" and "roof_plan" in rest_props and "roof_plan" not in render_props:
         fabric = render_props.get("fabric")
         if isinstance(fabric, dict):
-            for key in ("roof_color", "roof_fixtures", "roof_caps"):
+            for key in ("roof_color", "roof_fixtures", "roof_muted_lids", "roof_caps", "roof_housings"):
                 if key in fabric:
                     rest_props.setdefault("fabric", {})[key] = fabric.pop(key)
     render = {k: feature[k] for k in FEATURE_TOP if k in feature}

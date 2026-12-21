@@ -75,9 +75,19 @@ For flat roofs, can you distinguish repeated equipment from paint, glare and sha
 Check an aligned, dated overhead image and review both a top view and the usual camera angle.
 If the evidence supports only a layout, use [estimated footprints](SCENES.md) in
 `fabric.roof_fixtures`. Keep the source in the inspection record and leave uncertain roofs alone.
+For panel blocks, check the top of each rectangular unit against nearby unobstructed roof
+samples. If a cast shadow confirms a raised unit and the lid itself resembles the roof,
+record its zero-based index in `fabric.roof_muted_lids`. Exclude shadows from colour samples
+and recheck the indices whenever the fixture order changes.
 If separate round covers are visible, record their centres and estimated diameters in
 `fabric.roof_caps`. Check their scale against the image resolution and their clearance from
 the other equipment. An overhead view alone cannot establish the height, material or function.
+
+Can you distinguish a larger stairwell housing from a row of smaller covers? Compare its long
+outline with the positions of the stair windows and check a second angle if available. On a
+panel block with a verified fixture layout, record a separate estimate in
+[`fabric.roof_housings`](SCENES.md#district-features). Include the roof lip in the dimensions
+and check clearance from parapets and fittings. Leave the housing out if its outline is unclear.
 
 For repeated apartment plans, compare both long faces from the street. Check recesses, stair
 windows and doors against the footprint before using the same entrance rule elsewhere.

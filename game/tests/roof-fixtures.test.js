@@ -3,18 +3,18 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 import {appendOrdinaryBuilding} from '../src/building-fabric.js';
-import {validRoofCapRows} from '../src/fabric-roofs.js';
+import {validRoofCapRows, validRoofHousingRows} from '../src/fabric-roofs.js';
 import {computeTile} from '../src/geometry.js';
 import {wrapV1} from '../src/tile-build.js';
 
 const block = [[10, 20], [50, 20], [50, 44], [10, 44]];
 const units = [[1, 2, 1.4, .8, 0], [-3, 1, 1.6, 1, 30]];
 function build(roof_fixtures, {outer = block, holes = [], family = 'panel-balcony', roof = 'flat',
-  height_m = 15, roof_plan, roof_caps, ...detail} = {}) {
+  height_m = 15, roof_plan, roof_caps, roof_housings, roof_muted_lids, ...detail} = {}) {
   const ring = points => points.map(p => new THREE.Vector2(...p));
   const shape = new THREE.Shape(ring(outer));
   shape.holes = holes.map(hole => new THREE.Path(ring(hole)));
-  const properties = {height_m, roof_plan, fabric: {family, roof, roof_fixtures, roof_caps}};
+  const properties = {height_m, roof_plan, fabric: {family, roof, roof_fixtures, roof_caps, roof_housings, roof_muted_lids}};
   const out = {positions: [], uvs: [], colors: []};
   const part = appendOrdinaryBuilding({id: 'block', properties}, shape, 5, () => 5, out, [6, 4], detail);
   return {...out, part};
@@ -170,11 +170,137 @@ test('parent views filter caps by diameter after checking the whole group', () =
   }
 });
 
-test('a tile keeps the same material batches and upward normals on the caps for snow', () => {
-  function tile(roof_fixtures, roof_caps) {
+const housings = [[10, 4, 8, 3, 30], [-10, 4, 4, 2, -15]];
+
+test('only selected fixture lids change colour and their indices survive distance filtering', () => {
+  const grey = new THREE.Color('#989e9b');
+  for (const [detail, indices, visible] of [
+    [{}, [1], [1]], [{}, [0, 1], [0, 1]], [{dropBelow: 1.5}, [1], [0]],
+    [{dropBelow: 1.5}, [0], []], [{dropBelow: 2}, [0, 1], []], [{roofGrid: 4}, [0, 1], []],
+  ]) {
+    const options = {roof_caps: caps, roof_housings: housings, ...detail};
+    const expected = build(units, options);
+    for (const i of visible) {
+      const start = expected.part.surfaceStart + 6 + 30 * i + 24;
+      for (let j = 0; j < 6; j++) grey.toArray(expected.colors, (start + j) * 3);
+    }
+    assert.deepEqual(build(units, {...options, roof_muted_lids: indices}), expected);
+  }
+});
+
+test('malformed lid lists and ineligible roofs keep every original colour', () => {
+  const before = build(units);
+  for (const rows of [null, [], {}, 0, '0', [-1, 0], [1, 0], [0, 0], [0, 2], [0, 1, 2],
+    [0, null], [0, '1'], [0, .5], [0, NaN], [0, Infinity], [0, true], [0, ,]]) {
+    assert.deepEqual(build(units, {roof_muted_lids: rows}), before);
+  }
+  for (const options of [{family: 'office'}, {family: 'panel'}, {family: 'rendered'}, {roof_plan: {runs: []}}]) {
+    assert.deepEqual(build(units, {...options, roof_muted_lids: [0]}), build(units, options));
+  }
+  assert.deepEqual(build(undefined, {roof_muted_lids: [0]}), build());
+  assert.deepEqual(build([units[0], units[0]], {roof_muted_lids: [0]}), build());
+});
+
+test('panel housings keep their roof lip inside the footprint and only the lid faces the snow', () => {
+  const options = {roof_caps: caps, height_m: 16.5};
+  const before = build(units, options);
+  const {part, positions, colors, uvs} = build(units, {...options, roof_housings: housings});
+  assert.equal(part.end - before.part.end, 78 * housings.length);
+  assert.equal(part.roofDeckY, 21.5 - 2.3);
+  assert.equal(part.wallEnd, before.part.wallEnd);
+  assert.equal(part.surfaceStart, before.part.surfaceStart);
+  assert.deepEqual(uvs.slice(0, before.uvs.length), before.uvs);
+  assert.deepEqual(colors.slice(0, before.colors.length), before.colors);
+  assert.ok([positions, colors, uvs].every(array => array.every(Number.isFinite)));
+  for (const [i, [east, north, width, depth, angle]] of housings.entries()) {
+    const first = (before.part.end + 78 * i) * 3;
+    const points = Array.from({length: 78}, (_, j) => new THREE.Vector3().fromArray(positions, first + j * 3));
+    const [a, b, c] = points.slice(-6);
+    const centre = a.clone().lerp(c, .5);
+    assert.ok(centre.distanceTo(new THREE.Vector3(30 + east, 21.5, -32 - north)) < 1e-8);
+    assert.ok(Math.abs(a.distanceTo(b) - width) < 1e-8);
+    assert.ok(Math.abs(b.distanceTo(c) - depth) < 1e-8);
+    assert.ok(Math.abs(Math.atan2(a.z - b.z, b.x - a.x) - angle * Math.PI / 180) < 1e-8);
+    assert.ok(Math.abs(points[0].distanceTo(points[1]) - (width - .2)) < 1e-8);
+    assert.ok(Math.abs(points[18].distanceTo(points[19]) - (depth - .2)) < 1e-8);
+    assert.equal(Math.max(...points.map(p => p.y)), 21.5);
+    assert.equal(Math.min(...points.map(p => p.y)), part.roofDeckY);
+    let up = 0, down = 0;
+    for (let j = 0; j < points.length; j += 3) {
+      const triangle = new THREE.Triangle(...points.slice(j, j + 3));
+      const normal = triangle.getNormal(new THREE.Vector3());
+      assert.ok(triangle.getArea() > 0);
+      if (normal.y > .99) {
+        assert.equal(triangle.a.y, 21.5);
+        up++;
+      } else if (normal.y < -.99) {
+        assert.equal(triangle.a.y, 21.5 - .16);
+        down++;
+      } else assert.equal(Math.abs(normal.y), 0);
+    }
+    assert.equal(up, 2);
+    assert.equal(down, 8);
+  }
+});
+
+test('housings require a valid panel layout and leave all other buildings and fittings untouched', () => {
+  for (const fixtures of [undefined, [], [units[0], units[0]]]) {
+    assert.deepEqual(build(fixtures, {roof_housings: housings}), build(fixtures));
+  }
+  for (const options of [{family: 'office'}, {family: 'panel'}, {family: 'hall'}, {family: 'rendered'},
+    {height_m: 7}, {roof: 'gabled'}, {roof_plan: {runs: []}}]) {
+    assert.deepEqual(build(units, {...options, roof_housings: housings}), build(units, options));
+  }
+  const eight = Array.from({length: 8}, (_, i) => [4.8 * i - 16.8, 7, 4, 2, 0]);
+  assert.ok(validRoofHousingRows(eight));
+  assert.equal(build(units, {roof_housings: eight}).part.end, build(units).part.end + 8 * 78);
+  assert.equal(build(units, {roof_housings: [[0, 7, 12, 5, 0]]}).part.end, build(units).part.end + 78);
+  const before = build(units, {roof_caps: caps});
+  for (const rows of [[], null, {}, [null], [...eight, housings[0]], [[0, 0, 4, 2]], [[0, 0, 4, 2, 0, 0]],
+    [[0, 0, 3.99, 2, 0]], [[0, 0, 12.01, 2, 0]], [[0, 0, 6, 1.99, 0]], [[0, 0, 6, 5.01, 0]],
+    [[0, 0, 4, 5, 0]], [[0, 0, 4, '2', 0]], [[NaN, 0, 5, 2, 0]], [[0, 0, 4, 2, Infinity]]]) {
+    assert.equal(validRoofHousingRows(rows), false);
+    assert.deepEqual(build(units, {roof_caps: caps, roof_housings: rows}), before);
+  }
+});
+
+test('housings cannot touch a unit, cap, neighbour, courtyard or the perimeter upstand at any LOD', () => {
+  for (const detail of [{}, {dropBelow: 2}, {dropBelow: 6}, {dropBelow: 8, roofGrid: 32}]) {
+    const options = {...detail, roof_caps: caps};
+    const before = build(units, options);
+    for (const row of [housings[0], [10, 4, 5, 2, -30], [1, 2, 4, 2, 0], [4, -4.5, 4, 2, 0],
+      [-17.9, 0, 4, 2, 0], [-19, 0, 4, 2, 45]]) {
+      assert.deepEqual(build(units, {...options, roof_housings: [housings[0], row]}), before);
+    }
+    const holes = [[[40, 36], [40, 36.1], [40.1, 36.1], [40.1, 36]]];
+    assert.deepEqual(build(units, {...options, holes, roof_housings: housings}), build(units, {...options, holes}));
+  }
+});
+
+test('all panel families keep the same deck through parent culling and stepped roof triangulation', () => {
+  for (const family of ['panel-balcony', 'panel-relief', 'panel-loggia', 'panel-tower', 'panel-renovated']) {
+    for (const [detail, extra] of [[{}, 156], [{dropBelow: 1}, 60], [{dropBelow: 5}, 30],
+      [{dropBelow: 8}, 30], [{dropBelow: 9}, 0], [{dropBelow: 2, roofGrid: 8}, 0]]) {
+      const options = {family, roof_caps: caps, ...detail};
+      const near = build(units, {...options, roof_housings: housings});
+      assert.equal(near.part.roofDeckY, 20 - 2.3);
+      assert.equal(near.part.end - build(units, options).part.end, extra);
+      assert.equal(near.positions[3 * near.part.surfaceStart + 1], near.part.roofDeckY);
+    }
+  }
+  const outer = Array.from({length: 11}, (_, i) => [i * 4, i % 2])
+    .concat(Array.from({length: 11}, (_, i) => [40 - i * 4, 12 + i % 2]));
+  const options = {outer, roof_housings: [[10, 0, 8, 3, 0]]};
+  assert.equal(build(units, options).part.roofDeckY, 20 - 2.3);
+  assert.equal(build(units, {...options, dropBelow: 6, roofGrid: 24}).part.roofDeckY, 20 - 2.3);
+});
+
+test('a tile keeps the same material batches and upward normals on the caps and housing covers for snow', () => {
+  function tile(roof_fixtures, roof_caps, roof_housings, roof_muted_lids) {
     const ring = [...block, block[0]].map(([x, y]) => [x / 111320, y / 111132]);
     const feature = {id: 'block', type: 'Feature', geometry: {type: 'Polygon', coordinates: [ring]},
-      properties: {height_m: 15, floors: 5, fabric: {family: 'panel-balcony', roof: 'flat', roof_fixtures, roof_caps}}};
+      properties: {height_m: 15, floors: 5, fabric: {family: 'panel-balcony', roof: 'flat', roof_fixtures,
+        roof_caps, roof_housings, roof_muted_lids}}};
     return computeTile(wrapV1({bbox: [0, 0, .001, .001], buildings: {features: [feature]}}));
   }
   const plain = tile(), reviewed = tile(units, caps);
@@ -188,6 +314,22 @@ test('a tile keeps the same material batches and upward normals on the caps for 
     if (position.array[i] > 14.21 && normal.array[i] > .99) up++;
   }
   assert.equal(up, units.length * 6 + caps.length * 30);
+  const housed = tile(units, caps, housings);
+  assert.deepEqual(housed.fabric, reviewed.fabric);
+  assert.deepEqual(housed.items.map(i => i.material), reviewed.items.map(i => i.material));
+  assert.equal(roof(housed).ends[0] - roof(reviewed).ends[0], housings.length * 26);
+  const attributes = roof(housed).geometry.attributes;
+  let lid = 0;
+  for (let i = 1; i < attributes.position.array.length; i += 3) {
+    if (attributes.position.array[i] === 15 && attributes.normal.array[i] > .99) lid++;
+  }
+  assert.equal(lid, housings.length * 6);
+  const muted = tile(units, caps, housings, [0]);
+  assert.deepEqual(muted.items.map(i => i.material), housed.items.map(i => i.material));
+  const tinted = roof(muted).geometry.attributes;
+  assert.deepEqual(tinted.position.array, attributes.position.array);
+  assert.deepEqual(tinted.normal.array, attributes.normal.array);
+  assert.notDeepEqual(tinted.color.array, attributes.color.array);
 });
 
 test('units cannot cross a recess or cover courtyard edges even when all corners lie on the roof', () => {

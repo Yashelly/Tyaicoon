@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import {panelBlock, panelBays} from './panel-blocks.js';
 import {dormantFacadeTint} from './visible-ruins.js';
 import {derivedRoofColor, mappedColor, renderedTones, wallOf} from './fabric-materials.js';
-import {fabricRoof, roofCaps, roofFixtures} from './fabric-roofs.js';
+import {fabricRoof, roofCaps, roofFixtures, roofHousings, validRoofMutedLids} from './fabric-roofs.js';
 import {entryIndexAt, entryTriangles} from './feature-ranges.js';
 import {weldEntries, simplifyEntries, simplifierReady} from './geometry-optimize.js';
 
@@ -10,6 +10,7 @@ export const bayWidths = {plaster: 3.2, brick: 3.0, timber: 2.8, panel: 3.3, off
 const tile = ['#9a5841', '#a76249', '#975440', '#8e6051', '#ad6c4a'];
 const sheet = ['#747d7d', '#777771', '#6c797c', '#8b7669'];
 const felt = ['#757877', '#868782', '#7a807e', '#828784'];
+const mutedLid = new THREE.Color('#989e9b');
 
 function seedFor(id) {
   let seed = 2166136261;
@@ -43,6 +44,30 @@ function appendRoofCaps(caps, bottom, eave, dropBelow, vertex) {
       side(outer[i], outer[j], lip, top, edge, rim);
       for (const p of [centre, outer[i], outer[j]]) vertex(p, top, 0, 0, cover);
     }
+  }
+}
+
+// The measured outline includes the cover. Inset the walls so the overhang
+// stays inside it. Parents keep the silhouette without the narrow trim.
+const housingHeight = 2.3;
+function appendRoofHousings(housings, bottom, top, dropBelow, quad, vertex, roofColor) {
+  const wall = new THREE.Color('#c4bdaf'), edge = new THREE.Color('#888680'), shade = new THREE.Color('#56534f');
+  for (const {corners, width, depth} of housings) {
+    if (width < dropBelow) continue;
+    if (dropBelow > 0) {
+      corners.forEach((p, i) => quad(p, corners[(i + 1) % 4], bottom, bottom, top, top, wall));
+    } else {
+      const [a, b, c, d] = corners, lip = top - .16;
+      const u = b.clone().sub(a).multiplyScalar(.1 / width), v = d.clone().sub(a).multiplyScalar(.1 / depth);
+      const inner = [a.clone().add(u).add(v), b.clone().sub(u).add(v), c.clone().sub(u).sub(v), d.clone().add(u).sub(v)];
+      for (let i = 0; i < 4; i++) {
+        const j = (i + 1) % 4;
+        quad(inner[i], inner[j], bottom, bottom, lip, lip, wall);
+        for (const p of [inner[i], inner[j], corners[j], inner[i], corners[j], corners[i]]) vertex(p, lip, 0, 0, shade);
+        quad(corners[i], corners[j], lip, lip, top, top, edge);
+      }
+    }
+    for (const i of [0, 1, 2, 0, 2, 3]) vertex(corners[i], top, 0, 0, roofColor);
   }
 }
 
@@ -118,14 +143,26 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
   const checkLayout = canFitPlant && fabric.roof_fixtures && isPanelBlock && clearance <= 3;
   const layout = checkLayout && broadRoof(rings) && roofFixtures(fabric.roof_fixtures, rings);
   const plant = canFitPlant && (clearance > 3 || !!layout);
+  // Validate the full layout even at distances that omit the housings.
+  // A conflict must never move the deck as a fitting drops out of view.
+  const housingRows = isPanelBlock && fabric.roof_housings;
+  const fixtures = plant && (dropBelow <= 5 || housingRows) && fabric.roof_fixtures &&
+    (layout || roofFixtures(fabric.roof_fixtures, rings));
+  const caps = fixtures && fabric.roof_caps && (housingRows || !roofGrid && dropBelow <= 1) &&
+    roofCaps(fabric.roof_caps, rings, fixtures);
+  const housings = fixtures && housingRows && roofHousings(housingRows, rings, fixtures, caps);
   // A city that builds without chimneys says so in its defaults (`fabric.chimney: false`).
   const stack = !flat && clearance > 1.4 && height > 4 && fabric.chimney !== false && ['plaster', 'brick', 'timber', 'shopfront'].includes(family);
   const relief = Math.max(plant ? .8 : 0, ...(plan?.runs ?? []).map(run => run.rise_m));
-  const eave = base + height - rise - relief;
+  // Reserve the housing height inside the recorded envelope. Keep the
+  // original eave for estimating storeys when no floor count was supplied.
+  const originalEave = base + height - rise - relief;
+  const roofDeckY = housings ? base + height - housingHeight : flat ? originalEave - cap * .6 : originalEave;
+  const eave = housings ? roofDeckY + cap * .6 : originalEave;
   const sill = base + Math.min(height * 0.08, 0.48);
   const wallTop = eave - cap;
   // Storeys of a building with no mapped count: the city's metres per storey (`fabric.storey_m`), else 3.25 m (a hall 6.5 m).
-  const levels = Math.max(1, floors || Math.round((wallTop - sill - (shop ? .8 : 0)) / (family === 'hall' ? 6.5 : fabric.storey_m ?? 3.25)));
+  const levels = Math.max(1, floors || Math.round((originalEave - cap - sill - (shop ? .8 : 0)) / (family === 'hall' ? 6.5 : fabric.storey_m ?? 3.25)));
   // A shop floor is a little taller than the storeys above it, which keep at least 2.7 m.
   const storey = (wallTop - sill) / levels;
   const ground = shop && levels > 1 ? Math.max(storey, Math.min(storey * 1.25, 4.2, wallTop - sill - 2.7 * (levels - 1))) : wallTop - sill;
@@ -257,25 +294,26 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
       const px = p.x + uvOrigin[0], py = p.y - uvOrigin[1];
       const u = px * axis.x + py * axis.y, v = -px * axis.y + py * axis.x;
       // The slight recess on flat roofs leaves the actual perimeter upstand visible.
-      vertex(p, flat ? y - cap * 0.6 : y, u / 2.4, v / 2.4, roofColor);
+      vertex(p, flat ? roofDeckY : y, u / 2.4, v / 2.4, roofColor);
     }
   }
-  const fixtures = plant && dropBelow <= 5 && fabric.roof_fixtures && (layout || roofFixtures(fabric.roof_fixtures, rings));
   if (fixtures) {
     // Keep these in the roof batch for the same material and seasonal pass.
-    // Only the footprints are supplied. Fit the caps within the existing relief.
+    // Lid indices always refer to the full input order, before distance filtering.
     const body = new THREE.Color('#89908e'), lid = new THREE.Color('#e7e9e9');
-    const bottom = eave - cap * .6;
-    for (const {corners, width, depth} of fixtures) {
+    const muted = isPanelBlock && !roofGrid && validRoofMutedLids(fabric.roof_muted_lids, fixtures.length)
+      ? new Set(fabric.roof_muted_lids) : null;
+    const bottom = roofDeckY;
+    for (let index = 0; index < fixtures.length; index++) {
+      const {corners, width, depth} = fixtures[index];
       if (roofGrid || width < dropBelow) continue;
       const top = eave + Math.min(.8, depth * .6);
+      const cover = muted?.has(index) ? mutedLid : lid;
       corners.forEach((p, i) => quad(p, corners[(i + 1) % 4], bottom, bottom, top, top, body));
-      for (const i of [0, 1, 2, 0, 2, 3]) vertex(corners[i], top, 0, 0, lid);
+      for (const i of [0, 1, 2, 0, 2, 3]) vertex(corners[i], top, 0, 0, cover);
     }
-    if (fabric.roof_caps && !roofGrid && dropBelow <= 1) {
-      const caps = roofCaps(fabric.roof_caps, rings, fixtures);
-      if (caps) appendRoofCaps(caps, bottom, eave, dropBelow, vertex);
-    }
+    if (caps && !roofGrid && dropBelow <= 1) appendRoofCaps(caps, bottom, eave, dropBelow, vertex);
+    if (housings && !roofGrid) appendRoofHousings(housings, bottom, base + height, dropBelow, quad, vertex, roofColor);
   } else if ((plant || stack) && (plant ? 3.3 : 0.82) >= dropBelow) {
     // The incircle stays inside a single roof triangle, including on courtyard footprints.
     const across = new THREE.Vector2(-axis.y, axis.x);
@@ -310,7 +348,7 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
     family: isPanelBlock && roofGrid ? (rendered || plastered ? 'rendered' : 'panel') : family, seed, roofFinish,
     wallFinish: plastered && !roofGrid ? 'plaster' : roofGrid && family === 'panel-renovated' ? 'panel-renovated' : undefined,
     wallColor: isPanelBlock && roofGrid ? wallOf(family, seed, wallColor) : wallColor,
-    roofDeckY: flat ? eave - cap * .6 : eave, modeledRoof: !flat,
+    roofDeckY, modeledRoof: !flat,
   };
 }
 

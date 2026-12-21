@@ -18,7 +18,8 @@ import {createNightStructures} from './night-structures.js';
 import {createHemisphere, setupSkyLight} from './sky-light.js';
 import {platformPicker} from './transport-stops.js';
 import {derivedRoofColor, facadeName, factRows} from './fabric-materials.js';
-import {validRoofCapRows, validRoofFixtureRows} from './fabric-roofs.js';
+import {validRoofCapRows, validRoofFixtureRows, validRoofHousingRows} from './fabric-roofs.js';
+import {panelBays} from './panel-blocks.js';
 import {entryColors} from './building-fabric.js';
 import * as THREE from 'three';
 import { createCameraRig } from './camera-rig.js';
@@ -604,7 +605,7 @@ function updateInspection(feature, sources, modeledRoof, architecture, partial =
       row('Derived roof color', derivedRoof);
       if (properties.fabric.roof_colour_reference) row('Roof color source', sourceNode(properties.fabric.roof_colour_reference));
     }
-    const {roof_fixtures: fixtures, roof_caps: caps} = properties.fabric;
+    const {roof_fixtures: fixtures, roof_caps: caps, roof_housings: housings} = properties.fabric;
     if (properties.fabric.roof === 'flat' && properties.roof_plan == null && validRoofFixtureRows(fixtures)) {
       function roofSource(label, reference) {
         if (typeof reference?.name === 'string' && reference.name.trim() &&
@@ -617,6 +618,10 @@ function updateInspection(feature, sources, modeledRoof, architecture, partial =
       if (validRoofCapRows(caps)) {
         row('Estimated round caps', String(caps.length));
         roofSource('Roof cap source', properties.fabric.roof_cap_reference);
+      }
+      if (Object.hasOwn(panelBays, properties.fabric.family) && properties.height_m > 7 && validRoofHousingRows(housings)) {
+        row('Estimated roof housings', String(housings.length));
+        roofSource('Roof housing source', properties.fabric.roof_housing_reference);
       }
     }
     if (!properties.roof_shape) row('Roof model', properties.fabric.roof + ' (estimated from building family)');
