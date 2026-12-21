@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {followSnowReports, liveSnowWanted, snowRequest, snowSettings, validReading} from '../src/snow-report.js';
+import {readFileSync} from 'node:fs';
+import {followSnowReports, liveSnowWanted, providers, snowRequest, snowSettings, validReading} from '../src/snow-report.js';
 import {clearWeather, setDefaultWeather, setWeather, weather, weatherReport} from '../src/weather.js';
 
 const hour = 3600, observed = Date.UTC(2026, 0, 20, 6) / 1000;
@@ -32,8 +33,9 @@ function harness(body, {live = true, at = observed + hour} = {}) {
 test('settings come from the experience block, and the request names the stations in order', () => {
   assert.equal(snowSettings({}), null);
   assert.equal(snowSettings({weather: {snow: {url: '/api/snow', stations: []}}}), null);
-  assert.deepEqual(settings, {url: '/api/snow', stations: ['00101', '00102'], hours: 24, interval: 1800,
-    attribution: 'Synthetic SYNOP'});
+  assert.deepEqual(settings, {provider: 'synop', url: '/api/snow', stations: ['00101', '00102'], hours: 24,
+    interval: 1800, attribution: 'Synthetic SYNOP', source: '/api/snow'});
+  assert.equal(snowSettings({weather: {snow: {provider: 'unknown', url: '/x', stations: ['00101']}}}), null);
   assert.equal(snowSettings({weather: {snow: {...experience.weather.snow, interval: 10}}}).interval, 300);
   assert.equal(snowRequest(settings, 'https://city.test/game/'), 'https://city.test/api/snow?stations=00101%2C00102&hours=24');
 });
@@ -49,14 +51,15 @@ test('pinned views keep the calendar', () => {
 });
 
 test('a reading is valid for its window from the observation time', () => {
-  const at = now => validReading(answer(snowy), {now, hours: 24});
+  const at = now => validReading(answer(snowy), settings, now);
   assert.equal(at(observed + 23 * hour).depth, 24);
   assert.equal(at(observed + 23 * hour).attribution, 'Synthetic SYNOP');
   assert.equal(at(observed + 24 * hour), null);
   assert.equal(at(observed - 2 * hour), null);
-  assert.equal(validReading(answer(null), {now: observed, hours: 24}), null);
-  assert.equal(validReading({version: 2, reading: snowy}, {now: observed, hours: 24}), null);
-  assert.equal(validReading(answer({...snowy, cover: 2}), {now: observed, hours: 24}), null);
+  assert.equal(validReading(answer(null), settings, observed), null);
+  assert.equal(validReading({version: 2, reading: snowy}, settings, observed), null);
+  assert.equal(validReading(answer({...snowy, cover: 2}), settings, observed), null);
+  assert.equal(validReading(null, settings, observed), null);
 });
 
 test('a live reading replaces the calendar while it is valid and the clock is live', async () => {
@@ -120,4 +123,47 @@ test('a host report without details and clearWeather', () => {
   clearWeather();
   assert.equal(weather.snow, 0.5);
   assert.equal(weatherReport(), null);
+});
+
+// Synthetic Open-Meteo answers (fixtures/open-meteo-snow/README.md), read at 2026-01-20 15:00 UTC.
+const meteo = name => JSON.parse(readFileSync(new URL(`./fixtures/open-meteo-snow/${name}.json`, import.meta.url), 'utf8'));
+const pointExperience = {weather: {snow: {provider: 'open-meteo', hours: 3}}};
+const point = snowSettings(pointExperience, {lat: 50, lon: 10});
+const fifteen = Date.UTC(2026, 0, 20, 15) / 1000;
+
+test('open-meteo: the scene centre by default, its own attribution and a direct request', () => {
+  assert.equal(snowSettings(pointExperience), null);
+  assert.deepEqual(point, {provider: 'open-meteo', url: 'https://api.open-meteo.com/v1/forecast', lat: 50, lon: 10,
+    attribution: 'Weather data by Open-Meteo.com', source: 'https://open-meteo.com/', hours: 3, interval: 1800});
+  const chosen = snowSettings({weather: {snow: {provider: 'open-meteo', lat: 53.1, lon: 23.2}}}, {lat: 50, lon: 10});
+  assert.equal(snowRequest(chosen), 'https://api.open-meteo.com/v1/forecast?latitude=53.1000&longitude=23.2000' +
+    '&current=snow_depth&timezone=GMT');
+});
+
+test('open-meteo: modelled depth gives the cover, an explicit zero clears, anything else is no reading', () => {
+  const read = name => validReading(meteo(name), point, fifteen);
+  assert.deepEqual(read('snow'), {provider: 'open-meteo', lat: 50, lon: 10, time: Date.UTC(2026, 0, 20, 14, 45) / 1000,
+    depth: 12, cover: 1, state: 'snow', modelled: true, source: 'https://open-meteo.com/',
+    attribution: 'Weather data by Open-Meteo.com'});
+  assert.equal(read('trace').cover, 0.25);
+  assert.equal(read('trace').depth, 0.3);
+  assert.equal(read('clear').cover, 0);
+  assert.equal(read('clear').state, 'clear');
+  for (const name of ['missing', 'feet', 'error']) assert.equal(read(name), null, name);
+  // Stale after `hours`.
+  assert.equal(validReading(meteo('snow'), point, fifteen + 3 * hour), null);
+});
+
+test('open-meteo: the same follower applies the reading and falls back to the calendar', async () => {
+  setDefaultWeather({snow: 0.6}, {replaceReport: true});
+  let body = meteo('clear');
+  const feed = followSnowReports({settings: point, params: new URLSearchParams(), clock: {live: true},
+    now: () => fifteen, fetch: async () => ({ok: true, json: async () => body}),
+    timers: {setTimeout: () => {}, clearTimeout: () => {}}, events: new EventTarget()});
+  await feed.started;
+  assert.equal(weather.snow, 0);
+  assert.equal(weatherReport().provider, 'open-meteo');
+  feed.stop();
+  assert.equal(weather.snow, 0.6);
+  assert.ok(Object.keys(providers).includes('synop'));
 });

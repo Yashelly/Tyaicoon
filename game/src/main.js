@@ -344,13 +344,19 @@ function sourceNode(value) {
   }
   return document.createTextNode(name ?? 'Unavailable');
 }
+// The default point of a point weather provider (snow-report.js): the centre of the scene's box.
+function sceneCentre(data) {
+  const [west, south, east, north] = data.bbox ?? [];
+  return Number.isFinite(west + south + east + north) ? {lat: (south + north) / 2, lon: (west + east) / 2} : null;
+}
+
 function creditsFor(data) {
   const credits = element('credits');
   const mapCredits = element('map-credits');
   if (!citySettings.staticAttribution) mapCredits.replaceChildren();
   const sources = [...(data.sources ?? [])];
-  const snow = data.experience?.weather?.snow;
-  if (snow?.url) sources.push({name: 'Snow cover reports', url: snow.source ?? snow.url, license: snow.attribution ?? ''});
+  const snow = snowSettings(data.experience, sceneCentre(data));
+  if (snow) sources.push({name: 'Snow cover reports', url: snow.source, license: snow.attribution});
   const imagery = data.base?.ground_imagery?.source;
   if (imagery) {
     const url = imagery.license_evidence ?? imagery.url;
@@ -1122,9 +1128,9 @@ async function loadViewer(data, baseUrl) {
   streaming.onVisualChange(render);
   const clock = startClock(clockData,scene,renderer,cascades,hemisphere,lighting,model,render,streaming.advertising,streaming.airfield,showDate);
   if (clock) citySettings.clockReady?.({clock, sceneUrl, surveyMode});
-  // Live snow on the ground where the scene names a snow feed (experience.weather.snow, docs/WEATHER.md); survey mode
+  // Live snow on the ground where the scene names a snow provider (experience.weather.snow, docs/WEATHER.md); survey mode
   // and pinned views keep the calendar.
-  if (!surveyMode) followSnowReports({settings: snowSettings(data.experience), params, clock});
+  if (!surveyMode) followSnowReports({settings: snowSettings(data.experience, sceneCentre(data)), params, clock});
   let fleetPreview, scheduled, displayBodies=[];
   // Aircraft and paint are optional. A scene without a timetable requests no flight modules.
   let flights=null,flightError=null,journey=null;

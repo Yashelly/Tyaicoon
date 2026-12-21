@@ -1,8 +1,19 @@
 # Live weather
 
-The [calendar](../game/README.md#seasons) gives each day its typical snow. A city can also show the snow that is really on the ground today. The browser asks a small JSON feed for a reading, and the reading replaces the calendar's snow while it is valid. A city without a feed, a stale or missing reading and an unreachable feed all leave the calendar in place. Only snow on the ground is read for now: snow falling, rain and fog are not.
+The [calendar](../game/README.md#seasons) gives each day its typical snow. A city can also show the snow that is really on the ground today. The browser asks the city's snow provider for a reading, and the reading replaces the calendar's snow while it is valid. A city without a provider, a stale or missing reading and an unreachable provider all leave the calendar in place. Only snow on the ground is read for now: snow falling, rain and fog are not.
 
-## Snow on the ground from SYNOP reports
+## Providers
+
+A city chooses one with `experience.weather.snow.provider`:
+
+| Provider | What it reads | Needs | Limits |
+|---|---|---|---|
+| `synop` (default) | Snow measured at weather stations, from their SYNOP reports | The edge adapter [`deploy/live-snow.js`](../deploy/live-snow.js) | Mostly one report a day. A listed station can be absent from the feed for a day, or say nothing about snow, so list more than one. |
+| `open-meteo` | Snow depth that weather models give for the exact point | Nothing on the server: the browser asks Open-Meteo | Modelled, not measured. Free for non-commercial use only. |
+
+Both give the same reading: `time`, `depth` (cm), `cover` (0–1), `state` (`snow` or `clear`), `source` and `attribution`. The same rules apply to both. A fresh explicit zero clears the snow. A missing, stale or failed reading leaves the calendar. Pinned views and the polling interval are the same too. A provider is a small object in [`snow-report.js`](../game/src/snow-report.js) with `settings`, `request` and `read`. Another source takes one more such object and its name in the harness check (`harness/experience.py`).
+
+## SYNOP: snow measured at stations
 
 Synoptic weather stations report lying snow in section 3 (`333`) of their SYNOP messages. Most European stations do so in the 06 UTC report, some also at other main hours:
 
@@ -49,7 +60,24 @@ The cover comes from E': a quarter for less than half the ground (1 and 5), thre
 
 Settings, all optional: `FEED` (another directory in the same text format), `ATTRIBUTION`, `CACHE`, `ORIGINS`, `STATIONS` and `HOURS` (used when a request names none), `TERMS`, `SLOT` and `MAX_FILES`. A city with another source of snow observations writes the same JSON.
 
+## Open-Meteo: modelled snow for one point
+
+[Open-Meteo](https://open-meteo.com/en/docs) serves a point's current `snow_depth`, the snow depth on the ground in metres. The value comes from weather model data: the default `best_match` combines DWD ICON, NOAA GFS and ECMWF IFS with high-resolution regional models where they exist. Current conditions are based on 15-minute model data, interpolated from hourly data outside central Europe and North America. The answer's `current.time` is the moment the value is valid for. The API answers with `Access-Control-Allow-Origin: *`, so the browser asks it directly:
+
+`GET https://api.open-meteo.com/v1/forecast?latitude=53.8441&longitude=22.9766&current=snow_depth&timezone=GMT`
+
+```json
+{"latitude": 53.84405, "longitude": 22.976593, "current_units": {"time": "iso8601", "interval": "seconds", "snow_depth": "m"},
+ "current": {"time": "2026-12-21T18:30", "interval": 900, "snow_depth": 0.00}}
+```
+
+A depth of 0 is an explicit zero. Above 0, 1 cm or more covers all the ground and less covers a quarter of it. A missing value, another unit or an error is no reading.
+
+The [terms](https://open-meteo.com/en/terms) allow the free API for non-commercial use only, under 10,000 calls a day, 5,000 an hour and 600 a minute. Those limits apply to each viewer, because the browser makes the call. At the default interval a viewer makes 48 calls a day. Commercial sites need an API key and the customer endpoint, which can be set as `url`. The data is licensed under [CC BY 4.0](https://open-meteo.com/en/licence). A link to Open-Meteo must stand next to where the data is shown. The default attribution, "Weather data by Open-Meteo.com" linked to https://open-meteo.com/, goes into the credits.
+
 ## Enable it
+
+### SYNOP
 
 Pick stations near the city with the SYNOP station list ([WMO OSCAR/Surface](https://oscar.wmo.int/surface/)), then check that they appear in the feed and report the snow groups. A national service may send a station's report late, or not at all on some days, so list a second station. For example, a city in north-eastern Poland might list Suwałki (12195), then Białystok (12295). Add the feed to the area or city profile:
 
@@ -63,12 +91,20 @@ Pick stations near the city with the SYNOP station list ([WMO OSCAR/Surface](htt
 
 `url` may be relative to the site. `stations` lists one to eight WMO numbers, in the order they are tried. `hours` is how long a reading stays valid after its observation, 24 by default. It also bounds the reports searched. `interval` is the polling period in seconds: 1800 by default, at least 300. `attribution` and `source` go into the credits. Rebuild. The build fetches nothing.
 
+### Open-Meteo
+
+```json
+"experience": {"weather": {"snow": {"provider": "open-meteo", "hours": 3}}}
+```
+
+`lat` and `lon` choose the point and default to the centre of the scene. `url` defaults to `https://api.open-meteo.com/v1/forecast`. `attribution` and `source` default to Open-Meteo's. `hours` and `interval` work as above. The model's current value is always recent, so a short window such as 3 hours drops an old answer quickly.
+
 ## What the viewer does
 
-[`snow-report.js`](../game/src/snow-report.js) asks the feed on opening and then every `interval`. It sets the reading's cover with `setWeather` from [weather.js](../game/src/weather.js), so the roofs, ground, trees and ice follow it as they follow the calendar. `weatherReport()` returns the reading in place (station, time, depth, source and attribution), or `null` while the calendar shows.
+[`snow-report.js`](../game/src/snow-report.js) asks the provider on opening and then every `interval`. It sets the reading's cover with `setWeather` from [weather.js](../game/src/weather.js), so the roofs, ground, trees and ice follow it as they follow the calendar. `weatherReport()` returns the reading in place (time, depth, source and attribution; the station for SYNOP, the point and `modelled: true` for Open-Meteo), or `null` while the calendar shows.
 
-- The reading holds only while it is valid: up to `hours` after its observation. After that the calendar returns, even if the feed cannot be reached.
+- The reading holds only while it is valid: up to `hours` after its observation. After that the calendar returns, even if the provider cannot be reached.
 - It holds only while the clock is live, which is the default on opening. A clock moved to another hour or day shows the calendar until **Now** is pressed.
 - Pinned views keep the calendar: `?season=`, `?snow=`, `?date=`, `?time=`, screenshots (`?shots=1`), benchmarks and survey mode. `?weather=calendar` turns the live reading off.
 
-The offline tests use synthetic bulletins in DWD's layout, `game/tests/fixtures/synop-snow/`: an explicit zero, snow, a missing, silent and stale station, a correction, wind in knots and radiation groups that look like snow groups.
+The offline tests use synthetic bulletins in DWD's layout, `game/tests/fixtures/synop-snow/`: an explicit zero, snow, a missing, silent and stale station, a correction, wind in knots and radiation groups that look like snow groups. Synthetic Open-Meteo answers in `game/tests/fixtures/open-meteo-snow/` cover snow, a trace, an explicit zero, a missing value, another unit and an error.
