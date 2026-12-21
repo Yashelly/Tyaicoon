@@ -5,7 +5,7 @@ import {airframeStations} from '../src/airframe-service.js';
 import {airframes} from '../src/airframes.js';
 import {ACCESS_SPEED_MPS, createApronRoads} from '../src/apron-roads.js';
 import {
-  BRIDGE_REST_RETRACT_M, BRIDGE_REST_SWING_RAD, CHOCKS_ON_S, CROSSING_HOLD_M, CROSSING_MAX_WAIT_S, PLACE_RADIUS_M, CROSSING_RADIUS_M, DEPOT_KINDS, HOME_MARGIN_S, MARSHAL_LEAD_S, PUSHBACK_DEFAULT_S, ROAD_HEADWAY_M, ROAD_SPEED_MPS,
+  BRIDGE_REST_RETRACT_M, BRIDGE_REST_SWING_RAD, CHOCKS_ON_S, CROSSING_HOLD_M, EARLY_START_S, CROSSING_MAX_WAIT_S, PLACE_RADIUS_M, CROSSING_RADIUS_M, DEPOT_KINDS, HOME_MARGIN_S, MARSHAL_LEAD_S, PUSHBACK_DEFAULT_S, ROAD_HEADWAY_M, ROAD_SPEED_MPS,
   STAND_ZONE_M, TURNAROUND, VEHICLE_MAX_SPEED_MPS, footprintsOverlap, planTurnaround, sampleTurnaround, turnaroundStatus, vehicleFootprint
 } from '../src/flight-turnaround.js';
 
@@ -1186,4 +1186,57 @@ test('bridge rest pose: a bridge that no rest pose within the limits clears keep
   assert.equal(far.bridge.docks, false);
   assert.equal(far.bridge.rest, null);
   assert.ok(/tolerance|range/.test(far.bridge.reason), far.bridge.reason);
+});
+
+
+// ---------------------------------------------------------------------------------------------- the hold distance
+// A vehicle that gives way waits CROSSING_HOLD_M of road distance short of the crossing: out of the span of the aircraft that is taxiing there.
+test('giving way: a waiting vehicle stays at least 38 m (straight line) from the crossing, in and out, and at the depot when the road is short', () => {
+  assert.equal(CROSSING_HOLD_M, 40);
+  const free = planTurnaround(makeRoadInput()), input = makeRoadInput();
+  const freeVisit = free.visits.find(v => v.kind === 'bowser');
+  const near = (x, z) => crossingGap(x, z) < 6 + 2 * 1.6 + 1;
+  // 1. On the way in: an aircraft is on the crossing from long before until 60 s after the first vehicle would have passed it.
+  const first = Math.min(...DEPOT_KINDS.map(kind => trackOf(input, free, kind).find(r => r.visible && crossingGap(r.x, r.z) < 6)?.t ?? Infinity));
+  const until = first + 60;
+  const blockIn = (x, z, r, t0, t1) => !(r === CROSSING_RADIUS_M && near(x, z) && t0 < until);
+  const planIn = planTurnaround(makeRoadInput({}, makeRoads(), blockIn));
+  let waited = 0;
+  for (const kind of DEPOT_KINDS) for (const r of trackOf(input, planIn, kind, input.start - 300, until)) {
+    if (!r.visible) continue;
+    assert.ok(crossingGap(r.x, r.z) >= 38, `${kind} is ${crossingGap(r.x, r.z).toFixed(1)} m from the crossing at ${r.t}`);
+    if (!r.moving && crossingGap(r.x, r.z) < 60) waited++;
+  }
+  assert.ok(waited > 10, 'a vehicle stood waiting');
+  // 2. On the way out: an aircraft taxis over the crossing while the bowser is leaving the stand.
+  const from = freeVisit.to - 20, to = freeVisit.to + 120;
+  const blockOut = (x, z, r, t0, t1) => !(r === CROSSING_RADIUS_M && near(x, z) && t1 > from && t0 < to);
+  const planOutOnly = planTurnaround(makeRoadInput({}, makeRoads(), blockOut));
+  const stay = planOutOnly.visits.find(v => v.kind === 'bowser');
+  assert.ok(stay, planOutOnly.notes.join('|'));
+  let standing = 0;
+  for (const r of trackOf(input, planOutOnly, 'bowser', freeVisit.to - 20, to)) {
+    if (!r.visible) continue;
+    assert.ok(crossingGap(r.x, r.z) >= 38 || r.t < from, `the bowser is ${crossingGap(r.x, r.z).toFixed(1)} m from the crossing at ${r.t}`);
+    if (!r.moving && crossingGap(r.x, r.z) > 38 && crossingGap(r.x, r.z) < 70) standing++;
+  }
+  assert.ok(standing > 5, 'the bowser stood waiting on the way out');
+  // 3. A crossing only 30 m of road from the depot: the vehicle waits in its depot (it is not drawn), and still comes when it is free.
+  const nodes = [world(ROAD_F, -130), world(ROAD_F, -70), world(ROAD_F, 0), world(HEAD_F, 0)];
+  const heading = (HEADING_DEG - 90 + 360) % 360, depot = {node: 0, x: nodes[0][0], z: nodes[0][1], heading};
+  const edge = (a, b, kind, crossing) => ({a, b, kind, oneway: 0, crossing});
+  const short = () => createApronRoads({nodes, edges: [edge(0, 1, 'mapped', 1), edge(1, 2, 'derived', 0), edge(2, 3, 'access', 0)],
+    access: new Map([['n12', 3]]), depots: {bus: [depot], bowser: [depot], catering: [depot]}});
+  const open = planTurnaround(makeRoadInput({}, short(), () => true));
+  const gate = trackOf(input, open, 'bowser').find(r => r.visible && crossingGap(r.x, r.z) < 6).t + 50;
+  const blockShort = (x, z, r, t0) => !(r === CROSSING_RADIUS_M && near(x, z) && t0 < gate);
+  const held = planTurnaround(makeRoadInput({}, short(), blockShort)), heldVisit = held.visits.find(v => v.kind === 'bowser');
+  assert.ok(heldVisit, held.notes.join('|'));
+  for (const r of trackOf(input, held, 'bowser', input.start - 300, gate)) assert.ok(!r.visible || crossingGap(r.x, r.z) >= 38, `at ${r.t}: ${crossingGap(r.x, r.z)}`);
+  const sampled = trackOf(input, held, 'bowser', input.start - 300, gate);
+  assert.ok(sampled.filter(r => !r.visible).length > 50, 'it waits hidden in its depot');
+});
+
+test('depot lead time: EARLY_START_S is exported for the layer', () => {
+  assert.equal(EARLY_START_S, 240);
 });

@@ -95,15 +95,16 @@ export const FUEL_S = 600;                    // nominal time of a fuel bowser a
 export const CATERING_S = 540;                // nominal time of a catering truck at the door
 export const CATERING_MIN_S = 2400;           // a turnaround shorter than this gets no catering
 export const CATERING_SHARE = 0.6;            // the share of long class C and larger turnarounds that are catered (a hash of seed, stand, id)
-export const CROSSING_HOLD_M = 12;            // a vehicle waits this far short of a taxiway crossing
+export const CROSSING_HOLD_M = 40;            // a vehicle waits at least this far (road distance) short of a taxiway crossing: out of the span of a taxiing aircraft
 export const CROSSING_MAX_WAIT_S = 120;       // the longest it waits there before the visit is moved or dropped
 export const PLACE_RADIUS_M = 8;              // an aircraft (parked or moving) this near the middle of a place edge makes it unclear
+const MARK_GAP_M = 2.2;                       // a crossing is on a trip's path within this (the first stretch from a depot is a slanted join to the lane)
 export const CROSSING_RADIUS_M = 60;          // a taxiing aircraft this near the crossing makes it unclear
 const CROSSING_STEP_S = 5, CROSSING_LEAD_S = 6, CROSSING_TRAIL_S = 4;
 const BUS_EARLY_S = 4, BUS_ARRIVE_QUEUE_S = 6, BUS_LEAVE_QUEUE_S = 6, BUS_QUEUE_GAP_M = 1.5, BUS_FOOT_GAP_M = 1.0, BUS_STAIRS_CLEAR_M = 1.0;
 const BUS_AWAY_MARGIN_S = 30, BUS_RESERVE_SLACK_S = 20, BUS_EARLY_LEAVE_S = 15, DEPOT_SNAP_M = 3.5;
 const FUEL_DELAY_S = 120, CATERING_DELAY_S = 300, CATERING_GAP_M = 0.5, BOWSER_CATERING_GAP_M = 1.5, BOWSER_GPU_GAP_M = 1.2, FUEL_MIN_S = 120;
-const EARLY_START_S = 240;                    // a depot vehicle may leave this long before the aircraft stops
+export const EARLY_START_S = 240;             // a depot vehicle may leave this long before the aircraft stops
 export const ROAD_HEADWAY_M = 15;            // two depot vehicles heading the same way on a road keep this far apart
 export const STAND_ZONE_M = 60;               // within this of the stand the footprint check applies instead
 const ROAD_STEP_S = 1;
@@ -982,10 +983,11 @@ function depotGeometry(kind, ctx, pose, route) {
       leg.pieces.forEach((piece, index) => {
         if (!piece.table) return;
         const hit = nearestOnPath(piece.path, c.x, c.z);
-        if (hit.gap < 0.6) marks.push({piece: index, s: hit.s, x: c.x, z: c.z, place});
+        if (hit.gap < MARK_GAP_M) marks.push({piece: index, s: hit.s, x: c.x, z: c.z, place, hold: null});
       });
     });
     marks.sort((a, b) => a.piece - b.piece || a.s - b.s);
+    for (const m of marks) m.hold = holdPoint(leg.pieces, m);
     geo.base[into ? 'in' : 'out'] = leg; geo.marks[into ? 'in' : 'out'] = marks;
   }
   return geo;
@@ -1008,42 +1010,69 @@ function cutPiece(piece, s0, s1) {
   return roadPiece({pts, cum, hs, length: cum[n - 1], lim: Float64Array.from(lim), minRadius: Infinity}, ROAD_SPEED_MPS);
 }
 
+// Where a vehicle gives way for a mark (a crossing or a place): CROSSING_HOLD_M of road distance before it, as {piece, s} of the leg, or
+// {start: true} when the road before the mark is shorter than that (the vehicle then waits where the trip starts: in its depot or at
+// its stand). A hold point inside a piece that has no speed table (a reversing approach) moves back to that piece's start.
+function holdPoint(pieces, m) {
+  let remaining = CROSSING_HOLD_M, k = m.piece, s = m.s;
+  while (remaining > s + 1e-9) {
+    remaining -= s;
+    do k--; while (k >= 0 && !pieces[k].path);
+    if (k < 0) return {start: true};
+    s = pieces[k].path.length;
+  }
+  const at = s - remaining;
+  return {piece: k, s: pieces[k].table && at > 0.5 ? at : 0};
+}
+
 // The leg of a trip that starts at `tStart`, with the waits at the taxiway crossings that `clearance(x, z, radius, t0, t1)` asks for:
 // a crossing that is not clear while the vehicle passes it (from CROSSING_LEAD_S before to CROSSING_TRAIL_S after) makes it stop
-// CROSSING_HOLD_M short of it and wait, in CROSSING_STEP_S steps, until the crossing is clear for the whole passage from a
-// standing start. A place edge (a road piece that an aircraft overhangs) is checked the same way at its middle, with PLACE_RADIUS_M.
+// CROSSING_HOLD_M of road distance short of it (or where the trip starts) and wait, in CROSSING_STEP_S steps, until the crossing is
+// clear for the whole passage from a standing start. A place edge (a road piece that an aircraft overhangs) is checked the same way
+// at its middle, with PLACE_RADIUS_M and the same hold distance.
 // Null when it would wait longer than CROSSING_MAX_WAIT_S. Without a callback or marks it is the base leg.
 function tripLeg(geo, into, tStart, clearance) {
   const base = geo.base[into ? 'in' : 'out'], marks = geo.marks[into ? 'in' : 'out'];
   if (!clearance || !marks.length) return base;
-  const out = [];
-  let t = tStart;
-  for (let i = 0; i < base.pieces.length; i++) {
-    let piece = base.pieces[i], offset = 0;
-    const pending = marks.filter(m => m.piece === i);
-    while (pending.length) {
-      const m = pending[0], local = m.s - offset;
-      const at = t + tableTime(piece.table, local);
-      const radius = m.place ? PLACE_RADIUS_M : CROSSING_RADIUS_M;
-      if (clearance(m.x, m.z, radius, at - CROSSING_LEAD_S, at + CROSSING_TRAIL_S)) { pending.shift(); continue; }
-      const hold = local - CROSSING_HOLD_M > 0.5 ? local - CROSSING_HOLD_M : 0;
-      let tail = piece;
-      if (hold > 0) {
-        const head = cutPiece(piece, 0, hold);
-        out.push(head); t += head.dur;
-        tail = cutPiece(piece, hold, piece.path.length);
+  // The working list: pieces of the leg, cut at hold points, with the waits; `base` is the index in the leg and `off` the distance
+  // of the entry's start from the start of that piece.
+  const work = base.pieces.map((piece, i) => ({piece, base: i, off: 0}));
+  const entryAt = (index, s) => {
+    for (let k = work.length - 1; k >= 0; k--) if (work[k].base === index && work[k].off <= s + 1e-9) return k;
+    return -1;
+  };
+  const timeBefore = k => { let t = tStart; for (let j = 0; j < k; j++) t += work[j].piece.dur; return t; };
+  for (const m of marks) {
+    const k = entryAt(m.piece, m.s), entry = work[k], local = m.s - entry.off;
+    const at = timeBefore(k) + tableTime(entry.piece.table, local);
+    const radius = m.place ? PLACE_RADIUS_M : CROSSING_RADIUS_M;
+    if (clearance(m.x, m.z, radius, at - CROSSING_LEAD_S, at + CROSSING_TRAIL_S)) continue;
+    // The hold point: cut the piece that holds it there (a no-op at a piece start); the wait goes in front of the tail.
+    let hold = 0;
+    if (!m.hold.start) {
+      const h = entryAt(m.hold.piece, m.hold.s), he = work[h], hs = m.hold.s - he.off;
+      hold = h;
+      if (hs > 0.5 && he.piece.table) {
+        const tail = {piece: cutPiece(he.piece, hs, he.piece.path.length), base: he.base, off: he.off + hs};
+        work[h] = {piece: cutPiece(he.piece, 0, hs), base: he.base, off: he.off};
+        work.splice(h + 1, 0, tail);
+        hold = h + 1;
       }
-      const pass = tableTime(tail.table, local - hold);
-      let wait = 0;
-      while (wait <= CROSSING_MAX_WAIT_S && !clearance(m.x, m.z, radius, t + wait, t + wait + pass + CROSSING_TRAIL_S)) wait += CROSSING_STEP_S;
-      if (wait > CROSSING_MAX_WAIT_S) return null;
-      if (wait > 0) out.push({type: 'rest', road: true, dur: wait, x0: tail.x0, z0: tail.z0, h0: tail.h0, x1: tail.x0, z1: tail.z0, h1: tail.h0});
-      t += wait;
-      offset += hold; piece = tail; pending.shift();
     }
-    out.push(piece); t += piece.dur;
+    const markEntry = entryAt(m.piece, m.s), after = work[markEntry];
+    let pass = tableTime(after.piece.table, m.s - after.off);
+    for (let j = hold; j < markEntry; j++) pass += work[j].piece.dur;
+    const t = timeBefore(hold);
+    let wait = 0;
+    while (wait <= CROSSING_MAX_WAIT_S && !clearance(m.x, m.z, radius, t + wait, t + wait + pass + CROSSING_TRAIL_S)) wait += CROSSING_STEP_S;
+    if (wait > CROSSING_MAX_WAIT_S) return null;
+    if (wait > 0) {
+      const p = work[hold].piece;
+      work.splice(hold, 0, {piece: {type: 'rest', road: true, dur: wait, x0: p.x0, z0: p.z0, h0: p.h0, x1: p.x0, z1: p.z0, h1: p.h0}, base: -1, off: 0});
+    }
   }
-  return {pieces: out, duration: t - tStart};
+  const pieces = work.map(e => e.piece);
+  return {pieces, duration: pieces.reduce((sum, p) => sum + p.dur, 0)};
 }
 
 // A trip in, arriving by `arrive`: the start time and the leg. When it would be late, leaving earlier (not before `earliest`) is tried

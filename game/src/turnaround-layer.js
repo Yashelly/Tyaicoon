@@ -359,8 +359,6 @@ export function occupancyAt(list, t, lead = 0) {
   }
   return null;
 }
-// How long before the aircraft stops a depot vehicle may leave (EARLY_START_S of flight-turnaround.js, which does not export it).
-export const DEPOT_LEAD_S = 240;
 
 // ------------------------------------------------------------------------------------------------------------ clearance
 // Whether no aircraft on the ground (parked or moving) is within `radius` of a point during [t0, t1]: what the planner asks a service
@@ -1215,7 +1213,7 @@ export function createTurnaroundLayer({
 
   function updateState(s, t) {
     if (!ensureOccupancies(s)) return;
-    const o = occupancyAt(s.occupancies, t, s.roaded ? DEPOT_LEAD_S : 0);
+    const o = occupancyAt(s.occupancies, t, s.roaded ? planner.EARLY_START_S : 0);
     if (!o) {
       if (s.active || s.planned) { toIdle(s); s.planned = null; }
       // Nothing is on the stand: plan the next occupancy shortly before it starts, so that no plan is built when it begins.

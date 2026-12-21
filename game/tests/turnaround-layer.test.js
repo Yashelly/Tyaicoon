@@ -791,7 +791,7 @@ test('the practice roads give plans a bus that waits at the crossing for a taxii
   for (const v of s3.visits) for (let t = v.leaves; t < v.returns; t += 0.5) {
     planner.sampleTurnaround(s3, t, out, null);
     const p = out[v.actor];
-    if (prev && p.visible && Math.hypot(p.x - prev.x, p.z - prev.z) < 1e-3 && p.x > 60 && p.x < 130) { run += 0.5; waited = Math.max(waited, run); } else run = 0;
+    if (prev && p.visible && Math.hypot(p.x - prev.x, p.z - prev.z) < 1e-3 && Math.hypot(p.x - 90, p.z - 208) >= 38 && Math.hypot(p.x - 90, p.z - 208) < 60) { run += 0.5; waited = Math.max(waited, run); } else run = 0;
     prev = {x: p.x, z: p.z};
   }
   assert.ok(waited >= 5, `S3's bus waits ${waited} s at the taxiway crossing`);
