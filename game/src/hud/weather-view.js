@@ -2,7 +2,7 @@
 // What the weather button and panel show (weather-panel.js), worked out without a page: the icon, the temperature,
 // the mode (live, calendar or manual), the rows a report gives and the sources with their age. Fields a report does
 // not give are left out, never shown as zero.
-import {fallingNow, modelled} from '../weather-report.js';
+import {modelled, weatherNow} from '../weather-report.js';
 import {say} from './weather-text.js';
 
 // Line icons in the HUD's style (24 × 24, stroked, see hud.css). Night swaps the sun for the moon.
@@ -48,22 +48,18 @@ export function age(seconds) {
 
 // The icon for a report: its conditions word, else its cloud cover, else unknown.
 export function iconOf(report) {
-  const word = report?.conditions?.value;
-  if (word) return word;
-  const cover = report?.cloud?.cover;
-  if (!Number.isFinite(cover)) return 'unknown';
-  return cover >= 0.875 ? 'cloudy' : cover >= 0.3 ? 'partly-cloudy' : 'clear';
+  return weatherNow(report)?.word ?? 'unknown';
 }
 
+// The conditions row: the word (the exact kind where it is freezing), its details and the field that decided.
 function conditionsText(report) {
-  const word = report?.conditions?.value;
-  if (!word) return null;
-  const falling = fallingNow(report);
-  const name = falling?.falling && falling.type && falling.type.startsWith('freezing') ? say(falling.type) : say(word);
+  const now = weatherNow(report);
+  if (!now) return null;
+  const name = now.falling && now.type?.startsWith('freezing') ? say(now.type) : say(now.word);
   const detail = [];
-  if (falling?.falling && (falling.intensity === 'light' || falling.intensity === 'heavy')) detail.push(say(falling.intensity));
-  if (falling?.falling && falling.shower) detail.push(say('showers'));
-  return {name, detail: detail.join(', ')};
+  if (now.falling && (now.intensity === 'light' || now.intensity === 'heavy')) detail.push(say(now.intensity));
+  if (now.falling && now.shower) detail.push(say('showers'));
+  return {name, detail: detail.join(', '), field: now.field};
 }
 
 function snowText(snow) {
@@ -97,12 +93,14 @@ export function weatherView({live, mode, manual = null, pinned = false, now, nig
   else if (mode === 'report') Object.assign(view, {mode: say('modeReport'), why: null});
   else Object.assign(view, {mode: say('modeCalendar'), why: say(pinned ? 'whyPinned' : 'whyNoReport')});
 
-  const word = conditions?.name ?? (icon !== 'unknown' ? say(icon) : null);
+  // The label follows the panel's mode and the same word as the icon and the row.
+  const word = conditions?.name ?? null;
   if (mode === 'manual') view.label = say('buttonManual');
+  else if (!known) view.label = say(mode === 'report' ? 'buttonReport' : 'buttonCalendar');
   else if (word && view.temperature) view.label = say('buttonLive', {conditions: word, temperature: exactTemperature(temperature)});
   else if (word) view.label = say('buttonLiveNoTemperature', {conditions: word});
   else if (view.temperature) view.label = say('buttonTemperature', {temperature: exactTemperature(temperature)});
-  else view.label = say('buttonCalendar');
+  else view.label = say('buttonLiveOnly');
 
   // Rows by source; sources that are the same station or provider (the map's snow reading and the report can be one
   // source under two keys) are listed once, with the age of their newest field. A row older than its source's newest
@@ -110,7 +108,7 @@ export function weatherView({live, mode, manual = null, pinned = false, now, nig
   const rowField = [];
   if (conditions) {
     view.rows.push({label: say('now'), value: conditions.name, detail: conditions.detail});
-    rowField.push('conditions');
+    rowField.push(conditions.field);
   }
   if (Number.isFinite(temperature)) {
     view.rows.push({label: say('temperature'), value: exactTemperature(temperature)});

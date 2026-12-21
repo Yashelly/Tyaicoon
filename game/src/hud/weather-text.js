@@ -6,6 +6,8 @@ export const weatherText = {
   buttonLive: 'Weather now: {conditions}, {temperature}. Open weather settings',
   buttonLiveNoTemperature: 'Weather now: {conditions}. Open weather settings',
   buttonTemperature: 'Weather now: {temperature}. Open weather settings',
+  buttonLiveOnly: 'Weather: live report. Open weather settings',
+  buttonReport: 'Weather: reported. Open weather settings',
   buttonManual: 'Weather: manual setting. Open weather settings',
   buttonCalendar: 'Weather: seasonal calendar. Open weather settings',
   title: 'Weather',

@@ -2,8 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {checkReport} from '../src/weather-report.js';
-import {followSeasons} from '../src/season.js';
+import {FIELDS, checkReport, fallingNow, freshReport, weatherNow} from '../src/weather-report.js';
+import {degreesOn, followSeasons, seasonDay} from '../src/season.js';
 import {clearWeather, liveWeather, manualWeather, onWeatherState, setDefaultWeather, setLiveWeather, setManualWeather,
   setWeather, weather, weatherMode, weatherReport} from '../src/weather.js';
 import {age, iconOf, iconSvg, weatherView} from '../src/hud/weather-view.js';
@@ -206,5 +206,182 @@ test('choosing a season in the panel shows its typical day and keeps the live re
   show('2026-04-20');
   assert.equal(weatherMode(), 'calendar');
   clearWeather();
+  reset();
+});
+
+// --- PR #97 review: one decision for the icon, label and row, and back to live across a season change.
+
+test('partial reports: precipitation decides the word when there are no conditions, with its own source and time', () => {
+  const sources = {a: {provider: 'x', station: 'A', fields: ['precipitation']}, b: {provider: 'y', station: 'B', fields: ['cloud']}};
+  const precipitation = {rate: 2, type: 'snow', intensity: 'heavy', time: 1000, from: 'a'};
+  const both = checkReport({version: 1, sources, precipitation, cloud: {cover: 0.1, time: 4600, from: 'b'}});
+  assert.deepEqual(fallingNow(both), {falling: true, type: 'snow', intensity: 'heavy', by: 'precipitation'});
+  const view = weatherView({live: both, mode: 'calendar', now: 4600});
+  assert.equal(view.icon, 'snow');
+  assert.equal(view.label, 'Weather now: Snow. Open weather settings');
+  assert.deepEqual(view.rows.map(row => [row.label, row.value, row.detail]), [['Now', 'Snow', 'heavy']]);
+  // The row's source is the precipitation's, with its age.
+  assert.deepEqual(view.sources.map(source => [source.name, source.age]), [['A', '1 h ago']]);
+  // The precipitation alone: live in the panel and in the label.
+  const alone = checkReport({version: 1, sources, precipitation});
+  const only = weatherView({live: alone, mode: 'calendar', now: 1000});
+  assert.equal(only.mode, 'Live weather');
+  assert.equal(only.label, 'Weather now: Snow. Open weather settings');
+  // Live fields the panel does not list (wind only) still read as live, not as the calendar.
+  const wind = checkReport({version: 1, sources: {a: {provider: 'x', fields: ['wind']}}, wind: {speed: 3, time: 1, from: 'a'}});
+  assert.equal(weatherView({live: wind, mode: 'calendar', now: 1}).label, 'Weather: live report. Open weather settings');
+});
+
+test('back to live across the city\'s own season change keeps the reading that came after it', () => {
+  reset();
+  const show = followSeasons(new URLSearchParams());
+  show('2026-11-30');
+  show.choose('summer');
+  setManualWeather({season: 'summer'});
+  show('2026-12-01');
+  setWeather({snow: 0.65}, {live: true, provider: 'x', time: 0, depth: 6, cover: 0.65, state: 'snow'});
+  setLiveWeather(checkReport({version: 1, sources: {a: {provider: 'x', fields: ['temperature']}},
+    temperature: {value: -1, time: 0, from: 'a'}}));
+  show.choose(null);
+  setManualWeather(null);
+  assert.equal(weather.snow, 0.65);
+  assert.equal(weatherMode(), 'live');
+  // A reading from before the change is still ended by it, also while the season is pinned.
+  reset();
+  const again = followSeasons(new URLSearchParams());
+  again('2026-11-30');
+  setWeather({snow: 0.3}, {live: true, provider: 'x', time: 0, depth: 2, cover: 0.3, state: 'snow'});
+  again.choose('summer');
+  setManualWeather({season: 'summer'});
+  again('2026-12-01');
+  again.choose(null);
+  setManualWeather(null);
+  assert.equal(weatherMode(), 'calendar');
+  reset();
+});
+
+// The same decision everywhere: every combination of fields, fresh or expired, gives one word for the icon, the
+// label and the row, agreeing with fallingNow; a live mode whenever a field is live; and the map's snow in the panel.
+test('every combination of fields: icon, label, mode, rows, fallingNow and the map agree', () => {
+  const now = 100000, old = now - 4 * 3600;
+  const variants = {
+    conditions: [null, {value: 'rain'}, {value: 'clear'}, {value: 'snow', type: 'snow', intensity: 'light'}],
+    precipitation: [null, {rate: 2, type: 'snow', intensity: 'heavy'}, {rate: 0, period: 3600}, {rate: 1, type: 'rain', shower: true}],
+    cloud: [null, {cover: 0.1}, {cover: 0.95}],
+    temperature: [null, {value: -3}],
+    snow: [null, {depth: 6, cover: 1, state: 'snow'}, {depth: 0, cover: 0, state: 'clear'}],
+    visibility: [null, {value: 800}],
+  };
+  const names = Object.keys(variants);
+  const sources = {a: {provider: 'x', station: 'A', fields: FIELDS}};
+  const falling = ['drizzle', 'rain', 'sleet', 'snow', 'hail', 'thunderstorm'];
+  let cases = 0;
+  const visit = (index, chosen) => {
+    if (index < names.length) {
+      for (const variant of variants[names[index]]) visit(index + 1, {...chosen, [names[index]]: variant});
+      return;
+    }
+    // Each set fresh, and with each field in turn expired (more than three hours old).
+    for (const expired of [null, ...names.filter(name => chosen[name])]) {
+      const answer = {version: 1, sources};
+      for (const name of names) if (chosen[name]) answer[name] = {...chosen[name], time: name === expired ? old : now, from: 'a'};
+      const live = freshReport(checkReport(answer), now + 60);
+      reset();
+      if (live?.snow) setWeather({snow: live.snow.cover}, {live: true, provider: 'x', station: 'A', ...live.snow});
+      setLiveWeather(live);
+      const shown = liveWeather();
+      const view = weatherView({live: shown, mode: weatherMode(), now: now + 60, snow: weather.snow});
+      const decision = weatherNow(shown);
+      const context = JSON.stringify({chosen, expired});
+      cases += 1;
+      // One word for icon, row and label.
+      assert.equal(view.icon, decision?.word ?? 'unknown', context);
+      const row = view.rows.find(item => item.label === 'Now');
+      assert.equal(Boolean(row), Boolean(decision), context);
+      if (row) assert.match(view.label, new RegExp(`: ${row.value}[,.]`), context);
+      // The word agrees with fallingNow whenever fallingNow knows.
+      const fall = fallingNow(shown);
+      if (fall) assert.equal(falling.includes(view.icon), fall.falling, context);
+      // A live field means a live panel and a live label.
+      const known = Boolean(shown);
+      assert.equal(view.mode === 'Live weather', known, context);
+      assert.equal(/calendar/.test(view.label), !known, context);
+      // Temperature in the row and the label together.
+      assert.equal(view.rows.some(item => item.label === 'Temperature'), Boolean(shown?.temperature), context);
+      assert.equal(/°C/.test(view.label), Boolean(shown?.temperature), context);
+      // The snow row is the map's snow.
+      assert.equal(view.rows.some(item => item.label === 'Snow on the ground'), Boolean(live?.snow), context);
+      if (live?.snow) assert.equal(weather.snow, live.snow.cover, context);
+      else assert.equal(weather.snow, 0.4, context);
+      // Every row's source is listed.
+      if (view.rows.length) assert.ok(view.sources.length >= 1, context);
+    }
+  };
+  visit(0, {});
+  assert.ok(cases > 1000);
+  reset();
+});
+
+// Switches in many orders against a small model of what the map should show.
+test('sequences of manual, live and calendar switches, season changes, expiry and new readings', () => {
+  const actions = ['reading', 'expire', 'manualSnow', 'manualSeason', 'back', 'nextDay', 'seasonChange'];
+  let seed = 7;
+  const random = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  const runs = [
+    ['manualSeason', 'seasonChange', 'reading', 'back'],
+    ['reading', 'manualSeason', 'seasonChange', 'back'],
+    ['reading', 'manualSnow', 'expire', 'back'],
+    ['manualSnow', 'reading', 'manualSeason', 'back', 'seasonChange'],
+    ['reading', 'seasonChange', 'reading', 'manualSnow', 'back'],
+  ];
+  for (let n = 0; n < 300; n++) runs.push(Array.from({length: 10}, () => actions[Math.floor(random() * actions.length)]));
+  const days = ['2026-11-26', '2026-11-27', '2026-11-28', '2026-11-29', '2026-11-30', '2026-12-01', '2026-12-02',
+    '2026-12-03', '2026-12-04', '2026-12-05', '2026-12-06', '2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10'];
+  for (const run of runs) {
+    reset();
+    const show = followSeasons(new URLSearchParams());
+    let day = 0, live = null, manualSnow = null, chosen = null, cover = 0.1;
+    show(days[day]);
+    const expected = () => {
+      const shownDay = chosen ? seasonDay(chosen, days[day]) : days[day];
+      const calendar = degreesOn(shownDay).snow;
+      if (manualSnow !== null) return manualSnow;
+      if (chosen || live === null) return calendar;
+      return live;
+    };
+    for (const [step, action] of run.entries()) {
+      if (action === 'reading') {
+        cover = Math.round((cover + 0.17) % 1 * 100) / 100;
+        live = cover;
+        setWeather({snow: cover}, {live: true, provider: 'x', time: step, depth: cover * 10, cover, state: cover ? 'snow' : 'clear'});
+      } else if (action === 'expire') {
+        live = null;
+        clearWeather();
+      } else if (action === 'manualSnow') {
+        manualSnow = 0.5;
+        setManualWeather({snow: 0.5, season: chosen});
+      } else if (action === 'manualSeason') {
+        chosen = chosen === 'summer' ? 'autumn' : 'summer';
+        show.choose(chosen);
+        setManualWeather({snow: manualSnow, season: chosen});
+      } else if (action === 'back') {
+        chosen = null;
+        manualSnow = null;
+        show.choose(null);
+        setManualWeather(null);
+      } else {
+        const before = degreesOn(days[day]).season;
+        if (action === 'seasonChange') day = days.indexOf('2026-12-01') > day ? days.indexOf('2026-12-01') : Math.min(day + 1, days.length - 1);
+        else day = Math.min(day + 1, days.length - 1);
+        if (degreesOn(days[day]).season !== before) live = null;
+        show(days[day]);
+      }
+      const context = JSON.stringify({run, step, action});
+      assert.equal(weather.snow, Math.max(0, Math.min(1, expected())), context);
+      const mode = manualSnow !== null || chosen ? 'manual' : live === null ? 'calendar' : 'live';
+      assert.equal(weatherMode(), mode, context);
+      assert.equal(Boolean(liveWeather()?.snow), mode === 'live', context);
+    }
+  }
   reset();
 });

@@ -156,6 +156,23 @@ export function fallingNow(report) {
   return {falling: true, type: precipitation.type ?? 'rain', ...detail(precipitation), by: 'precipitation'};
 }
 
+// The weather now in one word, for the weather button and panel, decided as fallingNow decides: the conditions word
+// whenever the report has one; else what falls by the precipitation field (a positive rate); else, when nothing is
+// known to fall, the sky from the cloud cover. Returns {word, falling, field} where `field` is the report field that
+// decided (its source and time are the word's), plus the type, intensity and showers of what falls; or null when the
+// report says none of it.
+const WORD_OF_TYPE = {'freezing-rain': 'rain', 'freezing-drizzle': 'drizzle'};
+export function weatherNow(report) {
+  const {by, ...falling} = fallingNow(report) ?? {falling: false};
+  if (report?.conditions?.value) return {word: report.conditions.value, field: 'conditions', ...falling};
+  if (falling.falling) return {word: WORD_OF_TYPE[falling.type] ?? falling.type, field: 'precipitation', ...falling};
+  const cover = report?.cloud?.cover;
+  if (Number.isFinite(cover)) {
+    return {word: cover >= 0.875 ? 'cloudy' : cover >= 0.3 ? 'partly-cloudy' : 'clear', field: 'cloud', falling: false};
+  }
+  return null;
+}
+
 // Whether a precipitation type belongs under a conditions word: freezing rain under rain, hail under a thunderstorm.
 const KIND = {'freezing-rain': 'rain', 'freezing-drizzle': 'drizzle'};
 function sameKind(type, conditions) {

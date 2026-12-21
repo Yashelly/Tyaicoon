@@ -105,14 +105,18 @@ export function followSeasons(params, starts = defaults) {
     const day = cityDate ?? (validDate(date) ? date : civilParts(Date.now(), clockFormatter()).date);
     const season = chosen ?? forced;
     const shown = season ? seasonDay(season, day, starts) : day;
-    if (shown === previous) return;
+    // A host's report stays until the season of the city's own day changes, also while the panel pins another
+    // season (the day shown does not change then): the change ends the report it finds, and a reading after it
+    // stands when the pin is lifted. URL cover stays pinned.
+    const own = forced ?? seasonOf(day, starts);
+    const turned = lastSeason !== own;
+    lastSeason = own;
+    if (shown === previous && !turned) return;
+    const replaceReport = turned || (override !== null && shown !== previous);
     previous = shown;
     const degrees = degreesOn(shown, starts);
     setFoliage(degrees);
-    // A host's report stays until the season of the city's own day changes. URL cover stays pinned.
-    const own = forced ?? seasonOf(day, starts);
-    setDefaultWeather({snow: override ?? degrees.snow}, {replaceReport: override !== null || lastSeason !== own});
-    lastSeason = own;
+    setDefaultWeather({snow: override ?? degrees.snow}, {replaceReport});
   }
   show.choose = name => {
     chosen = SEASONS.includes(name) ? name : null;
