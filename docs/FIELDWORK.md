@@ -100,6 +100,7 @@ For citywide work use `--map ../study/region.osm.pbf --boundary ../study/city.ge
 
 ## 5. Research the vehicles
 
+- **Intercity travel.** Does the publisher want to receive players from other cities? Confirm the public game address, permission to list it, the ICAO codes and WGS84 positions of playable airports and the mapped runway lengths and widths. Check rail stations, intercity bus stations and passenger ports independently. A city may have only one mode. Select a clear terminal view and confirm the local greeting for each airport. Keep unconfirmed links out of the [city card](CITY-CARD.md).
 - **Flight history.** Which dates, hours and runway ends have low-level coverage? Record the season, time zone, movement totals and gaps. Compare [a typical week](FLIGHTS.md) to independent hourly counts and the airport’s published statistics. Keep scheduled facts separate from track observations. For a dated airport
   board, keep the authorised adapter and snapshots in the private study.
   Refresh a rolling seven-day window and, when needed, current-day statuses
