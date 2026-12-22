@@ -130,3 +130,20 @@ test('the queue behind a car makes room for it', () => {
   queue.speed = 5;
   assert.equal(backOff(a, 4, 0, cars, bodies, collisionIndex()), null, 'not into a car that is still coming');
 });
+
+test('a car whose backing off did not help goes farther the next time, and not without end', () => {
+  const again = knot(), [car] = (again.look(100), again.cars.filter(c => c.backing)), first = car.backing.metres;
+  for (const c of again.cars) c.backing = null;
+  // Its partner cannot go back at all here, so it is this car's turn again.
+  const other = again.cars.find(c => c !== car), wall = collisionIndex();
+  wall.add({...privateBody(other, other.m - 4.9, 0), id: 'bus'});
+  car.backedOff = {t: 116, at: car.m, reach: first, lane: car.lane};
+  again.look(118, wall);
+  assert.equal(car.backing, null, 'not at once');
+  again.look(140, wall);
+  assert.ok(car.backing.metres >= first + 2, `${car.backing.metres} m after ${first} m`);
+  car.backing = null;
+  car.backedOff = {t: 160, at: car.m, reach: 9, lane: car.lane};
+  again.look(200, wall);
+  assert.equal(car.backing, null, '10 m in all');
+});

@@ -8,7 +8,7 @@ import {approachConflict,bodyOverlap,clearAdvance,privateAdvance,clearOfMovement
 const intentStart=scratchBody();
 import {createTransitMotion} from './traffic-transit-motion.js';
 import {clearStopMetre,sweepArrival,sweptIds} from './transit-sweep.js';
-import {BACK_STEP_M,WATCH_S,createDeadlockRelease} from './traffic-deadlock.js';
+import {BACK_STEP_M,PAST_M,WATCH_S,createDeadlockRelease} from './traffic-deadlock.js';
 import {createKnotRecovery,MOVED_M,REVERSE_STEP_M,SEPARATION_M} from './knot-recovery.js';
 import {interpolateTransitRig} from './transit-footprints.js';
 import {createTransitPriority} from './transit-priority.js';
@@ -954,7 +954,8 @@ export function createDrivers(net,scheduled=()=>[],display=()=>[],options={}) {
         }
         c.committed=false;c.pocketExit=c.pocketPermit=c.pocketSignal=null;c.relief=null;
         c.speed=0;c.braking=true;c.wait+=step;
-        if(t>=b.until)c.backedOff=t;  // it did not help: let another car of the ring try
+        // It did not help: let another car of the ring try first, and go farther back the next time.
+        if(t>=b.until){const at=c.backedOff?.at??c.m+b.metres-b.left;c.backedOff={t,at,reach:at-c.m,lane:c.lane};}
         if(t>=b.until || b.left<=0 && !(history.get(b.freed)?.speed<.35))c.backing=null;
         bodies.add(privateBody(c,c.m,t,tickBodies.take()));
         continue;
@@ -1030,6 +1031,7 @@ export function createDrivers(net,scheduled=()=>[],display=()=>[],options={}) {
       c.braking=accel<-.8 || nextSpeed<.25 || d<planned-.01;
       const waited=c.wait;
       c.speed=Math.min(nextSpeed,d/step+.05);c.wait=c.speed<.35?c.wait+step:0;
+      if(c.backedOff && (c.lane!==c.backedOff.lane || c.m>c.backedOff.at+PAST_M))c.backedOff=null;
       c.room=Math.min(Math.max(0,gap-standstill-d),Math.max(0,clear-d));
       c.m+=d;c.travel+=d;
       if(waits && c.wait>0)recordWait(c,{planned,clear,requested,d,limit,ahead,front,limitIds,touching});

@@ -5,12 +5,13 @@
 import {bodyOverlap,collisionIndex,movementSweep,privateBody} from './traffic-collisions.js';
 import {waitRings} from './traffic-waits.js';
 
+export const PAST_M=3;              // this far beyond where it was stuck, a car's failed attempts are forgotten
 export const WATCH_S=10;            // a car standing this long notes whom it waits for
 const CONFIRM_S=15, CHECK_S=2;      // every car of the ring has stood this long; how often rings are looked for
 const BACK_M=10, STEP_M=.25;         // the farthest a car backs off, and how much of it in one step (0.5 m/s)
 const GAP_M=.15, FREE_M=3, HOLD_S=15;
 const QUEUE_CARS=8;                 // at most this many cars of a queue make room
-const RETRY_S=20;                   // a car whose backing off did not help is not asked again for this long
+const RETRY_S=20, FARTHER_M=2;      // a car whose backing off did not help is asked again after this long, and to go this much farther
 const FREED_M=8;                    // the freed car must have this much of its way clear of the one that backs off
 
 export function createDeadlockRelease(){
@@ -33,7 +34,7 @@ export function createDeadlockRelease(){
       const release=choose(ring.map(id=>rows.get(id)),t,{cars,bodies,buses,advance});
       if(!release){if(!known.has(key))stats.stuck++;continue;}
       const {car,plan,freed}=release;
-      for(const [other,metres] of plan)other.backing={left:metres,until:t+metres/STEP_M/2+HOLD_S,freed};
+      for(const [other,metres] of plan)other.backing={left:metres,metres,until:t+metres/STEP_M/2+HOLD_S,freed};
       stats.released++;
       const place=car.lane.to;
       stats.places.set(place,(stats.places.get(place)??0)+1);
@@ -45,12 +46,15 @@ export function createDeadlockRelease(){
   function choose(ring,t,{cars,bodies,buses,advance}){
     let best=null;
     for(const {car} of ring){
-      if(t-(car.backedOff??-Infinity)<RETRY_S)continue;
+      const failed=car.backedOff;
+      if(t-(failed?.t??-Infinity)<RETRY_S)continue;
+      // Measured from the place where it first got stuck: it may have crept forward again since.
+      const ahead=failed?failed.at-car.m:0,least=Math.max(STEP_M,failed?failed.reach+FARTHER_M-ahead:0),most=BACK_M-ahead;
       for(const {car:other,for:ids} of ring){
         if(other===car || !ids.includes(car.id))continue;
         const way=[...movementSweep(other,t,advance,FREED_M)];
         if(way.some(({distance,body})=>distance<=FREE_M && meets(body,other,car,bodies,buses)))continue;
-        for(let d=STEP_M;d<=BACK_M && !(best && d>=best.metres);d+=STEP_M){
+        for(let d=least;d<=most && !(best && d>=best.metres);d+=STEP_M){
           const back=privateBody(car,car.m-d,t);
           if(way.some(({body})=>bodyOverlap(body,back,GAP_M)>0))continue;
           const plan=backOff(car,d,t,cars,bodies,buses);
