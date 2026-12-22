@@ -4,6 +4,7 @@ import {frontageFinish, addRoofRuns} from './roof-plans.js';
 import * as THREE from 'three';
 import { modeledRoof, subdivideTriangle } from './roofs.js';
 import { computeStreetSpace } from './street-space.js';
+import {courtyardCover} from './entrance-walks.js';
 import { adDimensions } from './outdoor-advertising.js';
 import { computeVegetation, packVegetation } from './vegetation.js';
 import { surface } from './terrain-palette.js';
@@ -457,10 +458,10 @@ export function computeTile(tile, info = {}, {decksOnly = false} = {}) {
         indices.push(start, start + columns, start + 1, start + 1, start + columns, start + columns + 1);
       }
     }
-    if (vergeVertices) for (const [x, y, z] of vergeVertices) {
+    if (vergeVertices) for (const [x, y, z, u = x, v = z] of vergeVertices) {
       indices.push(positions.length / 3);
       positions.push(x, y, z);
-      uv.push((x-g.x0)/(g.x1-g.x0), (z-g.z0)/(g.z1-g.z0));
+      uv.push((u-g.x0)/(g.x1-g.x0), (v-g.z0)/(g.z1-g.z0));
     }
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
@@ -613,11 +614,11 @@ export function computeTile(tile, info = {}, {decksOnly = false} = {}) {
         for (let k = 0; k < boundary.length; k++) emit([center, boundary[k], boundary[(k + 1) % boundary.length]]);
         }
     }
-    if (vergeVertices) for (const [x, y, z] of vergeVertices) {
+    if (vergeVertices) for (const [x, y, z, u = x, v = z] of vergeVertices) {
       out3.push(x, y, z);
       outNormal.push(0, 1, 0);
-      outUv.push(((x + ox - grid.x0) / gw * rasterWidth - left) / cropWidth,
-        ((z + oz - grid.z0) / gd * rasterHeight - top) / cropHeight);
+      outUv.push(((u + ox - grid.x0) / gw * rasterWidth - left) / cropWidth,
+        ((v + oz - grid.z0) / gd * rasterHeight - top) / cropHeight);
     }
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(out3, 3));
@@ -1599,7 +1600,7 @@ export function computeTile(tile, info = {}, {decksOnly = false} = {}) {
   const shelterBuildings = new Set(geography.flatMap(f =>
     (f.properties.shelterOutlines ?? []).map(outline => 'building-osm-way-'+outline.way)));
   const entries = addBuildings((tile.buildings ?? []).filter(f => !shelterBuildings.has(f.id)));
-  if (street.finishWalks?.()) use('street|main|pavement');
+  if (street.finishWalks?.(courtyardCover(tile, frame, pointInRing))) use('street|main|pavement');
   if (vergeVertices) {
     ground();
     out.items.unshift(out.items.pop());

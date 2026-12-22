@@ -889,8 +889,10 @@ export function computeStreetSpace(features, project, elevation, roadDecks = new
     geometry.computeBoundingSphere();
     return {kind, geometry, features: batch.features, ends: batch.ends};
   }
-  function finishWalks() {
-    for (const profiles of courtyards) courtyardGround(profiles, elevation, vergeVertices);
+  function finishWalks(cover) {
+    const occupied = (x, z) => pavingAt(x, z, -.15) || nearby(segments, x, z).some(
+      ({a,b,p}) => p.kind === 'road' && distanceTo(a, b, x, z) < widthOf(p)/2 + .15);
+    for (const profiles of courtyards) courtyardGround(profiles, elevation, vergeVertices, cover, occupied, face);
     const batch = batches.get('pavement');
     if (!batch) return false;
     const complete = packSurface('pavement', batch);
@@ -920,7 +922,7 @@ export function computeStreetSpace(features, project, elevation, roadDecks = new
   );
   const result = {surfaces, furniture, stats, stopFrames, pavingAt, walkEndAt: walkEnds ? walkEndAt : undefined};
   if (vergeVertices) {
-    result.walkFor = feature => entranceWalksFor(feature, elevation, base, face, courtyards);
+    result.walkFor = feature => entranceWalksFor(feature, elevation, base, face, courtyards, !dropBelow);
     result.finishWalks = finishWalks;
   }
   return result;

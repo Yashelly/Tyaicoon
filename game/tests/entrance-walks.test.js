@@ -5,13 +5,14 @@ import {computeTile} from '../src/geometry.js';
 import {wrapV1} from '../src/tile-build.js';
 const lonLat = ([x, y]) => [x / 111320, y / 111132];
 const walks = [[1, 0, -5, 1.8, .25, 'road']];
-function draw(entrance_walks, {family='brick', dropBelow=0, geography = [], doors = [[12,-6],[-12,-6]], reverse=false, height=25.6}={}) {
+function draw(entrance_walks, {family='brick', dropBelow=0, geography = [], cover = [], vegetation = [], doors = [[12,-6],[-12,-6]], reverse=false, height=25.6}={}) {
   const ring = [[0,0],[17,0],[58,0],[58,12],[0,12],[0,0]].map(lonLat);
   const field = family.startsWith('panel-') ? 'panel_entrances' : 'apartment_entrances';
   const fabric = {family,roof:'flat',[field]:doors,entrance_walks};
   const block = {id:'slab',type:'Feature',geometry:{type:'Polygon',coordinates:[reverse ? ring.reverse() : ring]},
     properties:{height_m:height,floors:8,fabric}};
-  const tile = wrapV1({bbox:[-.001,-.001,.001,.001],buildings:{features:[block]},geography:{features:geography}});
+  const tile = wrapV1({bbox:[-.001,-.001,.001,.001],buildings:{features:[block]},
+    geography:{features:geography},land_cover:{features:cover},vegetation:{features:vegetation}});
   return computeTile(tile,{dropBelow,roofGrid:dropBelow>=1?4:0});
 }
 function footpath(points) {
@@ -33,17 +34,27 @@ test('a skewed driveway approach follows the supplied door across a survey cut a
       assert.equal(uv.array.length / 2, position.array.length / 3);
       assert.ok([...position.array, ...normal.array, ...uv.array].every(Number.isFinite));
       const p = position.array;
-      assert.ok(Math.abs(p[0] - 17.9) < 1e-5 && Math.abs(p[3] - 16.1) < 1e-5);
+      assert.ok(Math.abs(p[0] - 17.815) < 1e-5 && Math.abs(p[3] - 16.185) < 1e-5);
       assert.ok(p[2] <= depth && p[2] > depth - .05);
       assert.ok(normal.array[1] > .9);
       // On flat terrain the street's display offset must never turn into
-      // a wedge of concrete. Only the thin edge sits below the paving.
+      // a wedge of concrete. The borders use the outer 85 mm on each side.
+      const ends = new Set();
+      let raised = false;
       for (let i = 1; i < p.length; i += 3) {
-        assert.ok(p[i] > .539 && p[i] < .606);
-        if (normal.array[i] > .9) assert.ok(Math.abs(p[i] - .605) < .0001);
+        const x = p[i-1] - 17, z = p[i+1];
+        assert.ok(Math.abs(x) < .9001 && p[i] > .539 && p[i] < .638);
+        if (p[i] > .606) {
+          raised = true;
+          assert.ok(Math.abs(x) > .8149);
+        }
+        if (normal.array[i] > .9 && Math.abs(z - (5.06 + .25*x/.9)) < .001) {
+          assert.ok(Math.abs(p[i] - .605) < .0001);
+          if (Math.abs(x) > .899) ends.add(Math.sign(x));
+        }
       }
-      const end = p.slice(-54);
-      assert.ok(Math.abs(end[8] - 5.25) < .1 && Math.abs(end[14] - 4.75) < .1);
+      assert.ok(raised);
+      assert.equal(ends.size, 2);
     }
   }
 });
@@ -68,6 +79,55 @@ test('a shared lawn stays level across the frontage using the original ground ma
   }
 });
 
+const paired = [[0, 0, -6, 2, 0, 'road'], [1, 0, -6, 2, 0, 'road']];
+function parcel(cover, west, east, near, far) {
+  const ring = [[west,-near],[east,-near],[east,-far],[west,-far],[west,-near]];
+  return {type:'Feature', properties:{cover}, geometry:{type:'Polygon',coordinates:[ring.map(lonLat)]}};
+}
+
+test('a short straight frontage has a narrow apron between the steps, clear of mapped paths', () => {
+  function apron(tile) {
+    const surface = tile.street.surfaces.find(s => s.kind === 'pavement');
+    const p = surface.geometry.attributes.position.array;
+    const normal = surface.geometry.attributes.normal.array;
+    const found = [];
+    for (let i = 0; i < p.length; i += 3) {
+      if (p[i] > 20 && p[i] < 38 && p[i+2] >= 0 && p[i+2] < .65 && p[i+1] < .64 && normal[i+1] > .95) {
+        found.push([p[i+2],p[i+1]]);
+      }
+    }
+    return found;
+  }
+  for (const reverse of [false,true]) {
+    const tile = draw(paired,{reverse});
+    assert.equal(tile.street.surfaces.length,1);
+    const strip = apron(tile);
+    assert.ok(strip.some(([d,y]) => d === 0 && Math.abs(y - .625) < .001));
+    assert.ok(strip.some(([d,y]) => Math.abs(d - .62) < .001 && Math.abs(y - .604) < .001));
+  }
+  assert.deepEqual(apron(draw(paired,{geography:[footpath([[29,-5],[29,0]])]})),[]);
+  assert.deepEqual(apron(draw(paired,{cover:[parcel('parking',22,28,0,2)]})),[]);
+  const tree = {id:'tree',geometry:{type:'Point',coordinates:lonLat([26.25,-.17])},
+    properties:{kind:'tree',height_m:5,crown_diameter_m:2,trunk_diameter_m:.14,form:'broadleaf'}};
+  assert.deepEqual(apron(draw(paired,{vegetation:[tree]})),[]);
+  assert.deepEqual(apron(draw(paired,{dropBelow:.5})),[]);
+});
+
+test('only mapped lawn edges move their parcel UVs, without moving the terrain or parking', () => {
+  const ground = cover => draw(paired,{cover}).items.find(item => item.material === 'tile:landcover').geometry.attributes;
+  const lawn = parcel('lawn',18.5,39.5,.7,5.4);
+  const empty = ground([]), green = ground([lawn]);
+  assert.deepEqual(green.position.array,empty.position.array);
+  assert.notDeepEqual(green.uv.array,empty.uv.array);
+  assert.deepEqual(ground([parcel('parking',18,40,0,6.1)]).uv.array,empty.uv.array);
+  assert.deepEqual(ground([lawn,parcel('paving',18,40,0,6.1)]).uv.array,empty.uv.array);
+  for (let i=0; i<green.uv.array.length; i+=2) {
+    const dx = (green.uv.array[i]-empty.uv.array[i])*222.64;
+    const dz = (green.uv.array[i+1]-empty.uv.array[i+1])*222.264;
+    assert.ok(Math.hypot(dx,dz) < 2.9);
+  }
+});
+
 test('a low window keeps its original entrance when the raised surface cannot fit', () => {
   const options = {family: 'panel-relief', height: 19.5};
   assert.deepEqual(draw(walks, options), draw(undefined, options));
@@ -87,7 +147,7 @@ test('a path approach shares the pavement batch without changing the mapped path
     const p = surface.geometry.attributes.position.array;
     assert.deepEqual(p.slice(0, surface.ends[0] * 9), before.surfaces[0].geometry.attributes.position.array);
     for (let i = surface.ends[0] * 9 + 1; i < p.length; i += 3) {
-      assert.ok(p[i] > .629 && p[i] < .696);
+      assert.ok(p[i] > .629 && p[i] < (dropBelow ? .696 : .728));
     }
   }
   const far = {geography, dropBelow: 1};

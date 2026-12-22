@@ -86,7 +86,19 @@ export function panelEntrances(doors, {family, levels, seed, entranceColor, deta
         limit = clear - thickness;
       }
     }
+    // Supplied panel stairs have a blank first storey up to the next slab.
+    // Use that space for a compact porch on a high courtyard frontage. Keep
+    // the balcony lip on ordinary panels and never lift an existing footway.
+    if (end?.draw && (!ordinary || family === 'panel') && end.height + 2.12 > limit) {
+      const ceiling = Math.min(top, sill + storey - (ordinary ? .12 : 0)) - .03;
+      const room = ceiling - Math.max(end.height, end.peak) - 2.12;
+      if (room >= .09) {
+        thickness = room >= slab ? slab : .09;
+        limit = ceiling - thickness;
+      }
+    }
     const paved = end && end.height > terrain && end.height + 2.12 <= Math.min(top, limit);
+    const estimated = paved && end.draw;
     const base = paved ? end.height : terrain;
     // Size from pavement, even on a foundation a full storey high downhill.
     const head = Math.min(top, paved ? limit : headLimit, base + 2.55);
@@ -119,14 +131,14 @@ export function panelEntrances(doors, {family, levels, seed, entranceColor, deta
     }
     if (!detailed) {
       front(0, 1.57, .09, base, head - .12, door);
-      if (paved) end.draw?.(0);
+      if (estimated) end.draw(0, 0);
       continue;
     }
 
     const w = Math.min(half - .045, tower ? 1.42 : 1.22);
     const ground = (x, z) => {
       const p = at(x, z);
-      return elevation(p.x, -p.y) + (paved && end.draw ? base - terrain : 0);
+      return elevation(p.x, -p.y) + (estimated ? base - terrain : 0);
     };
     // Only the raised pattern has a flight. Fit it to the ground at its foot;
     // a steep crossfall or a nearby return falls back to the shorter landing.
@@ -137,40 +149,57 @@ export function panelEntrances(doors, {family, levels, seed, entranceColor, deta
     const highest = Math.max(paved ? end.peak + depth * end.slope : base, ...corners);
     const flight = space && type === 'raised' && (!paved || end.run > foot + .1);
     const low = flight ? ground(0, foot) : base;
-    const raised = flight && head - low >= 2.46 && low >= base - .22
+    const raised = flight && head - low >= (estimated ? 2.48 : 2.46) && low >= base - .22
       && highest < low + .32 && clear(foot) && [-w, w].every(x => Math.abs(ground(x, foot) - low) <= .075
         && ground(x, depth) < low + .20 && ground(x, depth + .41) < low + .095);
     // Keep a low doorstep above the higher corner on modest longitudinal grades.
     // On a steep crossfall use only the framed opening.
     const lower = Math.min(terrain, ...corners, raised ? low : base) - .12;
     const stepTop = Math.max(base + .12, highest + .075);
-    // The riser extends to the original ground on either side of the path.
-    const hasStep = raised || space && stepTop < head - 2.08 && stepTop - lower <= .45 + (base - terrain);
+    // Measure the exposed step on the low side of the paving, even where
+    // the original ground is lower still. Never build a tall plinth there.
+    const footLevel = estimated ? Math.min(base, ...corners) : lower + .12 + (base - terrain);
+    const hasStep = raised || space && stepTop < head - (estimated ? 2.12 : 2.08)
+      && stepTop - footLevel <= .33;
     const landing = raised ? low + .36 : hasStep ? stepTop : base;
     // Keep the steps against the landing. Omit an estimate that would leave
     // too little headroom under the first window or balcony.
-    if (paved) end.draw?.(raised ? foot : hasStep ? depth : 0);
+    if (estimated) end.draw(raised ? foot : hasStep ? depth : 0, hasStep ? w : 0);
 
     // The frame keeps the same centre at both detail levels. Fill the space
     // between the side walls so stair glazing cannot show through the jambs.
     front(0, space ? w*2 - .025 : 1.95, .04, terrain, head, surround);
     front(0, 1.57, .09, base, head - .12, door);
     if (head - landing >= 2.08) {
-      const lintel = Math.min(head - .17, landing + 2.08);
+      const compact = head - landing < 2.21;
+      const lintel = Math.min(head - (compact ? .08 : .17), landing + 2.08);
       front(0, 1.51, .10, landing + .02, lintel + .025, shadow);
       front(.225, 1.01, .115, landing + .04, lintel, leaf, door);
       front(-.518, .42, .115, landing + .04, lintel, leaf, door);
       if (tower && head - lintel > .28) front(0, 1.46, .11, lintel + .055, head - .16, darkGlass, glass);
       if (glazed || tower) front(-.518, .32, .132, landing + .32, lintel - .09, darkGlass, glass);
-      if (glazed) front(.225, .82, .132, landing + .42, lintel - .09, darkGlass, glass);
+      if (glazed) {
+        front(.225, .82, .132, landing + .42, lintel - .09, darkGlass, glass);
+        front(.225, .82, .14, landing + .95, landing + 1.01, frame);
+      } else {
+        // Pressed steel door with two recessed panels and a solid kick plate.
+        for (const [bottom, top] of [[landing + .27, landing + .86], [landing + .97, lintel - .11]]) {
+          front(.275, .75, .122, bottom, top, shadow);
+          front(.275, .69, .13, bottom + .035, top - .03, door, leaf);
+        }
+      }
       front(.225, 1.01, .125, landing + .035, landing + .15, steel);
       front(-.19, .06, .13, landing + .93, landing + 1.28, frame);
       front(-.19, .04, .18, landing + .95, landing + 1.26, metal);
       for (const y of [.95, 1.23]) wall(at(-.19, .11), at(-.19, .18), landing + y, landing + y + .03, steel);
-      front(-.86, .13, .085, landing + 1.16, landing + 1.46, frame);
-      front(-.86, .085, .10, landing + 1.22, landing + 1.31, metal);
-      front(-.86, .08, .10, landing + 1.39, landing + 1.415, glass);
-      front(0, .32, .095, head - .115, head - .045, lamp);
+      // On an opaque door the narrow fixed leaf carries the entry phone.
+      // Keep it off the glass on the other two patterns.
+      const phone = glazed || tower ? -.86 : -.515;
+      front(phone, .16, .14, landing + 1.12, landing + 1.49, frame);
+      front(phone, .115, .15, landing + 1.17, landing + 1.30, metal);
+      front(phone, .1, .15, landing + 1.39, landing + 1.435, glass);
+      if (compact && thickness) deck(.34, .27, .39, head - .008, lamp, true);
+      else if (!compact) front(0, .32, .095, head - .115, head - .045, lamp);
     }
     if (!space) continue;
     // An early open porch has a single windbreak. Later stairwells have
@@ -179,14 +208,18 @@ export function panelEntrances(doors, {family, levels, seed, entranceColor, deta
     for (const side of [-1, 1]) {
       const edge = side * w, inner = side * Math.max(.94, w - (glazed ? .085 : .18));
       const end = open && side === 1 ? .18 : reach;
-      wall(at(inner, .02), at(inner, end), landing, head, reveal, cheek);
-      wall(at(inner, end), at(edge, end), landing, head, cheek);
-      wall(at(edge, end), at(edge, .01), landing, head, cheek);
+      const bottom = hasStep ? landing : lower;
+      wall(at(inner, .02), at(inner, end), bottom, head, reveal, cheek);
+      wall(at(inner, end), at(edge, end), bottom, head, cheek);
+      wall(at(edge, end), at(edge, .01), bottom, head, cheek);
     }
     if (!hasStep) continue;
     function step(start, end, y, bottom) {
       deck(w*2, start, end, y, concrete);
-      front(0, w*2, end, bottom, y, riser);
+      // Cast nosing across the full width. Split the face to avoid overlaying
+      // a second strip on the riser.
+      front(0, w*2, end, bottom, y - .035, riser);
+      front(0, w*2, end, y - .035, y, concrete);
       for (const x of [-w, w]) wall(at(x, start), at(x, end), lower, y, riser);
     }
     step(0, depth, landing, raised ? landing - .12 : lower);
@@ -198,13 +231,20 @@ export function panelEntrances(doors, {family, levels, seed, entranceColor, deta
     }
     if (!raised) continue;
     step(depth, depth + .41, low + .24, low + .12);
-    step(depth + .41, foot, low + .12, low - .12);
+    step(depth + .41, foot, low + .12, lower);
     for (const side of [-1, 1]) {
       const x = side * (w - .092);
       for (const z of [.62, depth - .055, foot - .055]) {
         const y = z < depth ? landing : low + .12;
         front(x, .05, z, y, y + .90, frame);
-        wall(at(x, z), at(x, z + .05), y, y + .90, steel);
+        for (const edge of [x - .025, x + .025]) wall(at(edge, z), at(edge, z + .05), y, y + .90, steel);
+      }
+      // An infill upright sits on each tread and terminates under the rail.
+      for (const d of [.205, .615]) {
+        const z = depth + d, y = low + (d < .41 ? .24 : .12);
+        const rail = landing + .87 - d * .24 / .82;
+        front(x, .03, z, y, rail, frame);
+        wall(at(x, z), at(x, z + .03), y, rail, steel);
       }
       deck(.05, .62, depth, landing + .90, steel, false, x);
       deck(.05, depth, foot, landing + .90, steel, false, x, -.24);
