@@ -36,6 +36,21 @@ function drawWithCamera(mesh, camera, material = mesh.material) {
   return range;
 }
 
+// WebGLShadowMap passes the viewer and the light's camera in separate slots.
+function shadow(mesh, x, depth = new THREE.MeshDepthMaterial(), group = null) {
+  const eye = new THREE.OrthographicCamera(-1, 1, 1, -1, .1, 100);
+  eye.position.set(0, 0, 5);
+  eye.updateMatrixWorld();
+  const light = eye.clone();
+  light.position.x = x;
+  light.updateMatrixWorld();
+  const args = [null, mesh, eye, light, mesh.geometry, depth, group];
+  mesh.onBeforeShadow(...args);
+  const range = {...mesh.geometry.drawRange};
+  mesh.onAfterShadow(...args);
+  return range;
+}
+
 // Exercise the actual idle queue, including partial work and cancellation.
 function idle(t) {
   const previous = globalThis.requestIdleCallback;
@@ -69,6 +84,64 @@ test('street spans follow the camera, retaining disjoint runs, original hooks an
   assert.equal(draw(mesh, 100).count, 0);
   const ray = new THREE.Raycaster(new THREE.Vector3(-20, 0, 5), new THREE.Vector3(0, 0, -1));
   assert.equal(ray.intersectObject(mesh)[0].faceIndex, 0);
+});
+
+test('sun cascades retain off-screen casters and restore the original range before the next pass', t => {
+  const {drain} = idle(t);
+  const mesh = road([-20, -20, 0, 0, 0, 20, 20, 20, 20], true, 3);
+  mesh.castShadow = true;
+  const original = mesh.geometry.drawRange, events = [];
+  mesh.onBeforeShadow = function (_, object, eye, light, shape) {
+    assert.equal(this, object);
+    assert.equal(shape.drawRange, original);
+    events.push(['before', eye.position.x, light.position.x]);
+  };
+  mesh.onAfterShadow = function (_, object, eye, light, shape) {
+    assert.equal(this, object);
+    assert.equal(shape.drawRange, original);
+    events.push(['after', eye.position.x, light.position.x]);
+  };
+  installStaticRanges(mesh);
+  drain();
+  assert.deepEqual(shadow(mesh, 20), {start: 5 * run, count: 3 * run + 9});
+  assert.deepEqual(events, [['before', 0, 20], ['after', 0, 20]]);
+  assert.deepEqual(draw(mesh), {start: 2 * run, count: 3 * run});
+  assert.deepEqual(shadow(mesh, -20), {start: 0, count: 2 * run});
+  assert.equal(shadow(mesh, 50).count, 0);
+  assert.equal(mesh.geometry.drawRange, original);
+});
+
+test('shadow range trimming leaves custom passes, shared callbacks and edited geometry alone', t => {
+  const {drain} = idle(t);
+  const mesh = road(Array(8).fill(20));
+  mesh.castShadow = true;
+  installStaticRanges(mesh);
+  drain();
+  assert.equal(shadow(mesh, 0).count, 0);
+  mesh.geometry.setDrawRange(6, 9);
+  assert.deepEqual(shadow(mesh, 0), {start: 6, count: 9});
+  mesh.geometry.setDrawRange(0, Infinity);
+  assert.deepEqual(shadow(mesh, 0, undefined, {start: 0, count: run}), full);
+  assert.deepEqual(shadow(mesh, 0, new THREE.MeshDistanceMaterial()), full);
+  assert.deepEqual(shadow(mesh, 0, new THREE.MeshDepthMaterial({wireframe: true})), full);
+  assert.deepEqual(shadow(mesh, 0, new THREE.MeshDepthMaterial({displacementMap: new THREE.Texture()})), full);
+  const depth = new THREE.MeshDepthMaterial();
+  depth.onBeforeCompile = () => {};
+  assert.deepEqual(shadow(mesh, 0, depth), full);
+  for (const key of ['customDepthMaterial', 'customDistanceMaterial']) {
+    mesh[key] = new THREE.MeshDepthMaterial();
+    assert.deepEqual(shadow(mesh, 0), full);
+    mesh[key] = undefined;
+  }
+  const highlight = mesh.clone();
+  highlight.onBeforeShadow = mesh.onBeforeShadow;
+  highlight.onAfterShadow = mesh.onAfterShadow;
+  assert.deepEqual(shadow(highlight, 0), full);
+  mesh.material.userData.extraUnits = true;
+  assert.deepEqual(shadow(mesh, 0), full);
+  delete mesh.material.userData.extraUnits;
+  mesh.geometry.attributes.position.needsUpdate = true;
+  assert.deepEqual(shadow(mesh, 0), full);
 });
 
 test('panning and tilting a perspective camera retains every intersecting triangle', t => {

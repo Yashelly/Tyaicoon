@@ -81,21 +81,26 @@ function* build(mesh, geometry, position, index, count) {
     if (end % (16 * RUN) === 0) yield;
   }
 
+  function trim(camera, shape, material, group, range) {
+    // Other passes can supply replacement materials or a partial draw range of their own.
+    if (shape !== geometry || !camera?.isCamera || !staticMaterial(material) || group ||
+      shape.drawRange.start !== 0 || shape.drawRange.count !== Infinity ||
+      shape.attributes.position !== position || shape.index !== index ||
+      position.version !== version || index?.version !== indexVersion ||
+      position.array !== xyz || index?.array !== indices) return null;
+    visibleSpan(bounds, count, camera, mesh.matrixWorld, range);
+    const saved = shape.drawRange;
+    shape.drawRange = range;
+    return saved;
+  }
+
   const before = mesh.onBeforeRender, after = mesh.onAfterRender;
   const range = {start: 0, count: 0};
   let original;
   mesh.onBeforeRender = function (renderer, scene, camera, shape, material, group) {
     before.call(this, renderer, scene, camera, shape, material, group);
-    // Selection highlights can borrow the source mesh's callbacks. Other passes can
-    // supply replacement materials or a partial draw range of their own.
-    if (this !== mesh || shape !== geometry || !camera?.isCamera || !staticMaterial(material) || group ||
-      shape.drawRange.start !== 0 || shape.drawRange.count !== Infinity ||
-      shape.attributes.position !== position || shape.index !== index ||
-      position.version !== version || index?.version !== indexVersion ||
-      position.array !== xyz || index?.array !== indices) return;
-    visibleSpan(bounds, count, camera, mesh.matrixWorld, range);
-    original = shape.drawRange;
-    shape.drawRange = range;
+    // Selection highlights can borrow the source mesh's callbacks.
+    if (this === mesh) original = trim(camera, shape, material, group, range);
   };
   mesh.onAfterRender = function (renderer, scene, camera, shape, material, group) {
     if (this === mesh && original) {
@@ -103,6 +108,27 @@ function* build(mesh, geometry, position, index, count) {
       original = null;
     }
     after.call(this, renderer, scene, camera, shape, material, group);
+  };
+
+  if (!mesh.castShadow) return;
+  // A building outside the eye view can still shadow a visible street. Each sun cascade
+  // clips against its own light camera, using the same padded runs as the main draw.
+  const beforeShadow = mesh.onBeforeShadow, afterShadow = mesh.onAfterShadow;
+  const shadowRange = {start: 0, count: 0};
+  let shadowOriginal;
+  mesh.onBeforeShadow = function (renderer, object, eye, light, shape, depth, group) {
+    beforeShadow.call(this, renderer, object, eye, light, shape, depth, group);
+    if (this !== mesh || object !== mesh || !mesh.castShadow || !light?.isOrthographicCamera ||
+      mesh.customDepthMaterial || mesh.customDistanceMaterial || !depth?.isMeshDepthMaterial ||
+      Object.hasOwn(depth, 'onBeforeCompile') || !staticMaterial(mesh.material) || shape?.morphAttributes?.position) return;
+    shadowOriginal = trim(light, shape, depth, group, shadowRange);
+  };
+  mesh.onAfterShadow = function (renderer, object, eye, light, shape, depth, group) {
+    if (this === mesh && object === mesh && shadowOriginal) {
+      geometry.drawRange = shadowOriginal;
+      shadowOriginal = null;
+    }
+    afterShadow.call(this, renderer, object, eye, light, shape, depth, group);
   };
 }
 
