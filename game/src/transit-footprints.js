@@ -28,9 +28,17 @@ export function reserveTransferFront(parts, gap) {
 // are sampled at the same fractions of the tick, so a following vehicle can
 // advance with its leader without reserving the leader's entire swept area.
 export function limitTransitAdvances(records) {
+  return transitAdvanceSteps(records).next().value;
+}
+
+// The follower owns these records until the tick commits. Pause between
+// vehicles, keeping the sorted order and each complete sweep intact. Without
+// a deadline the synchronous entry point above consumes the whole pass.
+export function* transitAdvanceSteps(records, sliceDue) {
   const cells=new Map(), size=64, key=(x,z)=>x+','+z;
   const initialOf=r=>r.sweep??(r.sweep=[r.footprints(r.from)]);
   for(const r of records){
+    if(sliceDue?.())yield;
     r.sweep=null;
     r.final=r.from;
     const p=r.position?.(r.from) ?? r.footprints(r.from)[0];
@@ -45,6 +53,7 @@ export function limitTransitAdvances(records) {
   }
   const limits=new Map();
   for(const r of [...records].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0)){
+    if(sliceDue?.())yield;
     if(!r.origin){limits.set(r.id,r.from);continue;}
     const p=r.origin, neighbours=new Set();
     for(let x=Math.floor((p.x-r.radius)/size);x<=Math.floor((p.x+r.radius)/size);x++)

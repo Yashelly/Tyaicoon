@@ -80,6 +80,29 @@ function snapshot(follow, time) {
 const sliced = () => create({catchUpMs: .001});
 function catchUp(follow, time) { let calls = 0; while (!follow.ready(time)) calls++; return calls; }
 
+test('a partially prepared lane tick keeps the old roster visible through every slice and seek', t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => ++now);
+  const options = {laneSequences: {pathFor: () => null}, replay: 2, fastReplay: 2};
+  const once = create({...options, sliceMs: 0, catchUpMs: 0});
+  const slices = create({...options, sliceMs: 1, catchUpMs: 1});
+  const time = 36700.4, expected = snapshot(once,time);
+  assert.ok(catchUp(slices,time) > 1);
+  const ticks = slices.stats.ticks;
+  let frames = 0;
+  while (slices.stats.ticks === ticks) {
+    assert.deepEqual(snapshot(slices,time),expected);
+    assert.ok(++frames < 1000, 'the pending tick must finish');
+  }
+  assert.ok(frames > expected.length);
+  assert.equal(slices.stats.ticks,ticks+1);
+  // Consume the prepared tick, force the next one to finish in the middle
+  // of a slice and finally seek back while another preparation is pending.
+  for (const at of [time+1,time+2,time-50,time-49.5]) {
+    assert.deepEqual(snapshot(slices,at),snapshot(once,at));
+  }
+});
+
 test('catching up in slices gives the state of the one-shot replay, and so do the seconds after it', () => {
   const time = 36000 + 700.4;
   const once = create({catchUpMs: 0}), slices = sliced();

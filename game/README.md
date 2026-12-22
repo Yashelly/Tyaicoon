@@ -137,6 +137,8 @@ At 0.25, snow covers roughly a quarter of level ground in soft-edged white patch
 
 ## Traffic and public transport
 
+The scheduled transit follower prepares its next whole-second update over several frames. This includes building the collision grid and testing advances in stable vehicle order. The slice budget is a target. A single vehicle check runs to completion, and the previous pair of poses remains available until the new tick is complete. A seek or a missed deadline can still require synchronous work. The synchronous clearance check uses the same calculation.
+
 A district with `traffic: true` supplies the lane network. To run cars, add an area `clock` and `road_traffic_file`. The [harbor profile](../examples/harbor/area.json) connects three inputs.
 
 1. [Demand](../examples/harbor/traffic.json) contains seven Monday-first rows of 24 relative values in [0, 1]. Each entry in `mix` names a vehicle and its relative weight. The [traffic compiler](../harness/road_traffic.py) also supports cached detector records.

@@ -25,7 +25,7 @@
 //   finish it at once if they are asked first. `catchUpMs: 0` keeps the replay in one call (screenshot runs).
 import {bodyOverlap} from './traffic-collisions.js';
 import {pointAlong} from './transit-service.js';
-import {arrivalReservation,bodyFootprints,transitRig,limitTransitAdvances,reserveTransferFront,terminalBend,transitStaticFootprints} from './transit-footprints.js';
+import {arrivalReservation,bodyFootprints,transitRig,transitAdvanceSteps,reserveTransferFront,terminalBend,transitStaticFootprints} from './transit-footprints.js';
 
 const BUS_WIDTH = 2.55;
 const BAY_OFFSET = 2.8;
@@ -512,6 +512,7 @@ export function createTransitFollow(index, options = {}) {
   // A tick is a generator that yields when the slice's deadline passes (sliced across frames, see advance); run to
   // the end at once it is the same computation, so the result does not depend on the slicing.
   let deadline = Infinity;
+  const sliceDue = () => deadline !== Infinity && performance.now() > deadline;
   function tick(t) { deadline = Infinity; const g = tickSteps(t); let r = g.next(); while (!r.done) r = g.next(); return r.value; }
   function* tickSteps(t) {
     const entries = [];   // {trip, kind: 'move'|'slot'|'drive', shape, metre, pos, length}
@@ -975,6 +976,7 @@ export function createTransitFollow(index, options = {}) {
       for(let i=0;i<entries.length;i++){
         const e=entries[i];
         if(e.kind!=='move' || !e.first)continue;
+        if(sliceDue())yield;
         const prior=previousShown.get(prev.get(e.trip[0])?.[0]);
         const direct=prior?.kind==='move';
         if(!(prior?.drive || prior?.loop || direct) || shift(e.trip) || shift(prior.trip))continue;
@@ -1046,8 +1048,9 @@ export function createTransitFollow(index, options = {}) {
           entries[i]={...prior,metre,blend:null,pos:place(prior.shape,metre,lateralAt(prior,metre))};
         }
       }
-      const arrivalReservations=[];
-      const records=entries.map(e=>{
+      const arrivalReservations=[], records=[];
+      for(const e of entries){
+        if(sliceDue())yield;
         const prior=previousShown.get(e.trip[0]);
         const advancing=e.kind==='move' || e.kind==='drive';
         const from=advancing && prior?.shape===e.shape ? Math.min(e.metre,prior.metre) :
@@ -1074,7 +1077,7 @@ export function createTransitFollow(index, options = {}) {
         const at=path?.xyAt ?? (m=>pointAlong(e.shape,m,lateralAt(e,m)));
         const recover=e.kind==='move' && !prior ? 'start' :
           e.kind==='drive' && prior && prior.kind==='slot' ? 'drive' : null;
-        return {id:e.trip[0],length:e.length,from,to:e.metre,recover,
+        records.push({id:e.trip[0],length:e.length,from,to:e.metre,recover,
           minimum:recover==='start'?
             Math.max(firstMetre(e.trip),meterAt(e.trip,t-o.carBudget)??0,e.metre-3*o.maxStep):from,
           position:m=>{const xy=at(m),[x,z]=xz(xy[0],xy[1]);return {x,z};},
@@ -1084,10 +1087,11 @@ export function createTransitFollow(index, options = {}) {
               offset:lateralAt(e,m),xyAt:path?.xyAt,turnBend:connectionBend(e,xy,m)},spec,p=>xz(p[0],p[1]));
             // Reserve one second of terminal travel for the turning nose.
             return e.drive ? reserveTransferFront(parts,o.driveSpeed) : parts;
-          }};
-      });
-      const limits=limitTransitAdvances(records.concat(arrivalReservations));
+          }});
+      }
+      const limits=yield* transitAdvanceSteps(records.concat(arrivalReservations),sliceDue);
       for(const e of entries){
+        if(sliceDue())yield;
         const m=limits.get(e.trip[0]);
         if(m<e.metre){
           e.metre=m;
