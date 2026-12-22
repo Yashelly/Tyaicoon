@@ -13,6 +13,7 @@ from shapely.geometry import LineString, Point
 from shapely.strtree import STRtree
 
 from .geo import METRES_PER_DEGREE_LAT, metres_per_degree_lon
+from .geography_osm import ROADS, _tags, area_document
 from .street_graph import direction_masks
 from .street_space import street_properties
 from .traffic_controls import point_feature
@@ -72,8 +73,8 @@ class Streets:
             if tags.get("railway") == "tram":
                 self.bands.append(LineString(line).buffer(RAIL_HALF_M))
                 self.grades.append(_grade(tags))
-                continue
-            if not any(vehicle_directions(tags)):
+            # A street and its tram track can share one way: the track is a band to keep clear of, the street a road.
+            if tags.get("highway") not in ROADS or not any(vehicle_directions(tags)):
                 continue
             self.xy.update(zip(refs, line))
             for a, b in zip(refs, refs[1:]):
@@ -95,14 +96,18 @@ class Streets:
         """Steps out of a node along streets. A driveway does not make a junction."""
         return [s for s in self.steps[node] if s[1]["highway"] != "service"]
 
+    def through(self, node):
+        """Steps out of a node along the road that passes it: a driveway counts only where no street does."""
+        streets = self.streets(node)
+        return streets if len({s[0] for s in streets}) > 1 else self.steps[node]
+
     def junction(self, node):
         return len({s[0] for s in self.streets(node)}) > 2
 
     def arrivals(self, node):
         """Steps back from the node along the roads on which traffic can arrive at it."""
-        steps = self.streets(node) if self.junction(node) else self.steps[node]
         # A step out of the node along the way is driven against the way by arriving traffic.
-        return [s for s in steps if vehicle_directions(s[1])[1 if s[3] else 0]]
+        return [s for s in self.through(node) if vehicle_directions(s[1])[1 if s[3] else 0]]
 
     def governs(self, node, forward):
         """Whether the control at a node applies to traffic along (forward) or against its way."""
@@ -217,7 +222,7 @@ def _beside(streets, node, done):
 
 def _crossing_heads(streets, node):
     """One head at each end of a signalled crossing, facing the people on the other side."""
-    steps = streets.steps[node]
+    steps = streets.through(node)
     if len({s[0] for s in steps}) < 2:
         return
     widest = max(steps, key=lambda s: street_properties(s[1])["width"])
@@ -307,8 +312,6 @@ def estimate_heads(ways, points, boundary):
 
 def add_osm_signals(context, features, metrics):
     from shapely.geometry import box
-
-    from .geography_osm import ROADS, _tags, area_document
 
     if context.config.get("traffic_controls_file"):
         raise ValueError(

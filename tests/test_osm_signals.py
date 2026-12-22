@@ -115,6 +115,43 @@ class OsmSignalTests(unittest.TestCase):
         self.assertEqual(len(town.rows("Vehicle")[1]), 4)
         self.assertNotIn(12, {f["properties"]["roadId"] for f in town.heads})
 
+    def test_a_street_mapped_together_with_its_tram_track_keeps_its_heads(self):
+        shared = STREET | dict(railway="tram", width="10")
+        town = Town(CROSS, [(10, [4, 1, 2], STREET), (11, [5, 1, 3], shared)], {1: LIGHTS})
+        # 5 m to the edge of the shared street, so every pole stands clear of its 10 m carriageway.
+        self.assertHeads(
+            town.rows("Vehicle"),
+            {1: [(-7.6, -3.75, 270), (-5.75, 5.6, 0), (5.75, -5.6, 180), (7.6, 3.75, 90)]},
+        )
+
+    def test_a_tram_track_alone_is_no_street(self):
+        track = dict(railway="tram")
+        for tags in (track, track | dict(highway="footway")):
+            town = Town(CROSS, [(10, [4, 1, 2], STREET), (11, [5, 1, 3], tags)], {1: LIGHTS})
+            heads = town.rows("Vehicle")[1]
+            self.assertEqual([b for *_, b in heads], [270, 90])
+            for x, y, _ in heads:
+                self.assertGreater(abs(x), 1.4, (x, y))
+
+    def test_a_driveway_at_a_t_has_no_head(self):
+        driveway = dict(highway="service", service="driveway")
+        street = (10, [4, 1, 2], STREET)
+        town = Town(CROSS, [street, (11, [5, 1], driveway)], {1: LIGHTS})
+        self.assertEqual({k: [b for *_, b in v] for k, v in town.rows("Vehicle").items()}, {1: [270, 90]})
+        self.assertEqual({f["properties"]["roadId"] for f in town.heads}, {10})
+        # Nor does it turn the pedestrian heads of a crossing at its mouth, whichever way comes first.
+        lane = (11, [5, 1], driveway | dict(width="3"))
+        for roads in ([street, lane], [lane, street]):
+            heads = Town(CROSS, roads, {1: ZEBRA}).rows("Pedestrian")
+            self.assertHeads(heads, {1: [(-2.1, 3.75, 180), (2.1, -3.75, 0)]})
+
+    def test_a_control_on_a_service_road_keeps_its_heads(self):
+        # The exit of a depot, and a street that goes on as a service road.
+        yard = dict(highway="service")
+        for roads in ([(10, [4, 1, 2], yard)], [(10, [4, 1], STREET), (11, [1, 2], yard)]):
+            town = Town(CROSS, roads, {1: LIGHTS})
+            self.assertEqual([b for *_, b in town.rows("Vehicle")[1]], [270, 90])
+
     def test_no_pole_stands_on_a_carriageway(self):
         # A slip lane runs where the kerb of the western approach would be.
         nodes = CROSS | {8: (-100, -6), 9: (-1, -6)}
