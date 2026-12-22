@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import {installStaticRanges} from '../src/static-ranges.js';
+import {installStaticRanges, intersectRoof} from '../src/static-ranges.js';
 
 const run = 128 * 3;
 const full = {start: 0, count: Infinity};
@@ -65,6 +65,52 @@ function idle(t) {
   });
   return {callbacks, step, drain};
 }
+
+test('roof probes finish partial idle work and preserve the original faces and render range', t => {
+  const {step, drain} = idle(t);
+  for (const indexed of [true,false]) {
+    const xs = Array.from({length: 50}, (_,i) => i === 1 || i === 49 ? 0 : 20);
+    const mesh = road(xs, indexed, 3);
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.scale.set(2, 1, 3);
+    mesh.position.set(6, 8, 2);
+    mesh.updateMatrixWorld();
+    const ray = new THREE.Raycaster(new THREE.Vector3(6, 20, 2), new THREE.Vector3(0, -1, 0), 0, 12);
+    const original = mesh.geometry.drawRange;
+    const compare = () => {
+      const hits = [];
+      intersectRoof(mesh, ray, hits);
+      assert.equal(mesh.geometry.drawRange, original);
+      const signature = hit => [hit.faceIndex,hit.distance];
+      assert.deepEqual(hits.map(signature),ray.intersectObject(mesh, false).map(signature));
+      return hits.length;
+    };
+    installStaticRanges(mesh);
+    step();
+    assert.equal(compare(), 131);
+    drain();
+    assert.equal(compare(), 131);
+    ray.far = 11;
+    assert.equal(compare(), 0);
+    ray.far = 20;
+    mesh.layers.set(1);
+    assert.equal(compare(), 0);
+    mesh.layers.set(0);
+    mesh.geometry.setDrawRange(run,3);
+    assert.equal(compare(), 1);
+  }
+});
+
+test('changing a position invalidates the cached bounds for roof probes', () => {
+  const mesh = road(Array(10).fill(20),true);
+  const ray = new THREE.Raycaster(new THREE.Vector3(0,0,1), new THREE.Vector3(0,0,-1));
+  const hits = [];
+  intersectRoof(mesh,ray,hits);
+  assert.equal(hits.length,0);
+  mesh.geometry.translate(-20,0,0);
+  intersectRoof(mesh,ray,hits);
+  assert.equal(hits.length,1280);
+});
 
 test('street spans follow the camera, retaining disjoint runs, original hooks and picking faces', t => {
   const {drain} = idle(t);

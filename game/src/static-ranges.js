@@ -1,9 +1,10 @@
-import {Box3, Frustum, Matrix4, StaticDrawUsage} from 'three';
+import {Box3, Frustum, Matrix4, Mesh, Ray, StaticDrawUsage} from 'three';
 
 // A merged tile can span several kilometres. Keep its single draw and the original face
 // order for picking, but skip whole runs at either end that cannot touch the viewport.
 const RUN = 128 * 3;
 const installed = new WeakSet();
+const runs = new WeakMap();
 const pending = new Set();
 let scheduled = false;
 
@@ -39,16 +40,22 @@ function staticMaterial(material) {
     !material.wireframe && material.userData.extraUnits === undefined;
 }
 
+function staticCount(mesh) {
+  if (!mesh.isMesh || mesh.isInstancedMesh || mesh.isBatchedMesh || mesh.isSkinnedMesh) return 0;
+  const geometry = mesh.geometry, position = geometry.attributes.position, index = geometry.index;
+  if (geometry.morphAttributes.position || !position?.isBufferAttribute || position.itemSize !== 3 ||
+    position.usage !== StaticDrawUsage || position.normalized || !(position.array instanceof Float32Array) ||
+    (index && (!index.isBufferAttribute || index.usage !== StaticDrawUsage || !index.array))) return 0;
+  const count = index?.count ?? position.count;
+  return count >= 8 * RUN && count % 3 === 0 ? count : 0;
+}
+
 export function installStaticRanges(group) {
   group.traverse(mesh => {
-    if (!mesh.isMesh || mesh.isInstancedMesh || mesh.isBatchedMesh || mesh.isSkinnedMesh ||
-      installed.has(mesh) || !staticMaterial(mesh.material)) return;
+    if (installed.has(mesh) || !staticMaterial(mesh.material)) return;
+    const count = staticCount(mesh);
+    if (!count) return;
     const geometry = mesh.geometry, position = geometry.attributes.position, index = geometry.index;
-    if (geometry.morphAttributes.position || !position?.isBufferAttribute || position.itemSize !== 3 ||
-      position.usage !== StaticDrawUsage || position.normalized || !(position.array instanceof Float32Array) ||
-      (index && (!index.isBufferAttribute || index.usage !== StaticDrawUsage || !index.array))) return;
-    const count = index?.count ?? position.count;
-    if (count < 8 * RUN || count % 3) return;
     installed.add(mesh);
     const job = build(mesh, geometry, position, index, count);
     const cancel = () => {
@@ -61,11 +68,22 @@ export function installStaticRanges(group) {
   schedule();
 }
 
-function* build(mesh, geometry, position, index, count) {
-  const xyz = position.array, indices = index?.array;
-  if (!xyz?.length || (index && !indices?.length)) return;
-  const version = position.version, indexVersion = index?.version;
-  const bounds = new Float32Array(Math.ceil(count / RUN) * 6);
+// A roof probe can arrive before the idle builder or the picking BVH.
+// Both paths finish the same job, with a weak cache keyed by geometry.
+function runsFor(geometry, position, index, count) {
+  let data = runs.get(geometry);
+  if (data && data.position === position && data.index === index &&
+      data.xyz === position.array && data.indices === index?.array &&
+      data.version === position.version && data.indexVersion === index?.version) return data;
+  data = {position, index, xyz: position.array, indices: index?.array,
+    version: position.version, indexVersion: index?.version,
+    bounds: new Float32Array(Math.ceil(count / RUN) * 6)};
+  data.job = measure(data, count);
+  runs.set(geometry, data);
+  return data;
+}
+
+function* measure({xyz, indices, bounds}, count) {
   for (let first = 0, offset = 0; first < count; first += RUN, offset += 6) {
     let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
     const end = Math.min(first + RUN, count);
@@ -80,7 +98,12 @@ function* build(mesh, geometry, position, index, count) {
     bounds[offset + 3] = x1 + .25; bounds[offset + 4] = y1 + .25; bounds[offset + 5] = z1 + .25;
     if (end % (16 * RUN) === 0) yield;
   }
+}
 
+function* build(mesh, geometry, position, index, count) {
+  if (!position.array?.length || (index && !index.array?.length)) return;
+  const {bounds, xyz, indices, version, indexVersion, job} = runsFor(geometry, position, index, count);
+  yield* job;
   function trim(camera, shape, material, group, range) {
     // Other passes can supply replacement materials or a partial draw range of their own.
     if (shape !== geometry || !camera?.isCamera || !staticMaterial(material) || group ||
@@ -133,6 +156,39 @@ function* build(mesh, geometry, position, index, count) {
 }
 
 const clip = new Matrix4(), frustum = new Frustum(), box = new Box3();
+const local = new Ray(), inverse = new Matrix4();
+
+// Until the worker BVH arrives, a drag may otherwise test every triangle
+// in several overlapping city blocks for each of the camera's five probes.
+// Keep Three's exact triangle, material, layer and distance tests.
+export function intersectRoof(mesh, raycaster, hits) {
+  const shape = mesh.geometry, count = staticCount(mesh);
+  if (!count || shape.boundsTree || mesh.raycast !== Mesh.prototype.raycast ||
+      shape.drawRange.start || shape.drawRange.count !== Infinity || Array.isArray(mesh.material)) {
+    raycaster.intersectObject(mesh, false, hits);
+    return;
+  }
+  if (!mesh.layers.test(raycaster.layers)) return;
+  const {bounds, job} = runsFor(shape, shape.attributes.position, shape.index, count);
+  while (!job.next().done) { /* finish only this mesh's pending bounds */ }
+  local.copy(raycaster.ray).applyMatrix4(inverse.copy(mesh.matrixWorld).invert());
+  const saved = shape.drawRange;
+  const range = {start: 0, count: 0};
+  try {
+    shape.drawRange = range;
+    for (let i = 0; i < bounds.length; i += 6) {
+      box.min.fromArray(bounds, i);
+      box.max.fromArray(bounds, i + 3);
+      if (!local.intersectsBox(box)) continue;
+      range.start = i / 6 * RUN;
+      range.count = Math.min(RUN, count - range.start);
+      mesh.raycast(raycaster, hits);
+    }
+  } finally {
+    shape.drawRange = saved;
+  }
+}
+
 function intersects(bounds, offset) {
   box.min.fromArray(bounds, offset);
   box.max.fromArray(bounds, offset + 3);

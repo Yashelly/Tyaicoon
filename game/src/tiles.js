@@ -22,7 +22,7 @@ import {createSharedResources, createTileBuilder, wrapV1} from './tile-build.js'
 export {warmTileDownloads} from './tile-build.js';
 import {createTileLighting} from './tile-lighting.js';
 import {streetBatches} from './street-batches.js';
-import {installStaticRanges} from './static-ranges.js';
+import {installStaticRanges, intersectRoof} from './static-ranges.js';
 import {createOutdoorAdvertising} from './outdoor-advertising.js';
 import {createAirfieldLights} from './airfield-lights.js';
 import {createAirfieldObjects} from './airfield-objects.js';
@@ -2122,15 +2122,15 @@ export function createTileModel(manager, manifest) {
     // measured world bounds of every loaded tile, including overlapping HLOD parents.
     pickRoof(downRay) {
       const {x, z} = downRay.ray.origin;
-      const candidates = [];
+      const hits = [];
       for (const {bounds, buildingBatches} of results()) {
         if (!buildingBatches?.length) continue;
         if (bounds && !bounds.isEmpty() &&
             (x < bounds.min.x || x > bounds.max.x || z < bounds.min.z || z > bounds.max.z ||
              bounds.max.y < downRay.ray.origin.y - downRay.far)) continue;
-        for (const mesh of buildingBatches) if (mesh.visible) candidates.push(mesh);
+        for (const mesh of buildingBatches) if (mesh.visible) intersectRoof(mesh, downRay, hits);
       }
-      return downRay.intersectObjects(candidates, false)[0];
+      return hits.sort((a,b) => a.distance - b.distance)[0];
     },
     get selectables() { return leaves().flatMap(result => result.selectables ?? []); },
     get lightingDecks() { return results().flatMap(result => result.lightingDecks ?? []); },
