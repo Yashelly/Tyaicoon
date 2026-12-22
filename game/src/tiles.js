@@ -1739,10 +1739,12 @@ export function createTileModel(manager, manifest) {
       if (ground != null) return ground;
     }
     let best = null, distance = Infinity;
-    for (const record of loaded) {
-      const [x0, z0, x1, z1] = record.square;
-      const d = Math.hypot(Math.max(x0 - x, 0, x - x1), Math.max(z0 - z, 0, z - z1));
-      if (d < distance) { distance = d; best = record; }
+    // Water spans the whole city, so its banks ask for thousands of points out here: compare squared distances.
+    for (let i = 0; i < loaded.length; i++) {
+      const s = loaded[i].square;
+      const dx = s[0] > x ? s[0] - x : x > s[2] ? x - s[2] : 0, dz = s[1] > z ? s[1] - z : z > s[3] ? z - s[3] : 0;
+      const d = dx * dx + dz * dz;
+      if (d < distance) { distance = d; best = loaded[i]; }
       if (d === 0) break;
     }
     // Outside every loaded tile the base layer (L0, base-layer.js) knows the ground when there is one.
