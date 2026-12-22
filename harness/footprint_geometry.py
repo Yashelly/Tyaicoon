@@ -2,6 +2,7 @@
 """Repair polygonal parts while retaining courtyards."""
 
 from shapely import make_valid
+from shapely.errors import GEOSException
 from shapely.geometry import MultiPolygon
 from .geo import METRES_PER_DEGREE_LAT, metres_per_degree_lon
 
@@ -17,7 +18,17 @@ def _polygon_parts(geometry):
 
 
 def _as_polygon(geometry):
-    parts = _polygon_parts(make_valid(geometry))
+    try:
+        repaired = make_valid(geometry)
+    except GEOSException:
+        # GEOS can refuse a multipolygon with a ring collapsed to a point beside a real one ("Overlay input is
+        # mixed-dimension"). Such a ring has no polygon to keep, so repair the others alone. Counting its vertices
+        # rather than its area keeps a self-crossing ring, whose signed area can cancel to zero.
+        solid = [part for part in _polygon_parts(geometry) if len(set(part.exterior.coords)) > 2]
+        if not solid:
+            return None
+        repaired = make_valid(MultiPolygon(solid))
+    parts = _polygon_parts(repaired)
     if not parts:
         return None
     if len(parts) == 1:
