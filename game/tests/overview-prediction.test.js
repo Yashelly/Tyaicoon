@@ -161,6 +161,62 @@ test('a central parent starts immediately even when approaching a split', async 
   assert.deepEqual(assembled, [centre]);
 });
 
+async function zoomPastChildren(t, count = 4) {
+  const view = fixture(t, {covered: true});
+  const children = view.manager.records.get(centre).node.children;
+  for (const key of children.slice(0, count)) await view.reply(key);
+  view.move(-1000, 1350);
+  view.move(-1000, 1750);
+  return view;
+}
+
+test('a zoom reversal skips a covered overview request entirely', async t => {
+  const {manager, jobs, move, advance} = await zoomPastChildren(t);
+  assert.ok(manager.wanted().some(r => r.key === centre));
+  assert.ok(!jobs.has(centre));
+  move(-1000, 1300);
+  advance(300);
+  assert.ok(!jobs.has(centre));
+  assert.ok(manager.records.get(centre).node.children.every(key => manager.records.get(key).displayed));
+});
+
+test('a zoom stop starts the covered overview without another frame', async t => {
+  const {jobs, move, advance, reply, manager} = await zoomPastChildren(t);
+  move(-1000, 1800);
+  advance(99);
+  assert.ok(!jobs.has(centre));
+  advance(1);
+  assert.ok(jobs.has(centre));
+  await reply(centre);
+  assert.ok(manager.records.get(centre).displayed);
+});
+
+test('the first missing child prevents a zoom hold', async t => {
+  const {jobs} = await zoomPastChildren(t, 3);
+  assert.ok(jobs.has(centre));
+});
+
+test('a pinned district can start during a zoom hold', async t => {
+  const {jobs, manager, move} = await zoomPastChildren(t);
+  assert.ok(!jobs.has(centre));
+  manager.pin([centre]);
+  move(-1000, 1800);
+  assert.ok(jobs.has(centre));
+});
+
+test('closing a scene with a zoom hold cannot start a late download', async t => {
+  const {jobs, manager, advance} = await zoomPastChildren(t);
+  manager.dispose();
+  advance(1000);
+  assert.ok(!jobs.has(centre));
+});
+
+test('continuous zoom cannot starve the covered parent', async t => {
+  const {jobs, move} = await zoomPastChildren(t);
+  for (let i = 0; i < 80; i++) move(-1000, 1751 + i);
+  assert.ok(jobs.has(centre));
+});
+
 for (const complete of [true, false]) {
   test(`a central overview only waits behind missing coverage with all four children visible (complete=${complete})`, async t => {
     const {manager, move, assembled, reply} = fixture(t, {covered: true});

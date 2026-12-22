@@ -633,6 +633,30 @@ export function createTileManager(options) {
   function showingChildren(record) {
     return record.node.children.every(key => records.get(key).displayed);
   }
+  // A zoom can cross an entire level before its mesh reaches the GPU.
+  // Keep the finer tiles on screen while zooming if they already cover
+  // the whole district. A single timer restarts work at rest even when
+  // the camera no longer schedules frames.
+  let lastZoom = -Infinity, zoomUntil = -Infinity, zoomWake = null;
+  function waitForZoom(record) {
+    if (!forecast || !overview || !record.lodBox || record.level < 2 || !record.wanted ||
+        required.length || inspectionLeaf || pinned.has(record.key) || landing.length ||
+        clock() >= zoomUntil || !showingChildren(record)) return false;
+    if (zoomWake === null) {
+      const deadline = clock() + graceMs;
+      function wake() {
+        const wait = Math.min(zoomUntil, deadline) - clock();
+        if (wait > 0) zoomWake = setTimeout(wake, wait);
+        else {
+          zoomWake = null;
+          zoomUntil = -Infinity;
+          pump();
+        }
+      }
+      zoomWake = setTimeout(wake, quietMs);
+    }
+    return true;
+  }
   function canWait(record, now) {
     const sample = record.forecast;
     if (!sample || !Number.isFinite(sample.time) || now - sample.time >= quietMs || !overview || !record.wanted ||
@@ -1113,6 +1137,7 @@ export function createTileManager(options) {
       if (inFlight >= maxFetches) break;
       const record = records.get(key);
       if (record.state !== 'idle') continue;
+      if (waitForZoom(record)) continue;
       if (record.reachOnly && !reachFits(record)) continue;
       if (!record.wanted) {
         // Spread the destination over the first part of the flight. Real
@@ -1280,8 +1305,17 @@ export function createTileManager(options) {
     // neighbourhood of prepared streets. Drop unused groups first. During
     // an approach also consider groups that have already faded away.
     if (cacheTurns && bytes > turnBudget()) {
-      const hidden = candidates.filter(r => r.state === 'built' && r.lodBox && r.level >= 2 && !r.fadingOn &&
-        (!r.everShown || (now < approachingUntil && r.lastWantedAt < now - panGraceMs)));
+      const hidden = candidates.filter(r => {
+        if (r.state !== 'built' || r.fadingOn) return false;
+        const pastTurn = r.lastWantedAt < now - panGraceMs;
+        // A posted neighbourhood merge can finish after zooming out.
+        // Only release it early if a visible district now covers it.
+        if (r.level === 1 && !r.everShown && pastTurn) {
+          const district = records.get(r.node.parent);
+          return district?.wanted && district.displayed;
+        }
+        return r.lodBox && r.level >= 2 && (!r.everShown || (now < approachingUntil && pastTurn));
+      });
       for (const record of hidden.sort((a, b) => Number(!!a.everShown) - Number(!!b.everShown) || oldest(a, b))) {
         if (bytes <= turnBudget()) break;
         reclaim(record);
@@ -1388,6 +1422,10 @@ export function createTileManager(options) {
     const distance = tree ? camera.position.distanceTo(target) : 0;
     overview = Boolean(tree && distance >= frame.tileSize * 1.6);
     if (cacheTurns && lastDistance !== null) {
+      if (forecast && overview && Math.abs(distance - lastDistance) > 0.01) {
+        if (now - lastZoom < quietMs) zoomUntil = now + quietMs;
+        lastZoom = now;
+      }
       if (distance < lastDistance - 0.01) approachingUntil = now + 180;
       if (distance > lastDistance + 0.01) approachingUntil = -Infinity;
     }
@@ -1594,7 +1632,19 @@ export function createTileManager(options) {
     heldDetail = false;
     const shown = new Set();
     const built = key => records.get(key)?.state === 'built' && records.get(key).prepared;
-    const descendants = key => built(key) ? [key] : tree.get(key).children.flatMap(descendants);
+    function descendants(key) {
+      const record = records.get(key);
+      if (!built(key)) return record.node.children.flatMap(descendants);
+      // The requested district is still loading. Swapping four visible
+      // streets for a late intermediate mesh would draw both levels, then
+      // repeat the fade for the district. Keep the complete coverage.
+      if (forecast && overview && record.level === 1 && !record.displayed && !record.fadingOn &&
+          showingChildren(record)) {
+        const district = records.get(record.node.parent);
+        if (district?.wanted && district.state !== 'failed') return record.node.children;
+      }
+      return [key];
+    }
     for (const key of wantedKeys) {
       if (built(key)) {
         // A late parent can arrive just as the camera is zooming back
@@ -1869,6 +1919,7 @@ export function createTileManager(options) {
     },
     dispose() {
       disposed = true;
+      clearTimeout(zoomWake);
       for (const timer of retryTimers) clearTimeout(timer);
       retryTimers.clear();
       for (const record of records.values()) {

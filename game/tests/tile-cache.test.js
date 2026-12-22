@@ -321,6 +321,95 @@ test('a tile counts from where its content reaches, not only from its square', a
   }
 });
 
+// The last 1 km merge completes after the camera has zoomed out to
+// its 2 km district. An older street was visible before the zoom.
+async function lateNeighbourhood(t, {holdDistrict = false, focus = 250} = {}) {
+  const tiles = Array.from({length: 16}, (_, i) => ({column: i % 4, row: i >> 2, file: i + '.json'}));
+  tiles.push({column: 16, row: 0, file: 'remote.json'});
+  const manifest = {version: 3, kind: 'city-tiles', origin: [0,0], bbox: [-.01,-.01,.01,.01], tile_size_m: 500, tiles};
+  const camera = new THREE.PerspectiveCamera(90, 1, 1, 5000);
+  camera.userData.viewportHeight = 2000;
+  let time = 0, finish;
+  const delayed = new Promise(resolve => { finish = resolve; });
+  const district = Promise.withResolvers();
+  const build = () => ({group: new THREE.Group(), bytes: 100});
+  const {manager} = fixture({manifest, now: () => time, predictOverview: true, builder: {
+    build,
+    async buildParent({level, column, row}, {onPosted}) {
+      onPosted(false);
+      if (level === 1 && column === 1 && row === 1) await delayed;
+      if (level === 2 && holdDistrict) await district.promise;
+      return build();
+    },
+  }});
+  t.after(() => manager.dispose());
+  function move(x, height, ms) {
+    time = ms;
+    const target = new THREE.Vector3(x, 0, x);
+    camera.position.set(x, height, x + 1);
+    camera.lookAt(target);
+    camera.updateMatrixWorld(true);
+    manager.update(camera, target, height === 100 ? 180 : 3500);
+  }
+  move(focus, 100, 0);
+  await manager.ready();
+  const street = manager.records.get('0,0');
+  if (!holdDistrict) assert.ok(street.displayed);
+  move(1000, 1200, 2700);
+  await new Promise(resolve => setImmediate(resolve));
+  const late = manager.records.get('L1:1,1');
+  assert.ok(late.merging);
+  move(1000, 1650, 2900);
+  if (!holdDistrict) {
+    await manager.ready();
+    assert.ok(manager.records.get('L2:0,0').displayed);
+  }
+  finish();
+  await new Promise(resolve => setImmediate(resolve));
+  if (holdDistrict) return {manager, late, release: district.resolve};
+  assert.ok(late.prepared && !late.everShown);
+  assert.equal(manager.totalBytes(), 600);
+  return {manager, move, street, late};
+}
+
+test('a late intermediate level only replaces streets if their coverage is incomplete', async t => {
+  for (const focus of [1500, 1250]) {
+    const {manager, late, release} = await lateNeighbourhood(t, {holdDistrict: true, focus});
+    const complete = focus === 1500;
+    assert.ok(late.prepared);
+    assert.equal(Boolean(late.displayed), !complete);
+    assert.equal(late.node.children.every(key => manager.records.get(key).displayed), complete);
+    release();
+    await manager.ready();
+    assert.ok(manager.records.get('L2:0,0').displayed);
+    assert.ok(!late.displayed);
+  }
+});
+
+test('under pressure a late merge behind a displayed district yields before a street on the return path', async t => {
+  const {manager, move, street, late} = await lateNeighbourhood(t);
+  const original = street.result;
+  move(1000, 1650, 4200);
+  manager.setBudget(480); // The turn allowance still fits all six groups.
+  assert.equal(late.state, 'built');
+  manager.setBudget(420);
+  assert.equal(late.state, 'idle');
+  assert.equal(manager.totalBytes(), 500);
+  move(250, 100, 4300);
+  await manager.ready();
+  assert.equal(street.result, original);
+  assert.equal(manager.stats().rebuilt, 0);
+});
+
+test('a pinned late merge stays in the cache even when a coarser district is displayed', async t => {
+  const {manager, move, late} = await lateNeighbourhood(t);
+  move(1000, 1650, 4200);
+  manager.pin([late.key]);
+  manager.setBudget(420);
+  assert.equal(late.state, 'built');
+  assert.equal(manager.totalBytes(), 500);
+});
+
 // Four adjacent leaves, plus a remote fifth tile so the quadtree has a parent.
 // The parent finishes uploading during the return towards the same four leaves.
 async function zoomReturn(t, options = {}, partial = false) {

@@ -89,6 +89,10 @@ The viewer downloads groups on demand and builds missing or incompatible ones fr
 
 ### Panning across districts
 
+During a continuous desktop zoom, the viewer can keep the finer tiles visible while they cover an entire prepared district. It starts the overview request when the zoom pauses for 100 ms or the tile retention grace period expires. Missing coverage and explicit inspection bypass the wait. While a district loads, a late neighbourhood mesh can fill a gap, but it no longer replaces a complete set of visible streets for an extra transition. If the turn cache exceeds its allowance, a neighbourhood mesh that has never been displayed can yield space once a visible district covers it.
+
+Worker-built forests keep tree IDs and source tiles in a compact table. Seasonal colours still use the same IDs. Survey creates a tree's picking record on the first hit and reuses it for later hits.
+
 The desktop scheduler shares one main-thread assembly turn per frame between tiles while moving. This gives the browser a chance to paint between chunks of a large forest. Individual chunks can still exceed the target time. The ordinary task scheduler takes over when the camera rests.
 
 Trees use conservative bounds for blocks of 64 instances. Parts touching a view boundary still test individual trees and keep the existing exit margin. A lamp batch draws its visible instances first and retains the original feature IDs for selection. Its light pools remain active. Large static meshes skip leading and trailing runs of triangles outside the camera, with their original draw ranges restored after each draw. These changes leave the camera distances, shadow settings and model detail intact.
