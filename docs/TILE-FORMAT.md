@@ -67,9 +67,11 @@ When every tree of a tile is a Point on the grid with an order and flat properti
 
 ## Terrain
 
-`terrain` in the head keeps its window and gains `scale` (100 or 1000 per metre). A grid that does not fit one of these exactly stays in the head. A sample is predicted from its western, northern and north-western neighbours as `(3 w + 3 n - 2 nw + 2) >> 2`, in the first row by the western one, in the first column by the northern one.
+`terrain` in the head keeps its window and gains `scale` (100 or 1000 per metre). A grid that does not fit one of these exactly stays in the head, in the form it has in a JSON tile. A sample is predicted from its western, northern and north-western neighbours as `(3 w + 3 n - 2 nw + 2) >> 2`, in the first row by the western one, in the first column by the northern one.
 
 The runs of a [trimmed terrain](SCENES.md#trimmed-tiles) are in `TBLK` instead of `terrain.blocks`. For the prediction an absent sample repeats its western neighbour, in the first column the northern one.
+
+A window has at most 2^24 samples, such as 20 × 20 km at 5 m, because a small file can stand for a large window and a reader takes the memory for all of it. A larger one is not trimmed and stays in the head, where every sample is in the file. Samples lie within ±134,217,726 units.
 
 ## Packs
 

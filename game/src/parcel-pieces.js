@@ -5,14 +5,18 @@
 
 // Indices of the vertices that are here, checked against their number.
 function indicesOf([whole, ...runs], count) {
-  const here = [];
-  let at = 0;
+  let at = 0, kept = 0;
   runs.forEach((run, i) => {
-    if (!(Number.isInteger(run) && run > 0 && at + run <= whole)) throw new Error('Bad runs of kept vertices');
+    if (!(Number.isInteger(run) && run > 0 && (at += run) <= whole)) throw new Error('Bad runs of kept vertices');
+    if (i % 2 === 0) kept += run;
+  });
+  if (kept !== count) throw new Error('Bad runs of kept vertices');  // before a list of that length is made
+  const here = [];
+  at = 0;
+  runs.forEach((run, i) => {
     if (i % 2 === 0) for (let k = 0; k < run; k++) here.push(at + k);
     at += run;
   });
-  if (here.length !== count) throw new Error('Bad runs of kept vertices');
   return here;
 }
 

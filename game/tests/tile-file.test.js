@@ -44,7 +44,7 @@ test('damaged terrain blocks are refused', () => {
 
 test('a parent takes a height one leaf leaves out from a leaf that has it', () => {
   // Both windows cover the same ground: the first has its west only, the second everything.
-  const [half, whole] = [[0, 1, 2, 1, 2], [0, 6]].map(runs => parseTile(bytes({terrain: window({runs})})).terrain);
+  const half = parseTile(bytes({terrain: window({runs: [0, 1, 2, 1, 2]})})).terrain, {blocks: _, absent: __, ...whole} = window({runs: [0, 6]});
   const unproject = (x, z) => [x, 19 - z];
   const windows = [{column: 0, row: 0, terrain: half}, {column: 1, row: 0, terrain: whole}];
   const mosaic = mosaicSampler(windows, unproject, 0, [0, 0], 1000);

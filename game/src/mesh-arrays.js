@@ -3,7 +3,7 @@
 // index (three per triangle), samples (three per vertex, or null)}. A JSON tile lists `vertices`, `faces` and `samples`; a
 // binary one (tile-binary.js) has whole numbers and a unit, and n / units is the same double the JSON would hold.
 export function meshArrays(part) {
-  if (part.grid) {
+  if (ArrayBuffer.isView(part.grid)) {
     return {xyz: metres(part.grid, part.units), index: part.index, samples: part.sampleGrid ? metres(part.sampleGrid, part.units) : null};
   }
   return listArrays(part);

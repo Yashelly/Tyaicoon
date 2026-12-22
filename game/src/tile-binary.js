@@ -7,7 +7,7 @@
 //   terrain      `elevations` as a Float64Array; absent samples and `present` as terrain-blocks.js gives them
 // Every length and index is checked before it is used, so a damaged or cut file throws and never gives a broken tile.
 // No three.js here: the workers, Node scripts and tests share it.
-import {blockAt, expandTerrain, presentBlocks} from './terrain-blocks.js';
+import {blockAt, checkWindow, expandTerrain, presentBlocks} from './terrain-blocks.js';
 
 const VERSION = 1, HEAD_BYTES = 8, ENTRY_BYTES = 12;
 // tag -> signed (zigzag), in the fixed order of the streams after the head.
@@ -18,14 +18,20 @@ const GEOMETRY_SECTIONS = ['buildings', 'geography', 'street_lighting', 'outdoor
 const TYPES = ['Point', 'LineString', 'Polygon', 'MultiPolygon', 'MultiPoint', 'MultiLineString'];
 const [POINT, LINE, POLYGON, MULTI_POLYGON, MULTI_POINT] = [0, 1, 2, 3, 4];
 const TRIMMED = 8, DEGREE_UNITS = 1e7;
+const TREE_SCALES = [0, 10, 100, 1000, 10000], MAX_MESH_UNITS = 1e6;
+// Terrain samples lie within this many units of zero, so that a prediction fits 32 bits.
+const SAMPLE_LIMIT = Math.floor((2 ** 31 - 1) / 16);
 const NONE = new Int32Array(0);
+// As Python reads the head: a byte that is no UTF-8 is refused, and so is a byte order mark (JSON.parse).
+const utf8 = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
 
 function fail(reason) { throw new Error(`Binary tile: ${reason}`); }
+const isRecord = value => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 // The numbers of one stream. A read past the end gives undefined, which ends a number and leaves `at` beyond `end`.
 function numbers(bytes, start, end, count, signed, tag) {
   if (count > end - start) fail(`damaged stream ${tag}`);
-  const out = new Int32Array(count);
+  const out = signed ? new Int32Array(count) : new Uint32Array(count);
   let at = start;
   for (let i = 0; i < count; i++) {
     let byte = bytes[at++], value = byte & 127;
@@ -48,8 +54,8 @@ function numbers(bytes, start, end, count, signed, tag) {
   return out;
 }
 
-// The streams of a file, each read from front to back. An unsigned number of 2^31 or more reads as negative; no valid
-// count or index is that large, and every use of one checks its range.
+// The streams of a file, each read from front to back. A count or an index is checked against the values that are there
+// before memory of that size is taken.
 function open(bytes) {
   if (bytes.length < HEAD_BYTES) fail('truncated');
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -65,11 +71,11 @@ function open(bytes) {
     const place = ORDER.indexOf(tag);
     if (place <= previous || offset + size > bytes.length) fail('truncated or damaged directory');
     previous = place;
-    if (tag === 'HEAD') head = JSON.parse(new TextDecoder().decode(bytes.subarray(offset, offset + size)));
+    if (tag === 'HEAD') head = JSON.parse(utf8.decode(bytes.subarray(offset, offset + size)));
     else { values[tag] = numbers(bytes, offset, offset + size, length, STREAMS[tag], tag); at[tag] = 0; }
     offset += size;
   }
-  if (offset !== bytes.length || !head || typeof head !== 'object') fail('truncated or damaged directory');
+  if (offset !== bytes.length || !isRecord(head)) fail('truncated or damaged directory');
   return {
     head,
     length: tag => values[tag]?.length ?? 0,
@@ -81,7 +87,7 @@ function open(bytes) {
     peek: tag => values[tag]?.[at[tag]],
     take(tag, n) {
       const list = values[tag] ?? NONE, from = at[tag] ?? 0;
-      if (!(n >= 0) || from + n > list.length) fail(`stream ${tag} ends early`);
+      if (!Number.isInteger(n) || n < 0 || from + n > list.length) fail(`stream ${tag} ends early`);
       if (n) at[tag] = from + n;
       return list.subarray(from, from + n);
     },
@@ -97,12 +103,12 @@ function meshReader(streams, units) {
   let used = 0, freshUsed = 0;
   return function readMesh(part) {
     const count = streams.one('MESH'), code = streams.one('MESH');
-    if (!(count > 0) || code < 0) fail('empty mesh');
+    if (!count) fail('empty mesh');
     if (3 * (used + count) > grid.length) fail('stream VREF ends early');
     let sizes = null;
     if (code === 1) { if (count % 4) fail('quads need a multiple of 4 vertices'); }
     else if (code & 1) {
-      sizes = streams.take('MESH', code >> 1);
+      sizes = streams.take('MESH', code >>> 1);
       let sum = 0;
       for (const size of sizes) { if (size < 3) fail('fans do not match the vertices'); sum += size; }
       if (sum !== count) fail('fans do not match the vertices');
@@ -118,7 +124,7 @@ function meshReader(streams, units) {
         first += size;
       }
     } else {
-      const deltas = streams.take('FACE', 3 * (code >> 1));
+      const deltas = streams.take('FACE', 3 * (code >>> 1));
       if (!deltas.length) fail('faces out of range');
       index = new Index(deltas.length);
       for (let i = 0, value = 0; i < deltas.length; i++) {
@@ -140,7 +146,7 @@ function meshReader(streams, units) {
       if (code & 1 && place === size) { size = sizes ? sizes[fan++] : 4; place = 0; }
       const at = 3 * i, step = back[i];
       if (step) {
-        if (!(step > 0 && step <= n)) fail('vertex reference out of range');
+        if (step > n) fail('vertex reference out of range');
         const from = 3 * fresh[freshUsed + n - step];
         out[at] = out[from]; out[at + 1] = out[from + 1]; out[at + 2] = out[from + 2];
         continue;
@@ -175,7 +181,11 @@ function meshReader(streams, units) {
 function readParts(parts, readMesh) {
   for (const part of parts) {
     if (Array.isArray(part.parts)) readParts(part.parts, readMesh);
-    else if (part.mesh) { delete part.mesh; readMesh(part); }
+    else if ('mesh' in part) {
+      if (part.mesh !== 1) fail('unknown mesh code');
+      delete part.mesh;
+      readMesh(part);
+    }
   }
 }
 
@@ -245,10 +255,15 @@ function readParcels(streams, features) {
 
 // ------------------------------------------------------------------------------------------------ trees and terrain
 
+const isTemplate = ({properties, numbers, scales, id}) => isRecord(properties) && Array.isArray(numbers) && Array.isArray(scales)
+  && numbers.length === scales.length && numbers.every(name => typeof name === 'string') && scales.every(scale => TREE_SCALES.includes(scale))
+  && (id === null || typeof id === 'string');
+
 function readTrees(streams, {count, templates, ids}, positions) {
+  if (!templates.every(isTemplate)) fail('bad tree table');
   const kinds = streams.take('TREE', count), orders = streams.take('TNUM', count);
   const members = new Int32Array(templates.length);
-  for (const kind of kinds) { if (!(kind >= 0 && kind < templates.length)) fail('unknown tree template'); members[kind]++; }
+  for (const kind of kinds) { if (kind >= templates.length) fail('unknown tree template'); members[kind]++; }
   const columns = templates.map((template, t) => template.scales.map(scale => {
     const steps = streams.take('TNUM', members[t]), out = new Float64Array(steps.length);
     for (let i = 0, value = 0; i < steps.length; i++) { value += steps[i]; out[i] = scale ? value / scale : value; }
@@ -275,29 +290,27 @@ function round(degrees) {
 }
 
 function readTerrain(streams, terrain) {
-  const {rows, columns, scale, absent} = terrain;
-  if (!(Number.isInteger(rows) && Number.isInteger(columns) && rows >= 2 && columns >= 2) || (scale !== 100 && scale !== 1000)) fail('bad terrain window');
-  // A window this viewer could not draw anyway is refused before its memory is taken.
-  if (rows * columns > 1 << 26) fail('bad terrain window');
+  const {rows, columns, scale, absent = 0} = terrain;
+  checkWindow(terrain);
+  if ((scale !== 100 && scale !== 1000) || 'blocks' in terrain || 'elevations' in terrain) fail('bad terrain window');
+  const present = absent !== 0 ? presentBlocks(terrain, [...streams.take('TBLK', streams.length('TBLK'))]) : null;
   const steps = streams.take('TERR', streams.length('TERR'));
-  const present = absent ? presentBlocks(terrain, [...streams.take('TBLK', streams.length('TBLK'))]) : null;
-  const grid = new Int32Array(rows * columns);
-  let read = 0;
-  for (let row = 0, i = 0; row < rows; row++) {
+  if (steps.length !== rows * columns - absent) fail('terrain ends early');
+  // The samples in whole units first, in the array they stay in.
+  const elevations = new Float64Array(rows * columns);
+  for (let row = 0, i = 0, read = 0; row < rows; row++) {
     for (let column = 0; column < columns; column++, i++) {
       if (present && !blockAt(present, row, column)) {
-        grid[i] = column ? grid[i - 1] : row ? grid[i - columns] : 0;
+        elevations[i] = column ? elevations[i - 1] : row ? elevations[i - columns] : 0;
         continue;
       }
-      const guess = !row ? (column ? grid[i - 1] : 0) : !column ? grid[i - columns]
-        : 3 * grid[i - 1] + 3 * grid[i - columns] - 2 * grid[i - columns - 1] + 2 >> 2;
-      if (read >= steps.length) fail('terrain ends early');
-      grid[i] = guess + steps[read++];
+      const guess = !row ? (column ? elevations[i - 1] : 0) : !column ? elevations[i - columns]
+        : 3 * elevations[i - 1] + 3 * elevations[i - columns] - 2 * elevations[i - columns - 1] + 2 >> 2;
+      const value = elevations[i] = guess + steps[read++];
+      if (!(value > -SAMPLE_LIMIT && value < SAMPLE_LIMIT)) fail('terrain sample out of range');
     }
   }
-  if (read !== steps.length) fail('numbers left over');
-  const elevations = new Float64Array(grid.length);
-  for (let i = 0; i < grid.length; i++) elevations[i] = grid[i] / scale;
+  for (let i = 0; i < elevations.length; i++) elevations[i] /= scale;
   delete terrain.scale;
   terrain.elevations = elevations;
   if (present) terrain.present = present;
@@ -307,12 +320,26 @@ function readTerrain(streams, terrain) {
 
 export const isBinaryTile = bytes => bytes.length >= 4 && bytes[0] === 67 && bytes[1] === 84 && bytes[2] === 73 && bytes[3] === 76;  // CTIL
 
+// The kinds of the sections the streams belong to (harness/tile_binary.py _check_head).
+function checkHead(head) {
+  const absent = value => value === undefined || value === null;
+  const records = value => absent(value) || (Array.isArray(value) && value.every(isRecord));
+  const parts = value => records(value) && (value ?? []).every(part => !Array.isArray(part.parts) || parts(part.parts));
+  const {architecture, shorelines, vegetation: trees, terrain} = head;
+  if (!(['architecture', ...GEOMETRY_SECTIONS, 'land_cover'].every(name => records(head[name]))
+    && (architecture ?? []).every(spec => parts(spec.parts))
+    && (absent(shorelines) || (Array.isArray(shorelines) && shorelines.every(shape => shape === 0 || isRecord(shape))))
+    && (records(trees) || (isRecord(trees) && Array.isArray(trees.ids) && trees.templates?.length > 0 && records(trees.templates)))
+    && (absent(terrain) || isRecord(terrain)))) fail('a section of the head has another form');
+}
+
 export function decodeTile(bytes) {
   const streams = open(bytes), tile = streams.head;
+  checkHead(tile);
   const units = tile.mesh_units_per_m;
   delete tile.mesh_units_per_m;
   if (tile.architecture?.length) {
-    if (!(Number.isInteger(units) && units > 0)) fail('bad mesh unit');
+    if (!(Number.isInteger(units) && units >= 1 && units <= MAX_MESH_UNITS)) fail('bad mesh unit');
     const readMesh = meshReader(streams, units);
     for (const spec of tile.architecture) if (spec.parts) readParts(spec.parts, readMesh);
   }

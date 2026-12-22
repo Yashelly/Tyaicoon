@@ -32,6 +32,10 @@ TERRAIN_BLOCK = 16
 TERRAIN_REACH_M = 80
 # Windows with fewer samples are written whole.
 TERRAIN_SPARSE_FROM = 4096
+# A file can be far smaller than the window it stands for, so a reader refuses one over this many samples before it takes
+# memory (game/src/terrain-blocks.js has the same number). The largest window is the whole terrain grid, for a tile with a
+# street or river across the area: 20 x 20 km at 5 m fit. A larger window is written whole, as plain JSON samples.
+TERRAIN_LIMIT = 1 << 24
 
 
 def settings(option):
@@ -76,15 +80,13 @@ def indices_of(runs, count):
     whole, *lengths = runs
     if not lengths or not all(type(n) is int and n > 0 for n in runs) or len(lengths) % 2 == 0:
         raise ValueError("Bad runs of kept vertices")
+    if sum(lengths[::2]) != count or sum(lengths) > whole:  # before a list of that length is made
+        raise ValueError("Bad runs of kept vertices")
     here, at = [], 0
     for i, n in enumerate(lengths):
-        if at + n > whole:
-            raise ValueError("Bad runs of kept vertices")
         if i % 2 == 0:
             here.extend(range(at, at + n))
         at += n
-    if len(here) != count:
-        raise ValueError("Bad runs of kept vertices")
     return here
 
 
@@ -295,7 +297,9 @@ def needed_blocks(render):
 def trim_terrain(render):
     """The record without the terrain blocks it does not need (None for their samples)."""
     terrain = render.get("terrain")
-    if not terrain or "absent" in terrain or terrain["rows"] * terrain["columns"] < TERRAIN_SPARSE_FROM:
+    if not terrain or "absent" in terrain:
+        return render
+    if not TERRAIN_SPARSE_FROM <= terrain["rows"] * terrain["columns"] <= TERRAIN_LIMIT:
         return render
     values, rows, columns = terrain["elevations"], terrain["rows"], terrain["columns"]
     # A missing sample of the source is missing ground, which is something else: such a window stays whole.
@@ -338,13 +342,29 @@ def block_runs(terrain):
     return np.diff(np.concatenate([[0], edges, [len(flat)]])).tolist()
 
 
+def whole_number(value):
+    """A JSON number as an int when it is a whole one (JavaScript does not tell 5 from 5.0), else None."""
+    if type(value) is float and value.is_integer():
+        value = int(value)
+    return value if type(value) is int else None
+
+
+def window_size(terrain):
+    """(rows, columns) of a terrain window in a file, checked before anything of that size is made."""
+    rows, columns = whole_number(terrain.get("rows")), whole_number(terrain.get("columns"))
+    if not rows or not columns or rows < 2 or columns < 2 or rows * columns > TERRAIN_LIMIT:
+        raise ValueError("Bad terrain window")
+    return rows, columns
+
+
 def present_samples(terrain, runs):
-    """The runs as a flat mask of samples, checked against the window."""
-    rows, columns, absent = (terrain.get(k) for k in ("rows", "columns", "absent"))
-    if not all(type(v) is int and v > 0 for v in (rows, columns, absent)):
+    """The runs as a mask of samples, checked against the window."""
+    (rows, columns), absent = window_size(terrain), whole_number(terrain.get("absent"))
+    if not absent or absent < 0:
         raise ValueError("Bad terrain window")
     shape = blocks_of(rows, columns)
-    if not all(type(n) is int and n >= 0 for n in runs) or sum(runs) != shape[0] * shape[1]:
+    runs = [whole_number(n) for n in runs] if isinstance(runs, list) else [None]
+    if any(n is None or n < 0 for n in runs) or sum(runs) != shape[0] * shape[1]:
         raise ValueError("Bad terrain blocks")
     present = np.repeat(np.arange(len(runs)) % 2 == 1, runs).reshape(shape)
     here = samples_of(present, rows, columns)
@@ -366,12 +386,12 @@ def expand(render):
     """The record of `compact`'s output: None for every absent sample."""
     terrain = render.get("terrain") if isinstance(render, dict) else None
     if not terrain or "blocks" not in terrain:
-        if terrain and terrain.get("absent"):
+        if terrain and whole_number(terrain.get("absent", 0)) != 0:
             raise ValueError("Bad terrain blocks")  # samples are missing and nothing says where
         return render
-    here = present_samples(terrain, terrain["blocks"]).ravel().tolist()
-    values = iter(terrain["elevations"])
-    if len(terrain["elevations"]) != here.count(True):
+    here = present_samples(terrain, terrain["blocks"]).ravel()
+    values = terrain.get("elevations")
+    if not isinstance(values, list) or len(values) != int(here.sum()) or not all(type(v) in (int, float) for v in values):
         raise ValueError("Bad terrain blocks")
-    whole = {k: v for k, v in terrain.items() if k != "blocks"}
-    return dict(render, terrain=dict(whole, elevations=[next(values) if k else None for k in here]))
+    values, window = iter(values), {k: v for k, v in terrain.items() if k != "blocks"}
+    return dict(render, terrain=dict(window, elevations=[next(values) if k else None for k in here.tolist()]))

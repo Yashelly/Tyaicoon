@@ -31,7 +31,17 @@ import numpy as np
 from shapely import make_valid
 from shapely.geometry import shape
 
-from .tile_trim import block_runs, compact, expand, indices_of, present_samples, rings_of
+from .tile_trim import (
+    TERRAIN_LIMIT,
+    block_runs,
+    compact,
+    expand,
+    indices_of,
+    present_samples,
+    rings_of,
+    whole_number,
+    window_size,
+)
 
 MAGIC = b"CTIL"
 VERSION = 1
@@ -77,6 +87,9 @@ GEOMETRY_SECTIONS = (
     "street_lighting_context",
 )
 TERRAIN_SCALES = (100, 1000)
+# Samples lie within this many units of zero, so that a prediction fits 32 bits.
+SAMPLE_LIMIT = LIMIT // 16
+MAX_MESH_UNITS = 1_000_000
 
 
 def settings(option):
@@ -88,7 +101,7 @@ def settings(option):
     if not isinstance(option, dict) or set(option) - {"mesh_units_per_m"}:
         raise ValueError('binary_tiles: use true or {"mesh_units_per_m": n}')
     units = option.get("mesh_units_per_m", DEFAULT_MESH_UNITS)
-    if not isinstance(units, int) or isinstance(units, bool) or not 1 <= units <= 1_000_000:
+    if not isinstance(units, int) or isinstance(units, bool) or not 1 <= units <= MAX_MESH_UNITS:
         raise ValueError("binary_tiles.mesh_units_per_m must be a whole number from 1 to 1000000")
     return dict(mesh_units_per_m=units)
 
@@ -173,6 +186,15 @@ class Writer:
         return b"".join(out)
 
 
+def _parse(text):
+    """JSON as a browser takes it: UTF-8 without a mark, and no NaN or Infinity."""
+
+    def refuse(name):
+        raise ValueError(f"Binary tile: {name} in the head")
+
+    return json.loads(bytes(text).decode("utf-8"), parse_constant=refuse)
+
+
 class Cursor:
     """The decoded streams, each read from front to back."""
 
@@ -199,7 +221,7 @@ class Cursor:
             body = data[offset : offset + size]
             offset += size
             if tag == "HEAD":
-                self.head = json.loads(body)
+                self.head = _parse(body)
             else:
                 numbers = unpack_varints(body, values, tag)
                 self.values[tag] = unzigzag(numbers) if STREAMS[tag] else numbers
@@ -218,6 +240,10 @@ class Cursor:
 
     def one(self, tag):
         return int(self.take(tag)[0])
+
+    def left(self, tag):
+        """How many values of the stream have not been taken."""
+        return len(self.values.get(tag, ())) - self.at.get(tag, 0)
 
     def finish(self):
         if any(self.at.get(tag, 0) != len(values) for tag, values in self.values.items()):
@@ -342,6 +368,8 @@ def _read_mesh(cursor, units):
     code = cursor.one("MESH")
     if not count:
         raise ValueError("Binary tile: empty mesh")
+    if count > cursor.left("VREF"):
+        raise ValueError("Binary tile: stream VREF ends early")
     sizes = None
     if code == 1:
         if count % 4:
@@ -412,7 +440,9 @@ def _unpack_parts(cursor, parts, units):
     for part in parts:
         if isinstance(part.get("parts"), list):
             _unpack_parts(cursor, part["parts"], units)
-        elif part.pop("mesh", None):
+        elif "mesh" in part:
+            if whole_number(part.pop("mesh")) != 1:
+                raise ValueError("Binary tile: unknown mesh code")
             part.update(_read_mesh(cursor, units))
     return parts
 
@@ -509,6 +539,8 @@ class PositionReader:
             while runs[-1] and here < len(ring) - 1:
                 runs += self.cursor.take(self.tags[0], 2).tolist()
                 here += runs[-1]
+            if here != len(ring) - 1:
+                raise ValueError("Binary tile: bad runs of kept vertices")
             indices_of(runs, len(ring) - 1)
             kept.append(runs)
         return kept
@@ -620,8 +652,24 @@ def _write_trees(out, trees, positions):
     return dict(count=len(trees), templates=templates, ids=ids)
 
 
+def _is_template(template):
+    numbers, scales, prefix = (template.get(k) for k in ("numbers", "scales", "id"))
+    return (
+        isinstance(template.get("properties"), dict)
+        and isinstance(numbers, list)
+        and isinstance(scales, list)
+        and len(numbers) == len(scales)
+        and all(isinstance(name, str) for name in numbers)
+        and all(whole_number(scale) in (0, *TREE_SCALES[1:]) for scale in scales)
+        and (prefix is None or isinstance(prefix, str))
+        and "id" in template
+    )
+
+
 def _read_trees(cursor, table, positions):
-    count, templates = table["count"], table["templates"]
+    count, templates = whole_number(table["count"]), table["templates"]
+    if count is None or not all(map(_is_template, templates)):
+        raise ValueError("Binary tile: bad tree table")
     kinds = cursor.take("TREE", count).tolist()
     if kinds and max(kinds) >= len(templates):
         raise ValueError("Binary tile: unknown tree template")
@@ -634,6 +682,8 @@ def _read_trees(cursor, table, positions):
             q = np.cumsum(cursor.take("TNUM", members))
             rows.append((q / scale if scale else q).tolist())
         columns.append(iter(list(zip(*rows)) if rows else [()] * members))
+    if len(table["ids"]) != sum(templates[kind]["id"] is None for kind in kinds):
+        raise ValueError("Binary tile: tree identifiers do not match")
     ids = iter(table["ids"])
     trees = []
     for i, kind in enumerate(kinds):
@@ -655,6 +705,8 @@ def _write_terrain(out, render):
     rows, columns = (terrain or {}).get("rows"), (terrain or {}).get("columns")
     if not isinstance(values, list) or len(values) != rows * columns or min(rows, columns) < 2:
         return None
+    if len(values) > TERRAIN_LIMIT:
+        return None
     runs = block_runs(terrain) if terrain.get("absent") else None
     if not all(type(v) in (int, float) or (v is None and runs) for v in values):
         return None
@@ -662,7 +714,7 @@ def _write_terrain(out, render):
     array = np.asarray([0 if v is None else v for v in values], dtype=float).reshape(rows, columns)
     for scale in TERRAIN_SCALES:
         q = np.rint(array * scale)
-        if np.abs(q).max() < LIMIT // 16 and np.array_equal(q / scale, array):
+        if np.abs(q).max() < SAMPLE_LIMIT and np.array_equal(q / scale, array):
             break
     else:
         return None
@@ -694,22 +746,23 @@ def _predict(q):
 
 
 def _read_terrain(cursor, terrain):
-    rows, columns, scale, absent = (terrain.get(k) for k in ("rows", "columns", "scale", "absent"))
-    if not all(type(v) is int and v >= 2 for v in (rows, columns)) or scale not in TERRAIN_SCALES:
+    (rows, columns), scale = window_size(terrain), whole_number(terrain["scale"])
+    if scale not in TERRAIN_SCALES or "blocks" in terrain or "elevations" in terrain:
         raise ValueError("Binary tile: bad terrain window")
-    if absent:
-        mask = present_samples(terrain, cursor.take("TBLK", len(cursor.values.get("TBLK", ()))).tolist())
-    elif rows * columns == len(cursor.values.get("TERR", ())):
-        mask = np.ones((rows, columns), dtype=bool)
+    trimmed = whole_number(terrain.get("absent", 0)) != 0
+    if trimmed:
+        mask = present_samples(terrain, cursor.take("TBLK", cursor.left("TBLK")).tolist())
     else:
-        raise ValueError("Binary tile: bad terrain window")
-    residual = cursor.take("TERR", int(mask.sum())).tolist()
+        mask = np.ones((rows, columns), dtype=bool)
+    if cursor.left("TERR") != int(mask.sum()):
+        raise ValueError("Binary tile: terrain ends early")
+    residual = cursor.take("TERR", cursor.left("TERR")).tolist()
     residual.reverse()
-    q, above = [], None
-    for present_row in mask.tolist():
-        row = []
-        for c, here in enumerate(present_row):
-            if here:
+    elevations, above = [], None
+    for r in range(rows):
+        here, row = mask[r].tolist(), []
+        for c in range(columns):
+            if here[c]:
                 if above is None:
                     p = row[-1] if c else 0
                 elif c:
@@ -717,16 +770,13 @@ def _read_terrain(cursor, terrain):
                 else:
                     p = above[0]
                 row.append(p + residual.pop())
+                if not -SAMPLE_LIMIT < row[-1] < SAMPLE_LIMIT:
+                    raise ValueError("Binary tile: terrain sample out of range")
             else:
                 row.append(row[-1] if c else above[0] if above else 0)
-        q.append(row)
+        elevations += [v / scale if k else None for v, k in zip(row, here)]
         above = row
-    out = {k: v for k, v in terrain.items() if k != "scale"}
-    if absent:
-        out["elevations"] = [v / scale if m else None for r, k in zip(q, mask.tolist()) for v, m in zip(r, k)]
-    else:
-        out["elevations"] = [v / scale for r in q for v in r]
-    return out
+    return {k: v for k, v in terrain.items() if k != "scale"} | {"elevations": elevations}
 
 
 # ---------------------------------------------------------------------------------------------- tiles
@@ -743,15 +793,17 @@ def _check_names(render):
         or "scale" in (render.get("terrain") or {})
         or any(marked(spec.get("parts") or []) for spec in render.get("architecture") or [])
         or any("geometry" not in f for name in (*GEOMETRY_SECTIONS, "land_cover") for f in render.get(name) or [])
+        or not all(isinstance(g, dict) for g in render.get("shorelines") or [])
     ):
         raise ValueError(
-            f"Tile {render.get('column')},{render.get('row')} has a feature without geometry or a field named "
+            f"Tile {render.get('column')},{render.get('row')} has a feature or shoreline without geometry or a field named "
             "mesh_units_per_m, terrain.scale or parts[].mesh, which binary_tiles uses itself"
         )
 
 
 def encode(render, mesh_units=DEFAULT_MESH_UNITS):
     """The bytes of a render tile record."""
+    settings(dict(mesh_units_per_m=mesh_units))
     _check_names(render)
     out, head = Writer(), dict(render)
     if head.get("architecture"):
@@ -784,6 +836,7 @@ def encode(render, mesh_units=DEFAULT_MESH_UNITS):
             _without_geometry(f) if parcels.write(f["geometry"], kept=f.get("kept")) else f
             for f in head["land_cover"]
         ]
+    _check_head(head)  # nothing is written that the readers refuse
     return out.bytes(head)
 
 
@@ -795,15 +848,41 @@ def decode(data):
         raise ValueError(f"Binary tile: damaged ({type(error).__name__}: {error})") from error
 
 
+def _check_head(head):
+    """The kinds of the sections the streams belong to (game/src/tile-binary.js checkHead)."""
+
+    def records(value):
+        return value is None or (isinstance(value, list) and all(isinstance(item, dict) for item in value))
+
+    def parts(value):
+        nested = (part.get("parts") for part in value or ()) if records(value) else [None]
+        return records(value) and all(parts(item) for item in nested if isinstance(item, list))
+
+    def is_table(value):
+        return isinstance(value, dict) and isinstance(value.get("ids"), list) and value.get("templates")
+
+    shorelines, trees = head.get("shorelines"), head.get("vegetation")
+    if (
+        not all(records(head.get(name)) for name in ("architecture", *GEOMETRY_SECTIONS, "land_cover"))
+        or not all(parts(spec.get("parts")) for spec in head.get("architecture") or ())
+        or not (shorelines is None or isinstance(shorelines, list))
+        or not all(isinstance(shape, dict) or whole_number(shape) == 0 for shape in shorelines or ())
+        or not (records(trees) or (is_table(trees) and records(trees["templates"])))
+        or not (head.get("terrain") is None or isinstance(head["terrain"], dict))
+    ):
+        raise ValueError("Binary tile: a section of the head has another form")
+
+
 def _decode(data):
     cursor = Cursor(data)
     render = cursor.head
-    units = render.pop("mesh_units_per_m", None)
-    for spec in render.get("architecture") or []:
-        if spec.get("parts"):
-            if type(units) is not int or units < 1:
-                raise ValueError("Binary tile: bad mesh unit")
-            _unpack_parts(cursor, spec["parts"], units)
+    _check_head(render)
+    units = whole_number(render.pop("mesh_units_per_m", None))
+    if render.get("architecture"):
+        if units is None or not 1 <= units <= MAX_MESH_UNITS:
+            raise ValueError("Binary tile: bad mesh unit")
+        for spec in render["architecture"]:
+            _unpack_parts(cursor, spec.get("parts") or [], units)
     if "scale" in (render.get("terrain") or {}):
         render["terrain"] = _read_terrain(cursor, render["terrain"])
     else:
