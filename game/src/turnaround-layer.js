@@ -36,6 +36,7 @@
 // wands move in the vertex shader from a gait phase and a pose per instance, so a standing figure costs no animation and a paused clock
 // freezes every step. They are rebuilt every frame from the stands that are working and within PEOPLE_RANGE_M of the camera (a few
 // pixels beyond it), at most `budget.people` in all, nearest stand first; farther stands cost nothing. Figures are Synthetic.
+// The people of a plan are planned on first need (planner.ensurePeople, a few milliseconds), paced with the plans: one per PLAN_INTERVAL_S.
 // The static vehicles of the object layer that this layer replaces (stairs, belt loaders, baggage trains, ground power
 // units and the jet bridges of the served stands) are hidden through `objects.setHide` (airfield-objects.js).
 //
@@ -1418,6 +1419,7 @@ export function createTurnaroundLayer({
   // and the pool's arrays are reused). Returns false when the pool is full.
   const peopleBuf = peopleBuffer(64);
   const sampleFigures = plannerModule.samplePeople ?? samplePeople;
+  const peoplePending = plannerModule.peoplePending ?? planner.peoplePending, ensurePeople = plannerModule.ensurePeople ?? planner.ensurePeople;
   function emitPeople(s, t) {
     const p = pools.people;
     sampleFigures(s.plan, t, peopleBuf, s.aircraft);
@@ -1638,6 +1640,10 @@ export function createTurnaroundLayer({
       for (let i = 0; i < selected.length; i++) {
         const s = selected[i];
         if (s.isDepot || !s.active || !s.plan || s.d2 > reach2 || !frustum.intersectsSphere(s.peopleSphere)) continue;
+        if (peoplePending(s.plan)) {                                              // planned on first sight, from the same budget as the plans (one per PLAN_INTERVAL_S)
+          if (!takePlan()) continue;
+          ensurePeople(s.plan);
+        }
         if (!emitPeople(s, seconds)) break;
       }
       if (hadPeople > 0 || peoplePool.count > 0) peoplePool.dirty = true;

@@ -6,7 +6,7 @@ import {airframes} from '../src/airframes.js';
 import {ACCESS_SPEED_MPS, createApronRoads} from '../src/apron-roads.js';
 import {
   BRIDGE_REST_RETRACT_M, BRIDGE_REST_SWING_RAD, CHOCKS_ON_S, CROSSING_HOLD_M, EARLY_START_S, CROSSING_MAX_WAIT_S, PLACE_RADIUS_M, CROSSING_RADIUS_M, DEPOT_KINDS, HOME_MARGIN_S, MARSHAL_LEAD_S, PUSHBACK_DEFAULT_S, ROAD_HEADWAY_M, ROAD_SPEED_MPS,
-  STAND_ZONE_M, TURNAROUND, VEHICLE_MAX_SPEED_MPS, footprintsOverlap, planTurnaround, sampleTurnaround, turnaroundStatus, vehicleFootprint
+  STAND_ZONE_M, TURNAROUND, VEHICLE_MAX_SPEED_MPS, ensurePeople, footprintsOverlap, peoplePending, planTurnaround, sampleTurnaround, turnaroundStatus, vehicleFootprint
 } from '../src/flight-turnaround.js';
 import {KIND, MAX_FILE, POSE, peopleBuffer, samplePeople} from '../src/apron-people.js';
 
@@ -18,6 +18,8 @@ let HEADING_DEG = 30;        // the sweep tests change it and put it back
 const START = 36000;
 const rad = d => d * Math.PI / 180;
 const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
+// A plan with its people planned: planTurnaround leaves them to the first caller that needs a figure.
+const peopled = input => { const plan = planTurnaround(input); ensurePeople(plan); return plan; };
 
 function world(f, l, stop = STOP, headingDeg = HEADING_DEG) {
   const h = rad(headingDeg);
@@ -542,7 +544,7 @@ test('status: only the relevant labels for an arrival-only or a departure-only o
 });
 
 test('people: marshal, crew tracks and passenger flows are plain data inside sane bounds', () => {
-  const input = makeInput(), plan = planTurnaround(input), st = airframeStations('A320'), people = plan.people;
+  const input = makeInput(), plan = peopled(input), st = airframeStations('A320'), people = plan.people;
   assert.deepEqual(plan.notes, []);
   const m = people.marshal;
   assert.ok(m && m.from === input.start - MARSHAL_LEAD_S && m.to > input.start + CHOCKS_ON_S && m.to < input.start + CHOCKS_ON_S + 60, 'walks aside after the chocks');
@@ -562,13 +564,13 @@ test('people: marshal, crew tracks and passenger flows are plain data inside san
   for (const p of people.passengers) assert.ok(p.n > 0 && p.count > 0 && p.step > 0);
   assert.equal(off.bus, -1, 'no bus visit on this plan: a Synthetic walk towards the terminal side');
   // A contact stand has no passengers outside; the marshal still guides the aircraft in.
-  const contact = planTurnaround(makeInput({bridge: 'reach'}));
+  const contact = peopled(makeInput({bridge: 'reach'}));
   assert.ok(contact.people.marshal);
   assert.deepEqual(contact.people.passengers, []);
-  assert.equal(planTurnaround(makeInput({arrives: false})).people.marshal, null, 'no arrival, no marshal');
-  assert.ok(planTurnaround(makeInput({type: 'AT76', sizeClass: 'C'})).people.passengers.length > 0, 'integral stairs: the file walks down them');
-  assert.deepEqual(planTurnaround({...makeInput(), service: null}).people, {marshal: null, crew: [], passengers: []});
-  assert.deepEqual(planTurnaround({...makeInput(), start: null, end: null}).people, {marshal: null, crew: [], passengers: []});
+  assert.equal(peopled(makeInput({arrives: false})).people.marshal, null, 'no arrival, no marshal');
+  assert.ok(peopled(makeInput({type: 'AT76', sizeClass: 'C'})).people.passengers.length > 0, 'integral stairs: the file walks down them');
+  assert.deepEqual(peopled({...makeInput(), service: null}).people, {marshal: null, crew: [], passengers: []});
+  assert.deepEqual(peopled({...makeInput(), start: null, end: null}).people, {marshal: null, crew: [], passengers: []});
 });
 
 // ---------------------------------------------------------------------------------------------- people on the apron (apron-people.js)
@@ -579,7 +581,7 @@ const copyFigures = buf => buf.items.slice(0, buf.count).map(f => ({...f}));
 // Everything a figure may not stand in, at every second of a whole turnaround with its pushback: a vehicle's footprint, the aircraft's
 // fuselage, wing and tailplane (at the pose the aircraft has then), the tug's way. Passengers walk on their own stairs.
 function assertPeopleClear(input, label) {
-  const plan = planTurnaround(input), aircraft = pushingAircraft(input), buf = peopleBuffer(64), env = envelope(input.type), out = [];
+  const plan = peopled(input), aircraft = pushingAircraft(input), buf = peopleBuffer(64), env = envelope(input.type), out = [];
   const seen = new Map();
   for (let t = input.start - 90; t <= input.end + plan.pushSeconds + 40; t += 1) {
     sampleTurnaround(plan, t, out, aircraft);
@@ -611,7 +613,7 @@ test('people: nobody stands inside a vehicle, the aircraft or the tug during a w
 });
 
 test('people: passengers walk between the stairs and the bus only while the bus is at the stairs', () => {
-  const input = makeRoadInput(), plan = planTurnaround(input), st = airframeStations('A320'), buf = peopleBuffer(64), half = st.fuselage / 2;
+  const input = makeRoadInput(), plan = peopled(input), st = airframeStations('A320'), buf = peopleBuffer(64), half = st.fuselage / 2;
   const buses = plan.actors.filter(a => a.kind === 'bus');
   assert.ok(buses.length >= 1 && plan.people.passengers.every(p => p.bus >= 0), 'every file is tied to a bus visit');
   let walkers = 0;
@@ -633,7 +635,7 @@ test('people: passengers walk between the stairs and the bus only while the bus 
 });
 
 test('people: the marshal guides the aircraft in, crosses the wands at the stop and is gone after the chocks', () => {
-  const input = makeRoadInput(), plan = planTurnaround(input), buf = peopleBuffer(64), m = plan.people.marshal;
+  const input = makeRoadInput(), plan = peopled(input), buf = peopleBuffer(64), m = plan.people.marshal;
   const marshal = t => { samplePeople(plan, t, buf, null); return copyFigures(buf).find(f => f.kind === KIND.MARSHAL) ?? null; };
   assert.equal(marshal(m.from - 5), null, 'not yet there');
   const poses = new Set();
@@ -688,7 +690,7 @@ function assertMarshalSees(plan, start, label) {
 
 test('people: the marshal keeps 2 m from every vehicle and sees the nose-wheel stop, or is left out with a note', () => {
   for (const [label, input] of [['plain', makeInput()], ['roads', makeRoadInput()], ['contact', makeInput({bridge: 'reach'})], ['seed 3', makeInput({seed: 3})], ['seed 11', makeInput({seed: 11})]]) {
-    const plan = planTurnaround(input);
+    const plan = peopled(input);
     const placed = assertMarshalSees(plan, input.start, label);
     assert.ok(placed || plan.notes.some(n => /marshal/.test(n)), `${label}: no marshal and no note`);
   }
@@ -698,7 +700,7 @@ test('people: the marshal keeps 2 m from every vehicle and sees the nose-wheel s
 // own width, from the moment the tug has come until the aircraft stops.
 test('people: the pushback crew keep clear of the tow bar and the tug during the whole push', () => {
   for (const input of [makeInput(), makeRoadInput(), makeInput({type: 'A319', sizeClass: 'C'})]) {
-    const plan = planTurnaround(input);
+    const plan = peopled(input);
     const aircraft = pushingAircraft(input), st = airframeStations(input.type), buf = peopleBuffer(64), pose = {x: 0, z: 0, heading: 0};
     const [tugLong, tugWide] = TURNAROUND.SIZE.tug, bar = TURNAROUND.TOW_BAR_M;
     let checked = 0;
@@ -718,8 +720,35 @@ test('people: the pushback crew keep clear of the tow bar and the tug during the
   }
 });
 
+test('people: a plan does not compute them until ensurePeople, which does it once and caches the result', () => {
+  const input = makeRoadInput(), plan = planTurnaround(input);
+  assert.ok(peoplePending(plan), 'pending after planTurnaround');
+  assert.deepEqual(plan.people, {marshal: null, crew: [], passengers: []});
+  const notes = plan.notes.slice();
+  // Statuses and pose samples do not need figures.
+  turnaroundStatus(plan, input.start + 100);
+  const out = [];
+  sampleTurnaround(plan, input.start + 100, out, null);
+  const buf = peopleBuffer(8);
+  samplePeople(plan, input.start + 100, buf, null);
+  assert.equal(buf.count, 0, 'no figures before they are planned');
+  assert.ok(peoplePending(plan));
+  const people = ensurePeople(plan);
+  assert.ok(!peoplePending(plan) && people === plan.people && people.marshal && people.crew.length > 0 && people.passengers.length > 0);
+  assert.equal(ensurePeople(plan), people, 'the same object the second time');
+  assert.equal(plan.people, people);
+  assert.ok(plan.notes.length >= notes.length);
+  // A second plan of the same input gives the same people: planned on first need is planned the same.
+  const other = planTurnaround(input);
+  ensurePeople(other);
+  assert.equal(JSON.stringify(other.people), JSON.stringify(people));
+  // An idle or inactive plan has nothing pending.
+  assert.ok(!peoplePending(planTurnaround({...input, start: null, end: null})));
+  assert.deepEqual(ensurePeople(planTurnaround({...input, service: null})), {marshal: null, crew: [], passengers: []});
+});
+
 test('people: a seek is exact, the buffer is reused and nothing is allocated', () => {
-  const input = makeRoadInput(), plan = planTurnaround(input), aircraft = pushingAircraft(input), buf = peopleBuffer(64), fresh = peopleBuffer(64);
+  const input = makeRoadInput(), plan = peopled(input), aircraft = pushingAircraft(input), buf = peopleBuffer(64), fresh = peopleBuffer(64);
   const ts = [input.start - 20, input.start + 3, input.start + 150, input.start + 300, input.start + 2500, input.end + 8, input.end + 20];
   const snap = t => { samplePeople(plan, t, buf, aircraft); return JSON.stringify(copyFigures(buf)); };
   const forward = ts.map(snap), backward = ts.slice().reverse().map(snap).reverse();
@@ -737,16 +766,16 @@ test('people: a seek is exact, the buffer is reused and nothing is allocated', (
 
 test('people: no people data, a light aircraft stand or a plan without a service draw none', () => {
   const buf = peopleBuffer(64), input = makeInput();
-  for (const plan of [planTurnaround({...input, service: null}), planTurnaround(makeInput({type: 'C172', sizeClass: 'A'})), {people: null}, {}]) {
+  for (const plan of [peopled({...input, service: null}), peopled(makeInput({type: 'C172', sizeClass: 'A'})), {people: null}, {}]) {
     for (const t of [input.start - 30, input.start + 200, input.end]) { samplePeople(plan, t, buf, null); assert.equal(buf.count, 0); }
   }
-  const plan = planTurnaround(input);
+  const plan = peopled(input);
   samplePeople({...plan, people: {marshal: null, crew: [], passengers: []}}, input.start + 200, buf, null);
   assert.equal(buf.count, 0);
 });
 
 test('sampling allocates no new pose objects after the first call', () => {
-  const input = makeInput({bridge: 'reach'}), aircraft = pushingAircraft(input), plan = planTurnaround(input), out = [];
+  const input = makeInput({bridge: 'reach'}), aircraft = pushingAircraft(input), plan = peopled(input), out = [];
   sampleTurnaround(plan, input.start + 100, out, aircraft);
   const poses = out.slice(), bridge = out.bridge;
   for (const t of [input.start + 200, input.end - 10, input.end + 5, input.end + 40, input.end + 90]) {
@@ -872,7 +901,7 @@ test('apron roads: the stage 1 invariants hold for every airframe, class and hea
 const makeRoadsAt = () => makeRoads();      // the world() helper reads HEADING_DEG at call time: a new fixture per heading
 
 test('apron roads: the bus is parked at the foot of the stairs while the passengers walk, and away in between', () => {
-  const input = makeRoadInput({seconds: 3000}), plan = planTurnaround(input), st = airframeStations('A320'), half = st.fuselage / 2;
+  const input = makeRoadInput({seconds: 3000}), plan = peopled(input), st = airframeStations('A320'), half = st.fuselage / 2;
   const {frames} = assertDepotInvariants(input, 'bus', {plan});
   const [off, on] = plan.people.passengers;
   assert.deepEqual([off.direction, on.direction], ['off', 'on']);
@@ -905,7 +934,7 @@ test('apron roads: the bus is parked at the foot of the stairs while the passeng
   // The stairs' home slot here is on the left flank beyond the wingtip: the way between it and the door does not cross the bus.
   const short = makeRoadInput({seconds: 1500}), flank = world(st.nose - 15, half + 25);
   short.service.home.stairs = {...short.service.home.stairs, x: flank[0], z: flank[1]};
-  const shortPlan = planTurnaround(short);
+  const shortPlan = peopled(short);
   const kept = visibleOf(assertDepotInvariants(short, 'short stay', {plan: shortPlan}).frames, 'bus');
   assert.equal(shortPlan.visits.filter(v => v.kind === 'bus').length, 1, 'one visit for the whole stay');
   const [shortOff, shortOn] = shortPlan.people.passengers;
@@ -914,7 +943,7 @@ test('apron roads: the bus is parked at the foot of the stairs while the passeng
 });
 
 test('apron roads: class D and larger get two buses, the second queued ahead of the first, one for class B beyond the walking limit', () => {
-  const input = makeRoadInput({sizeClass: 'D'}), plan = planTurnaround(input);
+  const input = makeRoadInput({sizeClass: 'D'}), plan = peopled(input);
   const {frames} = assertDepotInvariants(input, 'two buses', {plan});
   assert.equal(plan.actors.filter(a => a.kind === 'bus').length, 2);
   const [off] = plan.people.passengers, t = Math.ceil(off.from + 10);
@@ -1151,7 +1180,7 @@ test('apron roads: route geometry is shared between plans, and a plan costs only
 });
 
 test('apron roads: statuses Fuelling and Catering rank below the passenger labels', () => {
-  const input = makeRoadInput(), plan = planTurnaround(input);
+  const input = makeRoadInput(), plan = peopled(input);
   const labels = statusRun(input, plan).filter(Boolean);
   assert.ok(labels.includes('Fuelling') && labels.includes('Catering'), labels.join());
   const fuel = plan.actors.find(a => a.kind === 'bowser').raise[0], cater = plan.actors.find(a => a.kind === 'catering').raise[0];

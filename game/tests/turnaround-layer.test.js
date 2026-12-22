@@ -920,6 +920,28 @@ test('people: one figure mesh, capped per profile, drawn only near the camera an
   layer.dispose();
 });
 
+test('people: stands entering people range are planned one a frame and the plans stay lazy beyond it', () => {
+  const layer = layerFor(), ids = airport.stands.map(s => s.id);
+  const sky = cameraAt(270, 120, -100, [270, 0, -100]);
+  const ready = () => ids.filter(id => { const p = layer.inspect(id)?.plan; return p?.active && !planner.peoplePending(p); }).length;
+  let before = 0, grew = 0;
+  for (let t = 43500; t < 43500 + 60; t += 1) {
+    layer.frame(sky, t, false);
+    const now = ready();
+    assert.ok(now - before <= 1, `${now - before} stands planned their people in one frame`);
+    if (now > before) grew++;
+    before = now;
+  }
+  assert.ok(grew >= 2, `${grew} stands got their people`);
+  // Far away nothing is ever computed.
+  const far = layerFor(), distant = cameraAt(270, 150, -900, [270, 0, -100]);   // 800 m away: planned for the equipment, beyond people range
+  runDay(far, distant, 43500, 43560, 1);
+  const plans = ids.map(id => far.inspect(id)?.plan).filter(p => p?.active);
+  assert.ok(plans.length >= 2, `${plans.length} plans built at 800 m`);
+  assert.ok(plans.every(p => planner.peoplePending(p)), 'and none computed its people');
+  layer.dispose(); far.dispose();
+});
+
 test('people: on the practice aerodrome every marshal has 2 m of room and a clear line to the nose-wheel stop', () => {
   const polyDist = (p, poly) => {
     let best = Infinity;
@@ -938,7 +960,7 @@ test('people: on the practice aerodrome every marshal has 2 m of room and a clea
     if (!o) continue;
     const eye = cameraAt(stand.stop[0] - 25, 6, stand.stop[1] + 25, [stand.stop[0], 1, stand.stop[1]]);
     runDay(layer, eye, o.start - 400, o.start - 1, 5);
-    const plan = layer.inspect(stand.id)?.plan, m = plan?.people?.marshal;
+    const plan = layer.inspect(stand.id)?.plan, m = plan && planner.ensurePeople(plan).marshal;
     if (!m) { if (plan?.active) assert.ok(plan.notes.some(n => /marshal/.test(n)) || !o.arrives, `${stand.id}: no marshal and no note`); continue; }
     const out = [], stop = [plan.frame.x, plan.frame.z];
     for (let t = m.from + 30; t <= plan.start; t += 1) {

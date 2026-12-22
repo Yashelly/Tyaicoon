@@ -1823,6 +1823,18 @@ function planFlows(plan, ctx, seed, notes) {
   return flows;
 }
 
+// People are planned lazily: a plan keeps the planning context of its people here until `ensurePeople(plan)` runs, once, when the
+// first figure is wanted (the layer asks only for stands within sight of the camera, one per frame). The result is what planning them
+// inside planTurnaround gave (deterministic from the same plan and seed); `plan.people` is empty until then, and so are the people notes in
+// `plan.notes`. A status, a pose sample or a plan that is never looked at at close range does not pay for them.
+const PEOPLE_PENDING = new WeakMap();
+export const peoplePending = plan => PEOPLE_PENDING.has(plan);
+export function ensurePeople(plan) {
+  const ctx = PEOPLE_PENDING.get(plan);
+  if (ctx) { PEOPLE_PENDING.delete(plan); plan.people = planPeople(plan, ctx); }
+  return plan.people;
+}
+
 function planPeople(plan, ctx) {
   const people = emptyPeople(), notes = [], seed = peopleSeedOf(ctx);
   people.passengers = planFlows(plan, ctx, seed, notes);
@@ -1876,7 +1888,7 @@ function decorate(plan, ctx, af) {
   const tug = plan.actors.find(a => a.kind === 'tug');
   const tugReady = tug?.events.length ? tug.events[0].t + tug.events[0].shift : E - TUG_READY_S;
   plan.status = planPhases(plan, ctx, tugReady);
-  plan.people = planPeople(plan, ctx);
+  PEOPLE_PENDING.set(plan, ctx);                                                 // the people are planned on first need (ensurePeople)
   const chocksFrom = S + CHOCKS_ON_S, chocksTo = departs ? tugReady - CHOCKS_OFF_BEFORE_TUG_S : E;
   if (chocksTo - chocksFrom >= MIN_PROP_S) plan.props.push(...planChocks(plan, af, chocksFrom, chocksTo));
   let leave = hi;
