@@ -27,7 +27,7 @@ import {createAirfieldObjects} from './airfield-objects.js';
 import {createBusinessSigns, signsMode} from './business-signs.js';
 import {motionFrames, sharedUploads, needsTextureUpload, requestFrame, setUploadRenderer, SLICE_BYTES, textureUploader} from './gpu-upload.js';
 import {compileTile, tileGeometryUploader, tileTextures} from './gpu-streaming.js';
-import {buildQuadtree, nodeKey, pixelScale, selectNodes} from './hlod.js';
+import {buildQuadtree, dropSize, nodeKey, pixelScale, selectNodes} from './hlod.js';
 import {startScan} from './building-scan.js';
 import {applyThinVisibility, thinMeshesOf} from './thin-visibility.js';
 import {applyLandmarkDetail} from './landmark-tiers.js';
@@ -211,6 +211,9 @@ export const HEAP_PER_RENDER_BYTE = 3;
 // A tile's cost before it is built (the ceiling, phones): max(GPU, heap) per byte of its render file, measured on
 // the phone page through two districts (docs/evidence/ux-mobile/REPORT.md section 13): leaves 9–42, median
 // 18.5; runtime parents 8–19 per byte of their leaves' files, median 11. A tile built before costs what it cost.
+// This is the rule for a bundle without `memory_bytes`. The file says little about a tile with models (their numbers are
+// long as text and small as buffers) or about any other file format, so the build now estimates each leaf from what is in
+// it (harness/tile_memory.py) and the viewer goes by that: leafCost and parentEnvelope.
 export const LEAF_COST_PER_FILE_BYTE = 20;
 export const PARENT_COST_PER_LEAF_FILE_BYTE = 12;
 // A runtime parent costs a fixed part (mostly its ground texture before upload) plus a part per byte of its leaves'
@@ -230,6 +233,32 @@ export function parentCostModel(level, fileBytes) {
   const levels = Object.keys(PARENT_COST_BY_LEVEL).map(Number);
   const model = PARENT_COST_BY_LEVEL[Math.min(Math.max(level, Math.min(...levels)), Math.max(...levels))];
   return model.fixedBytes + model.perFileByte * fileBytes;
+}
+// Margin over the build's estimate of a leaf, which was at most 1.26 times too low for tiles over 2 MB in three cities.
+export const LEAF_MEMORY_MARGIN = 1.25;
+// With estimates, tiles start only while everything loaded and in flight would end below this many ceilings.
+export const MAX_OVERSHOOT = 1.5;
+// What a runtime parent costs at most: its own ground texture and coarse light field, whose sizes follow from the square
+// it covers, and a share of what its leaves are estimated to cost. All 1,216 parents (L1, L2) measured on the phone profile
+// in three cities at 125, 250 and 500 m tiles, full and sparse, cost less.
+export const PARENT_SHARE_OF_LEAVES = 0.6;
+export function parentGroundBytes(level, tileSize) {
+  const size = tileSize * 2 ** level, drop = dropSize(level);
+  // hlod.js parentInfo on phones, with the widest mip-aligned margin and the mipmaps; hlod-light.js coarseLightField.
+  const texture = size * Math.min(1.6, 1 / drop, 1024 / size) + 192, field = Math.min(2048, size / Math.max(0.8, drop));
+  return texture ** 2 * 16 / 3 + field ** 2 * 4;
+}
+const estimate = entry => entry.memory_bytes > 0 && Number.isFinite(entry.memory_bytes) ? entry.memory_bytes : null;
+// A leaf's cost before it is built; null when its entry says nothing about it.
+export function leafCost(entry) {
+  const bytes = estimate(entry);
+  return bytes !== null ? bytes * LEAF_MEMORY_MARGIN : entry.bytes ? entry.bytes * LEAF_COST_PER_FILE_BYTE : null;
+}
+// The most a parent should cost: from the estimates of all its leaves, else from the size of their files.
+export function parentEnvelope(level, leaves, tileSize = 500) {
+  const estimates = leaves.map(estimate);
+  if (!leaves.length || estimates.includes(null)) return parentCostModel(level, leaves.reduce((sum, leaf) => sum + (leaf.bytes ?? 0), 0));
+  return parentGroundBytes(level, tileSize) + PARENT_SHARE_OF_LEAVES * estimates.reduce((sum, bytes) => sum + bytes, 0);
 }
 const BVH_MIN_TRIANGLES = 256;  // pick-bvh.js MIN_TRIANGLES
 const BVH_BYTES_PER_TRIANGLE = 17;  // indirect index (4) + nodes of 32 bytes for leaves of up to 10 triangles
@@ -547,24 +576,25 @@ export function createTileManager(options) {
   }
   const totalBytes = ({heap, gpu} = tileUsage()) => Math.max(heap + detailsBytes, gpu);
 
+  // Whether the build has estimated every tile (`memory_bytes`). Without that the rules below are what they were.
+  const estimated = (manifest.tiles ?? []).every(entry => entry.memory_bytes > 0);
   const done = key => records.get(key).state === 'failed' || records.get(key).state === 'built' && records.get(key).prepared;
   // A parent not built in this load: the level's envelope with a margin. Once a parent of that level has been built,
   // the envelope is scaled by the largest measured/envelope ratio of the level (another device or bundle), and never
-  // falls below the envelope itself. The envelope keeps the fixed part, so a small parent is never predicted at
-  // its files' share alone.
-  function predictedParentBytes(level, files) {
-    const model = parentCostModel(level, files), measured = parentMeasures.get(level);
+  // falls below the envelope itself. The envelope keeps a part that does not depend on the leaves, so a small parent is
+  // never predicted at its leaves' share alone.
+  function predictedParentBytes(level, leaves) {
+    const model = parentEnvelope(level, leaves, manifest.tile_size_m), measured = parentMeasures.get(level);
     return model * Math.max(1, measured?.scale ?? 1) * PARENT_COST_MARGIN;
   }
   function measureParent(record) {
-    const files = (record.entry.leaves ?? []).reduce((sum, leaf) => sum + (leaf.bytes ?? 0), 0);
-    const scale = record.bytes / parentCostModel(record.level, files);
+    const scale = record.bytes / parentEnvelope(record.level, record.entry.leaves ?? [], manifest.tile_size_m);
     const measured = parentMeasures.get(record.level);
     parentMeasures.set(record.level, measured
       ? {scale: Math.max(measured.scale, scale), count: measured.count + 1}
       : {scale, count: 1});
   }
-  // What a tile will cost once built: what it cost last time, else its render file times the measured ratio.
+  // What a tile will cost once built: what it cost last time, else the build's estimate, else by the size of its files.
   function predictedBytes(record) {
     // A parent built before costs what it cost when it was built (before its upload released the CPU copies).
     if (record.entry.parent && parentCost === 'level' && record.peakBytes) return record.peakBytes;
@@ -572,9 +602,12 @@ export function createTileManager(options) {
     const entry = record.entry;
     if (entry.parent) {
       const files = (entry.leaves ?? []).reduce((sum, leaf) => sum + (leaf.bytes ?? 0), 0);
-      if (parentCost === 'level') return predictedParentBytes(record.level, files);
+      if (parentCost === 'level') return predictedParentBytes(record.level, entry.leaves ?? []);
       if (files) return files * PARENT_COST_PER_LEAF_FILE_BYTE;
-    } else if (entry.bytes) return entry.bytes * LEAF_COST_PER_FILE_BYTE;
+    } else {
+      const cost = leafCost(entry);
+      if (cost !== null) return cost;
+    }
     let built = 0, sum = 0;
     for (const other of loaded()) { built++; sum += other.bytes; }
     return built ? sum / built : 0;
@@ -599,6 +632,16 @@ export function createTileManager(options) {
   // until it may start. Once it may, its build claims the inputs and downloads them first (prefetchHeldParents
   // keeps the old behaviour, to compare).
   const prefetchable = record => prefetchHeldParents || record.state !== 'idle' || ceilingBytes === Infinity || fits(record);
+  // Of the wanted tiles, nearest first: the parents whose inputs are worth downloading now. At the start nothing is built, so
+  // every parent of a modest cost fits by itself. When the build has estimated the tiles, only the parents that still
+  // have room once everything nearer is built are taken: the rest would be downloaded, held and dropped.
+  function parentsToPrefetch(wanted) {
+    let room = estimated && !prefetchHeldParents ? ceilingBytes + startAllowanceBytes : Infinity;
+    return wanted.filter(record => {
+      if (room !== Infinity) room -= record.state === 'built' ? record.bytes : predictedBytes(record);
+      return record.entry.parent && room >= 0 && prefetchable(record);
+    });
+  }
   // What the ceiling holds: the built tiles, less the drawn stand-ins' allowance, plus every tile being fetched or
   // built, at the mean cost of a built tile ('mean') or at its own predicted cost ('own': an old-town leaf costs up
   // to three times the mean, so at the mean a build can start with no room for it).
@@ -643,7 +686,15 @@ export function createTileManager(options) {
     // An HLOD parent fits at its own predicted cost even in 'mean' mode (ownCostParents): a runtime parent
     // merge holds two to four times its output in the worker until the merge ends, and in mean mode an L2
     // predicted at 160 MB could start at 303/320 MB in the first seconds of a phone load (REPORT.md section 26).
-    if (ceilingMode !== 'own' && !(ownCostParents && record.entry.parent)) return ceilingLoad().load < ceilingBytes;
+    if (ceilingMode !== 'own' && !(ownCostParents && record.entry.parent)) {
+      const {load, total, credit, pending} = ceilingLoad();
+      if (!estimated || load >= ceilingBytes || record.key === wantedKeys[0]) return load < ceilingBytes;
+      // The last tile may end above the ceiling by its whole cost, and several heavy ones may start before the first is
+      // built. The high predictions by file size kept that rare. Estimates are close, so there is a limit instead.
+      let own = 0;
+      for (const other of pendingBuilds) own += predictedBytes(other);
+      return total - credit + Math.max(pending, own) + predictedBytes(record) <= ceilingBytes * MAX_OVERSHOOT;
+    }
     // A parent gets no stand-in credit either: with a camera moved early, the drawn stand-ins' 77 MB let an L1
     // start at 337 MB built and reach 412 MB while it merged (REPORT.md section 27). Held under a drawn stand-in,
     // it may still start through the release rule (releases), one at a time.
@@ -1257,7 +1308,7 @@ export function createTileManager(options) {
     // pump, so the near leaves' requests are queued first.
     if (tree && builder.prefetch && changed) {
       const wantedRecords = keys.map(key => records.get(key));
-      builder.prefetch(wantedRecords.filter(record => record.entry.parent && record.state !== 'built' && prefetchable(record)).map(parentInputs),
+      builder.prefetch(parentsToPrefetch(wantedRecords).filter(record => record.state !== 'built').map(parentInputs),
         {keep: wantedRecords.filter(record => !record.entry.parent && (record.state === 'idle' || record.state === 'fetching') && record.entry.file)
           .map(record => leafUrl(record.entry))});
     }
@@ -1277,7 +1328,7 @@ export function createTileManager(options) {
     builder.startWorkers?.();
     const leaves = wantedRecords.filter(record => !record.entry.parent && record.entry.file && !record.entry.render);
     const focus = focusOpening ? leaves.filter(record => openingKeys.includes(record.key)) : [];
-    builder.prefetch(wantedRecords.filter(record => record.entry.parent && prefetchable(record)).map(parentInputs),
+    builder.prefetch(parentsToPrefetch(wantedRecords).map(parentInputs),
       {lead: (focus.length ? focus : leaves).map(record => leafUrl(record.entry))});
     return keys;
   }

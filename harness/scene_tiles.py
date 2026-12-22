@@ -26,6 +26,7 @@ from .atlas_io import read_detail
 from .buildings import _as_polygon
 from .context import ROOT, area, write_bytes, write_json
 from .geo import METRES_PER_DEGREE_LAT as METRES_LAT, METRES_PER_DEGREE_LON_EQUATOR as METRES_LON_EQUATOR, LocalFrame
+from .tile_memory import Ground, memory_bytes
 
 VERSION = 3
 KIND = "city-tiles"
@@ -863,8 +864,8 @@ def store(directory, prefix, value):
     return name, len(data), len(gzip.compress(data, compresslevel=6, mtime=0)), checksum
 
 
-def store_pair(directory, cell, entry, render, props):
-    """Fill one manifest entry and retain the full checksums for the next build."""
+def store_pair(directory, cell, entry, render, props, ground=None):
+    """Fill one manifest entry and retain the full checksums for the next build. `ground`: tile_memory.Ground."""
     suffix = f"{cell[0]}-{cell[1]}"
     name, raw, packed, sha = store(directory, "tile-" + suffix, render)
     props_name, props_raw, props_packed, props_sha = store(directory, "props-" + suffix, props)
@@ -872,6 +873,7 @@ def store_pair(directory, cell, entry, render, props):
         file=name,
         bytes=raw,
         gzip_bytes=packed,
+        **({"memory_bytes": memory_bytes(render, raw, ground)} if ground else {}),
         props=props_name,
         props_bytes=props_raw,
         props_gzip_bytes=props_packed,
@@ -1527,8 +1529,9 @@ def export(
     manifest_tiles = []
     terrain_welds = {}
     order = {fid: i for i, fid in enumerate(rendered)}
+    texture = Ground(frame, bbox or first["bbox"], bool(city_lattice) or len(source_lattices) > 1)
     if writer:
-        writer.start(origin, size, trim_tiles)
+        writer.start(origin, size, texture, trim_tiles)
     for cell in sorted(tiles):
         tile = tiles[cell]
         column, row = cell
@@ -1700,7 +1703,7 @@ def export(
         if writer:
             writer.write(cell, manifest_tiles[-1], render, props)
         else:
-            store_pair(directory, cell, manifest_tiles[-1], render, props)
+            store_pair(directory, cell, manifest_tiles[-1], render, props, texture)
     if writer:
         writer.finish()
 
