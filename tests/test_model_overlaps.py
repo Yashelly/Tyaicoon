@@ -41,12 +41,18 @@ class SettleTest(unittest.TestCase):
         parts = house((1, 2, 1, 2, TRIM, 0.05))
         self.assertIs(settle(parts), parts)
 
-    def test_the_wall_is_cut_away_under_trim_in_its_own_plane(self):
+    def test_the_wall_is_sunk_under_trim_in_its_own_plane(self):
         parts = house((1, 3, 1, 2, TRIM, 0.0))
         wall, _, trim = settle(parts)
         self.assertEqual(trim, parts[2])
-        self.assertLess(area(wall), area(parts[0]) - 1.95)
-        self.assertGreater(area(wall), area(parts[0]) - 2)    # it still runs a little way under the trim
+        level = trim["vertices"][0]
+        axis = next(k for k in range(3) if np.ptp(np.array(trim["vertices"])[:, k]) == 0)
+        before, after = (area(part, axis, level[axis]) for part in (parts[0], wall))
+        self.assertLess(after, before - 1.95)
+        self.assertGreater(after, before - 2)                 # it still runs a little way under the trim
+        # What was there is 15 mm deeper, for a distance at which the trim is not drawn.
+        inward = np.sign(np.array(wall["vertices"])[:, axis].mean() - level[axis])
+        self.assertGreater(area(wall, axis, level[axis] + 0.015 * inward), before - after)
         self.assertEqual(np.ptp(np.array(wall["vertices"]), axis=0).tolist(), [6, 3, 4])
 
     def test_the_face_in_front_stays_whichever_is_larger(self):
@@ -54,11 +60,18 @@ class SettleTest(unittest.TestCase):
         parts = house((0, 6, 0, 0.6, "#5a5f64", 0.06), (2, 3, 0, 2, TRIM, 0.051))
         settled = settle(parts)
         self.assertEqual(settled[2], parts[2])
-        self.assertAlmostEqual(area(settled[3]), 1.4, delta=0.03)
+        axis = next(k for k in range(3) if np.ptp(np.array(parts[3]["vertices"])[:, k]) == 0)
+        self.assertAlmostEqual(area(settled[3], axis, parts[3]["vertices"][0][axis]), 1.4, delta=0.03)
 
     def test_a_centimetre_and_a_half_is_room_enough(self):
         parts = house((1, 3, 1, 2, TRIM, 0.015))
         self.assertIs(settle(parts), parts)
+
+    def test_a_part_thinner_than_the_hollow_stays_whole(self):
+        model = Model()
+        model.box((0, 1, 0), (2, 2, 0.012), GLASS)
+        model.box((0, 1, 0), (0.5, 0.5, 0.012), TRIM)
+        self.assertIs(settle(model.parts), model.parts)
 
     def test_like_finishes_and_buried_faces_are_left_alone(self):
         parts = house((1, 3, 1, 2, "#c8b89b", 0.0))

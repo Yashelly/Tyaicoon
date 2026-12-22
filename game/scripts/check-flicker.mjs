@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Faces that flicker (docs/QUALITY.md): overlapping faces of different finishes in one model, in one plane or closer together
 // than the depth buffer tells apart, with both in view. This lists them in a built bundle, before or
-// after the build has cut them (the area option settle_overlaps, harness/model_overlaps.py).
+// after the build has settled them (the area option settle_overlaps, harness/model_overlaps.py).
 //   node game/scripts/check-flicker.mjs --scene <bundle dir or scene.json> [--gap mm] [--width m] [--limit N]
 //        [--only text] [--out report.json] [--workers N] [--max N]
 // --gap: faces farther apart than this pass (10). --width: narrower overlaps pass (0.05). --max: exit 1 when more models than this

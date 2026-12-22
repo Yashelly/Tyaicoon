@@ -69,7 +69,7 @@ Two faces of different colours that lie in one plane, or a few millimetres apart
 
 `./city qa --run flicker --scene ID-tiles` lists the models of a built bundle that have some, the widest first, with the colours, the gap, a spot and a direction to look from. It needs no browser. Only overlaps in view count. `--only TEXT` checks one model, `--gap MM` and `--width M` move the limits (10 mm and 5 cm), and `--max N` fails when more than N models are found.
 
-Move the parts apart in your recipe, 1.5 cm or more, or let the build cut the hidden faces with [`settle_overlaps`](BUILD.md#faces-that-flicker).
+Move the parts apart in your recipe, 1.5 cm or more, or let the build sink the hidden faces with [`settle_overlaps`](BUILD.md#faces-that-flicker).
 
 ### Signal clearance and vehicle identities
 
