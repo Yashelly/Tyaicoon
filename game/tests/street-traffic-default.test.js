@@ -56,6 +56,22 @@ test('moving the camera reuses road surfaces until a bridge tile arrives or leav
   tick.dispose();
 });
 
+test('one distant batch can draw every selected car when no full models are visible', t => {
+  const {tick, camera, scene} = world(null, {nearCapacity: 1, farCapacity: 1});
+  t.after(() => tick.dispose());
+  tick.recordDrawn(true);
+  for (const [distance, layer] of [[300, 'speck'], [120, 'box']]) {
+    camera.position.set(0, distance, distance);
+    camera.lookAt(0, 0, 0);
+    tick(0);
+    const selected = tick.snapshot().map(car => car.id);
+    assert.equal(selected.length, 2);
+    assert.deepEqual(tick.drawn().map(([id, kind]) => [id, kind]), selected.map(id => [id, layer]));
+    const batches = scene.children.filter(mesh => mesh.visible && mesh.name.startsWith('Far road traffic '));
+    assert.deepEqual(batches.map(mesh => mesh.count), [2]);
+  }
+});
+
 test('a dense traffic view skips distant heights and recovers the full selection on a jump', t => {
   const cars = Array.from({length: 50}, (_,i) => ({
     id: 'car-'+i, x: (i%3)*12, z: i<10 ? -10*i : -700-10*i,

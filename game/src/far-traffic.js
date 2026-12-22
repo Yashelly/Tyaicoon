@@ -561,7 +561,11 @@ export async function createFarTraffic({manifest, baseUrl, scene, project, origi
       const nightMode = uniforms.night.value > 0.5;
       if ((dashes.material.blending === THREE.AdditiveBlending) !== nightMode)
         dashes.material.blending = nightMode ? THREE.AdditiveBlending : THREE.NormalBlending;
-      uniforms.nearStart.value = near; uniforms.nearEnd.value = near * 1.3;
+      // The individual cars stop at this boundary. A proportional fade
+      // alone can leave several hundred metres of almost invisible traffic.
+      // Start beyond the individual cars and fade in over one dash spacing.
+      uniforms.nearStart.value = near;
+      uniforms.nearEnd.value = near + Math.min(MIN_SPACING, near * 0.3);
       return changed || clockSpeed > 0;
     },
     dispose() {

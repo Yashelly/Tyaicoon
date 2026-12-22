@@ -107,8 +107,11 @@ export function streetTraffic({profile,date,model,streaming,controls,clock,scene
       Type:spec.body,Speed:Number.isFinite(car.speed) ? Math.round(car.speed*3.6)+' km/h' : null,
       Indicator:car.indicator,Braking:car.braking?'Yes':null,Evidence:'Simulated road traffic'}}};
   }
-  const lampPoints=trafficLampPoints(scene,nearCapacity+farCapacity);
-  const far = createTrafficLod({scene, capacity: farCapacity, inspect: inspectCar});
+  const limit=nearCapacity+farCapacity;
+  const lampPoints=trafficLampPoints(scene,limit);
+  // From above, the entire selection can share one distant shape. Keep
+  // enough slots to reach the same boundary used by the distant dashes.
+  const far = createTrafficLod({scene, capacity: limit, inspect: inspectCar});
   const palette=Object.fromEntries(Object.entries({green:'#32fc7a',red:'#ff3125',amber:'#ffb026',off:'#454a43'}).map(([k,v])=>[k,new Color(v)]));
   const walkers=new InstancedMesh(new CapsuleGeometry(.22,1.08,3,7),new MeshStandardMaterial({color:'#3e6481'}),128);
   walkers.count=0;walkers.frustumCulled=false;walkers.name='Pedestrians on crossings';scene.add(walkers);
@@ -383,7 +386,6 @@ export function streetTraffic({profile,date,model,streaming,controls,clock,scene
       }
     }
     if(cars.length){
-      const limit=nearCapacity+farCapacity;
       // Captures (repeatable) select without the previous frame's choice: how many frames ran while the camera
       // flew to a preset varies, and a far car kept by the hysteresis made one pixel differ between runs.
       const previous=repeatable?new Set():selectedTrafficIds;
@@ -485,8 +487,8 @@ export function streetTraffic({profile,date,model,streaming,controls,clock,scene
       // The slope only for cars larger than a speck (two more height lookups each).
       if(pixels>=speckPixels)transform.rotateZ(Math.atan((surface(c.x+2*c.dx,c.z+2*c.dz)-surface(c.x-2*c.dx,c.z-2*c.dz))/4));
       transform.updateMatrix();
-      // Full models only for cars at least 32 px long (nearest first, up to nearCapacity); every other car is a far
-      // box, or not drawn when the far budget of its shape is spent (never promoted to a full model). Both switches
+      // Full models only for cars at least 32 px long (nearest first, up to nearCapacity). Every other selected
+      // car above the pixel threshold gets a box or a speck. Both switches
       // have a 10 % hysteresis on the car's previous form (none in captures, as the selection above): a car at a
       // switch distance kept changing form while the camera moved (REPORT.md section 30).
       const was=repeatable?null:look.layer;

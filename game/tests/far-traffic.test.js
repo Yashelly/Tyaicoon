@@ -227,6 +227,17 @@ test('distant segments outside the camera return on a turn, including high decks
   assert.deepEqual(slots(),[2]);
 });
 
+test('distant traffic finishes fading in within one dash spacing of the car cutoff', async t => {
+  const {frame,dashes,linesMesh} = await farScene(t);
+  for (const [cutoff,end] of [[1200,1212],[3000,3012],[30,39]]) {
+    frame(cutoff);
+    for (const mesh of [dashes,linesMesh]) {
+      assert.equal(mesh.material.uniforms.nearStart.value,cutoff);
+      assert.equal(mesh.material.uniforms.nearEnd.value,end);
+    }
+  }
+});
+
 test('traffic table uses one transfer and yields independent simulator and renderer buffers', async () => {
   const {trafficTable,prefetchTable} = await import('../src/traffic-table.js');
   const {gzipSync} = await import('node:zlib');
