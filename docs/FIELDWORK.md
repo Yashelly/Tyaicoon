@@ -162,3 +162,10 @@ Write short, different observations for ordinary houses on the same street. Expl
 Rebuild from the offline cache, compare the scene hash and verify the tile reconstruction. Compare reference views against the game, including ordinary roofs and a neighbouring block. Review night and day, a narrow viewport and a second district. Check labels, map links, story citations, loading, movement and the browser console. Use the camera and tile tools in [the municipal guide](MUNICIPAL.md) to record repeatable checks.
 
 Report the achieved boundary, comparison views, checked sources, remaining estimates, build commands, performance and the next untested area. Preserve the previous release before [publishing](DEPLOY.md).
+
+### Connected rail services
+
+Trace the continuous path through switches from each boarding point to the
+next. Preserve the operator calendar, track IDs, coordinate reference system
+and evidence for pass times separately. Check platform sides and compare
+both directions with the [rail guide](RAIL.md#ride-across-a-tiled-city).

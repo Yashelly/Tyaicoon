@@ -27,3 +27,13 @@ body.postcard-active .rail-board { display: none; }
   .rail-list { max-height: 27dvh; }
 }
 .rail-board .rail-follow { background: #315d60; margin-bottom: 0; }
+.rail-row { display: flex; border-top: 1px solid #ffffff24; }
+.rail-list .rail-watch { flex: 1; min-width: 0; border-top: 0; }
+.rail-list .rail-ride { width: auto; padding: 0 7px; color: #ffd090; font-size: 13px; }
+.rail-list .rail-watch span:nth-child(3) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.rail-list .rail-ride { display: block; min-width: 46px; }
+.rail-list .rail-watch:has(small), .rail-row:has(small) .rail-ride { height: 49px; }
+.rail-list .rail-watch small { padding: 1px 0 0; font-size: 10px; text-overflow: ellipsis; overflow: hidden; }
+.rail-list .rail-watch { grid-template-columns: 41px 50px minmax(0, 1fr) 39px; padding: 0 2px; }
+.rail-list .rail-watch span:nth-child(2) { font-size: 11px; }

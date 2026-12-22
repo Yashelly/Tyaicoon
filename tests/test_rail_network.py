@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""A joined city can replay the same mapped track in both directions."""
+from copy import deepcopy
+import json
+from pathlib import Path
+import unittest
+
+from harness.rail_network import attach, compile_network
+
+
+class RailNetworkTest(unittest.TestCase):
+    def setUp(self):
+        base = Path(__file__).resolve().parents[1] / "examples/harbor/rail-station.json"
+        a = json.loads(base.read_text())
+        b = deepcopy(a)
+        b.update(id="east", name="East Quay", stop=[0.009874, -.000461])
+        b["track"] = [[x + .01, y] for x, y in b["track"]]
+        b["calls"][0].update(arrival="15:32:00", departure="15:33:00")
+        b["calls"][1].update(arrival="16:06:00", departure="16:07:00")
+        self.network = dict(version=1, stations=[a, b], gaugeMm=1435,
+                            tracks={"quay": [a["stop"], [.004, .0001], b["stop"]]},
+                            services=[dict(number=call["number"], date=a["date"], line="quay",
+                                           stations=[a["id"], b["id"]][::call["direction"]])
+                                      for call in a["calls"]])
+
+    def test_both_directions(self):
+        scene = attach({"bbox": [-.01, -.01, .02, .01]}, self.network)
+        trips = scene["rail_network"]["journeys"]
+        self.assertEqual([x["reverse"] for x in trips], [False, True])
+        self.assertEqual([s["at"] for s in trips[1]["stops"]], [0, 2])
+        self.assertEqual(attach(deepcopy(scene), self.network), scene)
+
+    def test_no_missing_segments_or_unpaired_calls(self):
+        with self.assertRaises(ValueError):
+            attach({"bbox": [-.01, -.01, .002, .01]}, self.network)
+        for key in ("services", "stations"):
+            spec = deepcopy(self.network)
+            spec[key].pop()
+            with self.assertRaises(ValueError):
+                compile_network(spec)
+        self.network["tracks"]["quay"].pop()
+        with self.assertRaises(ValueError):
+            compile_network(self.network)
+
+    def test_out_of_order(self):
+        self.network["services"][0]["stations"].reverse()
+        with self.assertRaises(ValueError):
+            compile_network(self.network)

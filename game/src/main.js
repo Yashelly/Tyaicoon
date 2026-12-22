@@ -1177,11 +1177,20 @@ async function loadViewer(data, baseUrl) {
   if (!surveyMode) followSnowReports({settings: snowSettings(data.experience, sceneCentre(data)), params, clock});
   // The shared weather report (experience.weather.report): only its snow is drawn for now, unless the snow block gives it.
   if (!surveyMode) followWeatherReports({settings: reportSettings(data.experience, sceneCentre(data)), params, clock});
-  let rail = null;
+  let rail = null, railCorridor = null;
   const stationProfiles = data.rail_stations ?? (data.rail_station ? [data.rail_station] : []);
   if (clock && stationProfiles.length) {
     const {createRailLayer} = await import('./rail-station.js');
-    rail = createRailLayer({profiles:stationProfiles, scene, model, clock, controls, phone:profile.leanTiles,
+    const network = data.rail_network;
+    const journeys = (network?.journeys ?? []).map(trip => {
+      const track = network.tracks[trip.line].slice(trip.start, trip.end + 1);
+      return {...trip, track:trip.reverse ? track.reverse() : track};
+    });
+    if (journeys.length) {
+      const {createJourneyRails} = await import('./rail-corridor.js');
+      railCorridor = createJourneyRails({scene, model, tracks:Object.values(network.tracks), gaugeMm:network.gaugeMm});
+    }
+    rail = createRailLayer({profiles:stationProfiles, journeys, scene, model, clock, controls, phone:profile.leanTiles,
       showBoard:params.get('hud') !== '0', reducedMotion});
   }
   let fleetPreview, scheduled, displayBodies=[];
@@ -1220,6 +1229,7 @@ async function loadViewer(data, baseUrl) {
     visitEffect?.(controls.target, true, performance.now());
     visitEffect = null;
     rail?.dispose();
+    railCorridor?.dispose();
     journey?.dispose();
     flights?.dispose();
     operatingTraffic?.dispose?.();
@@ -1377,7 +1387,7 @@ async function loadViewer(data, baseUrl) {
   // beat is a beat at the idle interval, so both always fall on the same frames.
   let lastBeat = -Infinity, lastScenery = -Infinity;
   renderer.setAnimationLoop(time => {
-    clock?.tick(time);
+    clock?.tick(time, rail?.tracking);
     const beat = time - lastBeat >= ROAD_TICK_MS - 4;  // a few ms of slack: frames arrive at the display's own rate
     if (beat) lastBeat = time;
     const scenery = beat && time - lastScenery >= frameInterval(time) - 4;
@@ -1385,6 +1395,7 @@ async function loadViewer(data, baseUrl) {
     if (scenery && aquatic.water?.tick(time, camera, 0)) render();
     if (scenery && aquatic.fountains?.tick(time, camera, 0)) render();
     if (beat && rail?.tick(camera)) render();
+    if (beat && railCorridor) railCorridor.tick(controls.target.x, controls.target.z);
     const yard=fleetPreview?.tick(time);
     let moved=false, trafficChanged=false;
     // Commit both fleets together; a newly available bus pose also invalidates
@@ -2790,6 +2801,7 @@ async function loadViewer(data, baseUrl) {
   drawGame();
   mapStatus.hidden = true;
   mapStatus.classList.remove('status-corner');
+  if (params.get('ride')) rail?.ride(params.get('ride'));
   sceneReady();
   measureMotion = Boolean(hud);
   ensurePickBVH(pickRoots());

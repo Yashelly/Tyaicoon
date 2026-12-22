@@ -56,7 +56,7 @@ def _check_platform(track, stop):
         raise ValueError("Rail station needs at least 44 metres of track on both sides of the stop")
 
 
-def validate_rail_station(station):
+def validate_rail_station(station, *, connected=False):
     if not isinstance(station, dict) or type(station.get("version")) is not int or station["version"] != 1:
         raise ValueError("Rail station profile must have version 1")
     for key in ("id", "name", "source", "sourceUrl", "date"):
@@ -125,10 +125,17 @@ def validate_rail_station(station):
         if call.get("kind") == "terminal" and not _text(call.get("origin")):
             raise ValueError("Rail station terminal calls need an origin for the board")
         start, end = _seconds(call.get("arrival")), _seconds(call.get("departure"))
+        if connected and call.get("pass") and start == end:
+            continue
         if end - start < 60:
             raise ValueError("Rail station calls need at least 60 seconds of dwell")
         intervals.append((start, end))
     intervals.sort()
+    if connected:
+        # A connected train leaves the platform along the measured path.
+        if any(b[0] < a[1] for a, b in zip(intervals, intervals[1:])):
+            raise ValueError("Connected rail services overlap on a platform")
+        return station
     # The train occupies the track from arrival - 90 to departure + 40.
     if any(b[0] - a[1] < 130 for a, b in zip(intervals, intervals[1:])) or (
         intervals and intervals[0][0] + 86400 - intervals[-1][1] < 130

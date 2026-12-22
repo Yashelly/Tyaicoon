@@ -17,8 +17,8 @@ function runout(t, rate) {
 
 // The same door spacing and crossing slots drive the people and the board.
 export function passengerPlan(profile, call) {
-  const count = Math.max(0, Math.min(36, Math.round(profile.crowd ?? 16)));
-  const doors = profile.consist?.style === 'dmu' && profile.consist.cars === 1 ? [-6.5, 6.5] : [-16,-4,4,16];
+  const count = call.pass ? 0 : Math.max(0, Math.min(36, Math.round(profile.crowd ?? 16)));
+  const doors = !call.regional && profile.consist?.style === 'dmu' && profile.consist.cars === 1 ? [-6.5, 6.5] : [-16,-4,4,16];
   const width = Math.max(1, profile.platformWidth ?? 3);
   const alightCount = call.kind === 'origin' ? 0 : call.kind === 'terminal' ? count : Math.ceil(count / 2);
   const crossSlot = Math.max(1.8, (1.1 + width * .64) * 1.2 / 1.75) + .2;

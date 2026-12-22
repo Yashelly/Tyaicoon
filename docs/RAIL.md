@@ -69,3 +69,42 @@ The approach and departure model adapts [Zahhar's station motion](https://github
 under GPL-3.0-or-later. The [train body](https://github.com/zahhar/Tyaicoon/blob/schaffhausen/game/src/train-body.js)
 informed the consist fields. Acceleration of 0.45 m/s², braking of 0.55 m/s²
 and a 16 m/s cap are illustrative.
+
+## Ride across a tiled city
+
+Start with a connected sequence of railway ways. Check junctions, bridges,
+gauge and platform positions against the map. Retain the source IDs and
+service calendar with the city. Never interpolate a straight line between
+isolated district profiles. The [fictional network test](../tests/test_rail_network.py)
+shows the input for a version 1 rail day.
+
+- Supply `gaugeMm`, named `tracks` of WGS84 pairs, `stations` as above and
+  `services`. Each station's stop must be a vertex on every track it uses.
+- A service has a unique string `number` for its `date`, a track key `line`
+  and a list of station IDs in travel order. Use the same geometry for both
+  directions. Each call belongs to one service. The network requires disjoint
+  dwells on a platform and replaces the isolated approach clearance.
+- Use `pass: true` with equal times for a timing point without passenger
+  service. Flag estimated times. Use `regional: true` on a service and its
+  calls for the two-car train on a line shared with single railcars.
+  Optional `landmarks` add camera views by ID.
+
+Run `./city preview PATH_TO_TILES --rail-network day.json` for an in-memory
+preview. For a separate staging directory with the same tiles run
+`python -m harness.rail_network day.json PATH_TO_TILES/scene.json --out STAGE/scene.json`.
+Both paths validate call order, exact anchors and scene bounds, then replace
+station data with the complete rail day. Keep the source manifest intact.
+
+Select **Ride** on the board or add `&ride=NUMBER` to a scene URL. The camera
+starts at the first modeled call at 8× and returns to 1× at the last one.
+**Watch** stays at the selected platform. Manual camera input releases the
+train. Check both ends, a through stop and a pass in portrait and landscape.
+Verify a clear view of rail heads and sleepers in snow. Observe the complete
+ride including tile changes and retest a scene without a railway.
+
+The clock drives an acceleration, cruise and braking curve between calls.
+During accelerated replay, scheduled public transport can use timetable
+positions to keep the camera responsive. One nearby train is drawn at a
+time. Track coordinates and calls grow with coverage in the base manifest.
+The renderer loads detailed corridor geometry in nearby cells only. There
+is no signal dispatch, live train tracking or automatic cross-city transfer.

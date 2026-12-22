@@ -270,3 +270,9 @@ For a rotational landmark in a massing catalogue (`configs/*-massing-profiles.js
 For the detailed model, use `window_profiles.steadyLights` keyed by building ID and finish colour. Each finish has a `min_m` and `max_m` above the lowest vertex plus an sRGB `tint`. Check the part boundaries so the band covers the intended side walls and leaves existing lighting roles intact.
 
 For an optional local celebration, `citySettings.visitEffect({path,model,camera,scene,canvas,reducedMotion,requestRender})` may return a function invoked before drawing a game view with (target, hidden, timeMs). Return false from that function to detach. Keep calendar, location, presentation and cleanup in the city, and use real time for expiry even when the simulation is paused.
+
+### Railway playback
+
+Open the train board to watch a stop or ride a connected service. A scene
+URL with `&ride=NUMBER` starts the dated journey at 8×. See the [rail guide](../docs/RAIL.md#ride-across-a-tiled-city)
+for the data contract and browser checks.

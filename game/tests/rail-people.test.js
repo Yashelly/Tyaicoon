@@ -76,3 +76,28 @@ test('queue approaches and vestibule crossings stay at walking speed', () => {
     }
   }
 });
+
+test('gait eases at stops and instance transforms survive arbitrary seeks', () => {
+  const scene = new THREE.Scene();
+  const people = createRailPeople({ scene, profile: dmu, phone: true });
+  const snapshot = time => {
+    people.update(pose, state(time));
+    return people.root.children.map(mesh => ({
+      count: mesh.count,
+      matrices: Array.from(mesh.instanceMatrix.array.slice(0, mesh.count * 16))
+    }));
+  };
+  const first = snapshot(120);
+  snapshot(142);
+  assert.deepEqual(snapshot(120), first);
+  let walking = 0, waiting = 0;
+  for (let t = 20; t < 180; t += .1) {
+    for (const p of railPeopleAt(dmu, state(t))) {
+      assert.ok(p.motion >= 0 && p.motion <= 1);
+      if (p.moving) walking++;
+      else { waiting++; assert.equal(p.motion, 0); }
+    }
+  }
+  assert.ok(walking && waiting);
+  people.dispose();
+});
