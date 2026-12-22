@@ -360,6 +360,46 @@ export function computeStreetSpace(features, project, elevation, roadDecks = new
     }
   }
   const nearby = (grid, x, z) => grid.get(Math.floor(x / 24) + ',' + Math.floor(z / 24)) ?? [];
+  // A short footway often ends on the road centreline for routing. Stop its
+  // paving at the carriageway, leaving the mapped line and the door end intact.
+  function footwayEnd(pts, line, p) {
+    if (p.highway !== 'footway' || p.kind !== 'path' || p.footway || p.bridge || p.start_deck_join ||
+        p.end_deck_join || p.plazaPavingSpans?.length || pts.length !== 2 || line.end > 18) return;
+    const first = segmentNodes.get(key(pts[0], p.layer)), last = segmentNodes.get(key(pts[1], p.layer));
+    if (Boolean(first) === Boolean(last)) return;
+    const node = first || last;
+    if (node.degree !== 2 || node.roads.length !== 1) return;
+    const road = node.roads[0].properties;
+    if (road.bridge || !['residential', 'service', 'living_street'].includes(road.highway)) return;
+
+    const point = first ? pts[0] : pts[1], away = first ? pts[1] : pts[0];
+    let axis, count = 0;
+    for (const {a, b, p: other} of nearby(segments, ...point)) {
+      if (other === p || (other.layer ?? 0) !== (p.layer ?? 0)) continue;
+      if (length(point, a) > .01 && length(point, b) > .01) continue;
+      // Preserve through paths and crossings. Restrict the cut to a straight
+      // road with the same width and alignment on either side of the node.
+      if (other !== road) return;
+      const n = normal(a, b);
+      if (axis && axis[0]*n[0] + axis[1]*n[1] < .9999) return;
+      axis = n;
+      count++;
+    }
+    if (count !== 2) return;
+    const dx = (away[0]-point[0])/line.end, dz = (away[1]-point[1])/line.end;
+    const dot = axis[0]*dx + axis[1]*dz;
+    if (Math.abs(dot) < .92) return;
+    const cut = (node.radius - .02) / Math.abs(dot);
+    if (cut < .1 || line.end - cut < 1.5) return;
+    const at = first ? cut : line.end - cut;
+    const [x,z,nx,nz] = line.at(at);
+    const skew = (axis[0]*nx + axis[1]*nz) / dot;
+    if (Math.abs(skew)*widthOf(p)/2 > .55) return;
+    // Both corners lie on the same road edge, even at a slight angle.
+    const mouth = [x, z, nx - dx*skew, nz - dz*skew];
+    return {start: first ? at : 0, end: first ? line.end : at,
+      line: {...line, at: d => d === at ? mouth : line.at(d)}};
+  }
   // Keep the actual end edges of walking strips, including neighbour context.
   // The rounded search radius used by pavingAt can extend beyond a path onto grass.
   const walkEnds = collectWalkEnds ? new Map() : null;
@@ -540,6 +580,11 @@ export function computeStreetSpace(features, project, elevation, roadDecks = new
       // A crossing connector remains continuous at the kerb, below its host road so the zebra is unobstructed.
       const crossing = p.footway === 'crossing' || p.cycleway?.both === 'crossing';
       const level = p.kind === 'platform' ? base + 0.23 : crossing ? base - 0.07 : base + 0.09;
+      const end = !crossing && !cycling && footwayEnd(pts, line, p);
+      if (end) {
+        strip(end.line, f, material, -half, half, level, end.start, end.end);
+        continue;
+      }
       let start = 0;
       for (const [from, to] of p.plazaPavingSpans ?? []) {
         strip(line, f, material, -half, half, level, start, from * line.end);

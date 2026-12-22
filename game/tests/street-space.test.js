@@ -9,6 +9,52 @@ const road = (id, coordinates, properties) => ({
   properties: {kind: 'road', surface: 'asphalt', width: 9, lanes: 3, ...properties},
 });
 
+function driveway({reverse=false, coordinates=[[1.5, 12], [0, 0]], properties={}, roadProps={},
+                   axis=[[-20,0], [0,0], [20,0]], context=false, extra=[]}={}) {
+  const street=road('street', axis, {width:5.5, lanes:2, highway:'residential', ...roadProps});
+  street.context=context;
+  const path=road('walk', reverse ? [...coordinates].reverse() : coordinates,
+    {kind:'path', surface:'paving_stones', width:2, highway:'footway', ...properties});
+  const features=[street,path,...extra], saved=structuredClone(features);
+  const group=buildStreetSpace(features, project, ()=>0);
+  assert.deepEqual(features, saved);
+  const mesh=group.getObjectByName('pavement'), pos=mesh.geometry.attributes.position, zs=[];
+  for(let i=0;i<pos.count;i++) {
+    if(mesh.userData.featureAt({faceIndex:Math.floor(i/3)})===path)zs.push(pos.getZ(i));
+  }
+  assert.ok(zs.length);
+  return zs;
+}
+
+test('a short residential footway ends flush with the road on both edges in either direction', () => {
+  for(const reverse of [true,false]){
+    const zs=driveway({reverse});
+    const mouth=zs.filter(z=>z<3.5);
+    assert.ok(mouth.length>=3);
+    assert.ok(mouth.every(z=>Math.abs(z-2.73)<.001));
+    assert.ok(Math.max(...zs)>12);
+  }
+});
+
+test('crossings, through paths, bridges, intersections and different layers retain their mapped ends', () => {
+  const continuation=road('continuation',[[0,0],[0,-9]],{kind:'path',highway:'footway',width:2});
+  for(const options of [
+    {properties:{footway:'crossing'}}, {properties:{bridge:true}}, {properties:{layer:1}},
+    {roadProps:{bridge:true}}, {roadProps:{highway:'primary'}}, {extra:[continuation]},
+    {axis:[[-20,0],[0,0],[20,5]]}, {axis:[[-20,0],[0,0]]},
+    {extra:[road('across',[[-1,0],[0,0],[1,-6]],{kind:'path',highway:'footway'})]},
+    {extra:[road('junction',[[0,0],[0,-6]],{highway:'residential'})]},
+    {coordinates:[[0,3],[0,0]]}, {coordinates:[[0,10],[0,4],[0,0]]},
+  ]) assert.ok(Math.min(...driveway(options))<.2);
+});
+
+test('a road in a neighbouring tile supplies the same edge as a local road', () => {
+  const path={coordinates:[[0,12],[0,0]],roadProps:{highway:'service'}};
+  const zs=driveway({...path,context:true});
+  assert.ok(Math.abs(Math.min(...zs)-2.73)<.001);
+  assert.deepEqual(zs,driveway(path));
+});
+
 test('directed transit strip stays on the right and stops at a mapped junction', () => {
   const eastbound = road(
     'eastbound',
