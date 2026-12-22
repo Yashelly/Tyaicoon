@@ -37,4 +37,14 @@ In the car bubble:
 - **When it may go.** It is let in only if its way through does not touch the way of a car already committed to the junction, or a car standing there. This looks at the junction in front of the car and no further. A committed car keeps its way claimed for 20 s of waiting, then only the ground it stands on.
 - **Narrow streets.** On a two-way street mapped narrower than two cars, each keeps 1 m from the middle.
 
-A few places still lock over a longer time, mostly where several short links meet.
+## When they block one another all the same
+
+Every 2 s the cars that have stood for 15 s or more are searched for rings (`traffic-deadlock.js`). In a confirmed ring one car backs off at 0.5 m/s, at most 10 m, and lets another go:
+
+- only if its going back leaves the other's next 8 m clear, and only as far as that takes;
+- only into free road. Up to eight cars of the queue behind it make room too;
+- then it stands until the other has moved, 15 s at most, and the junction has to let it in again.
+
+No car drives through another, and red lights and pedestrians keep their priority: a car that waits for those is in no ring. `deadlocks` in the output counts the rings confirmed, the releases, the rings where no car could back off, and the releases by junction (the node a car was heading to).
+
+Some places still fill up over an hour, mostly chains of short links between signals: each car waits for room behind the next light, so the ring is never closed at one moment.

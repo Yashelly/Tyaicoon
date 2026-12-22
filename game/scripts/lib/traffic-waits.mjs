@@ -52,5 +52,6 @@ export function measureWaits(sim,{start,seconds,long=90,ring=30}){
     const row=recorder.rows.get(c.id),why=row ? row.why+(row.rule?': '+row.rule:'') : 'creeping';
     reasons[why]=(reasons[why]??0)+1;
   }
-  return {cars:cars.length,standing:stood.length,entered,overlapSeconds:overlap,reasons,rings:rings.sort((a,b)=>b.seconds-a.seconds)};
+  const {confirmed,released,stuck,places}=drivers.bubbleStats.deadlocks ?? {places:new Map()};
+  return {deadlocks:{confirmed,released,stuck,places:Object.fromEntries(places)},cars:cars.length,standing:stood.length,entered,overlapSeconds:overlap,reasons,rings:rings.sort((a,b)=>b.seconds-a.seconds)};
 }

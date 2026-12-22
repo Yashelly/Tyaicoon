@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {createTrafficState} from '../src/traffic-sim.js';
 import {waitRings} from '../src/traffic-waits.js';
 import {buildNetwork} from '../src/traffic-network.js';
-import {clearOfMovements} from '../src/traffic-collisions.js';
+import {clearOfMovements,collisionIndex,privateBody} from '../src/traffic-collisions.js';
+import {backOff,createDeadlockRelease} from '../src/traffic-deadlock.js';
 import {explainWaits} from '../src/traffic-drivers.js';
 import {measureWaits} from '../scripts/lib/traffic-waits.mjs';
 
@@ -82,4 +83,50 @@ test('the diagnostic does not change the simulation', () => {
     return sim.carsAt(sim.drivers.tick).map(c => [c.id, c.lane, c.m, c.speed]);
   };
   assert.deepEqual(cars(true), cars(false));
+});
+
+// Two cars whose bodies stand in each other's way at the node: one from the west turning left, one from the south going on.
+function knot({behind = false, wait = 20} = {}) {
+  const net = buildNetwork(crossroads(), {weekly: Array.from({length: 7}, () => Array(24).fill(.5))}, date);
+  const car = (id, from, m, to) => ({id, lane: net.lanes.get(from), m, length: 4.6, width: 1.8, speed: 0, wait, visits: 0, travel: 0, history: [],
+    next: to && net.lanes.get(from).next.find(move => move.lane.id === to)});
+  const a = car('a', 'from-west', 299, 'to-north'), b = car('b', 'from-south', 297.5, 'to-north');
+  const cars = [a, b, ...(behind ? [car('behind a', 'from-west', 292.8, 'to-east')] : [])];
+  const advance = c => ({...c, lane: c.next.lane, m: 0, connector: {old: c.lane, turn: c.next.turn}, next: null});
+  const release = createDeadlockRelease(), held = new Map([['a', {car: a, for: ['b']}], ['b', {car: b, for: ['a']}]]);
+  return {a, b, cars, held, release, look: (t = 100, buses = collisionIndex()) => release.look(t, held, {cars, buses, advance})};
+}
+
+test('of two cars that hold each other, one backs off just enough for the other to go', () => {
+  const {cars, release, look} = knot();
+  look();
+  const backing = cars.filter(c => c.backing);
+  assert.equal(backing.length, 1);
+  const [car] = backing, other = cars.find(c => c !== car);
+  assert.equal(car.backing.freed, other.id);
+  assert.ok(car.backing.left > 0 && car.backing.left <= 10);
+  assert.equal(release.stats.released, 1);
+  assert.deepEqual([...release.stats.places], [[9, 1]], 'counted at its junction');
+});
+
+test('a car backs off only after a long wait, and only into free road', () => {
+  const early = knot({wait: 12});
+  early.look();
+  assert.ok(early.cars.every(c => !c.backing), 'not before the wait is confirmed');
+  // A bus stands close behind both of them.
+  const walled = knot(), buses = collisionIndex();
+  for (const c of walled.cars) buses.add({...privateBody(c, c.m - 4.9, 0), id: 'bus behind ' + c.id});
+  walled.look(100, buses);
+  assert.ok(walled.cars.every(c => !c.backing));
+  assert.deepEqual([walled.release.stats.confirmed, walled.release.stats.stuck], [1, 1], 'counted as stuck');
+});
+
+test('the queue behind a car makes room for it', () => {
+  const {a, cars} = knot({behind: true}), queue = cars.at(-1), bodies = collisionIndex();
+  for (const c of cars) bodies.add(privateBody(c, c.m, 0));
+  const plan = new Map(backOff(a, 4, 0, cars, bodies, collisionIndex()));
+  assert.equal(plan.get(a), 4);
+  assert.ok(plan.get(queue) > 0 && plan.get(queue) < 4, 'by less than the gap in front of it saves');
+  queue.speed = 5;
+  assert.equal(backOff(a, 4, 0, cars, bodies, collisionIndex()), null, 'not into a car that is still coming');
 });
