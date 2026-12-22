@@ -156,7 +156,8 @@ export function serviceIndex(data, traffic, models=[]) {
     }
   }
   let checked=Infinity, nextChange=-Infinity, trips=[];
-  return {data,byId,coupled:Boolean(traffic),plan,ready,body,roadFor,state:(trip,time)=>tripState(data,trip,time,plan(trip)),active(time){
+  return {data,byId,coupled:Boolean(traffic),plan,ready,body,roadFor,
+    state:(trip,time,field)=>tripState(data,trip,time,plan(trip),field),active(time){
     sweep(time);
     if(checked<=time && time<nextChange)return trips;
     checked=time;nextChange=Infinity;trips=[];
@@ -177,18 +178,33 @@ export function serviceIndex(data, traffic, models=[]) {
     return trips;
   }};
 }
-export function pointAlong(shape,meter,offset=0){
-  const i=Math.max(1,Math.min(shape.length-1,upper(shape.length,i=>shape[i][2],meter)));
+// Reuse the current segment for the two nearby samples of a road normal.
+// The strict upper bound also handles repeated distances at a stop.
+function shapeUpper(shape,meter){
+  let lo=0,hi=shape.length;
+  while(lo<hi){const mid=(lo+hi)>>>1;if(shape[mid][2]<=meter)lo=mid+1;else hi=mid;}
+  return lo;
+}
+function shapeSegment(shape,meter){
+  return Math.max(1,Math.min(shape.length-1,shapeUpper(shape,meter)));
+}
+function sampleXY(shape,meter,i){
   const a=shape[i-1],b=shape[i],f=Math.max(0,Math.min(1,(meter-a[2])/(b[2]-a[2]||1)));
-  const mx=111320*Math.cos(a[1]*Math.PI/180),dx=(b[0]-a[0])*mx,dz=(a[1]-b[1])*111132,length=Math.hypot(dx,dz)||1;
+  return [a[0]+f*(b[0]-a[0]),a[1]+f*(b[1]-a[1])];
+}
+export function pointAlong(shape,meter,offset=0){
+  const i=shapeSegment(shape,meter);
+  const a=shape[i-1],b=shape[i],f=Math.max(0,Math.min(1,(meter-a[2])/(b[2]-a[2]||1)));
+  const mx=111320*Math.cos(a[1]*Math.PI/180),dx=(b[0]-a[0])*mx,dz=(a[1]-b[1])*111132;
   const lon=a[0]+f*(b[0]-a[0]),lat=a[1]+f*(b[1]-a[1]),yaw=Math.atan2(-dz,dx);
   if(!offset)return [lon,lat,yaw];
   // The GTFS centreline is continuous across vertices. Offset it using a
   // continuous normal as well, so a turning bus cannot jump sideways.
-  const before=pointAlong(shape,meter-3),after=pointAlong(shape,meter+3);
+  const before=sampleXY(shape,meter-3,meter-3>=a[2]?i:shapeSegment(shape,meter-3));
+  const after=sampleXY(shape,meter+3,meter+3<b[2]?i:shapeSegment(shape,meter+3));
   const ax=(after[0]-before[0])*mx,az=(before[1]-after[1])*111132;
-  const span=Math.hypot(ax,az);
-  const nx=span ? -az/span : -dz/length, nz=span ? ax/span : dx/length;
+  const span=Math.hypot(ax,az),length=span||Math.hypot(dx,dz)||1;
+  const nx=(span ? -az : -dz)/length, nz=(span ? ax : dx)/length;
   // Inside a sharp vertex (a matched shape turns on the OSM node itself) that offset point would lie closer than the
   // offset to the shape's other leg: the offset line folds back on itself and the bus would reverse and spin. Push it
   // out to the offset distance from every segment within reach along the shape; at a corner this lands on the mitre
@@ -201,7 +217,7 @@ export function pointAlong(shape,meter,offset=0){
 // its way back.
 function insideMitre(shape,meter,offset,px,pz,lon,lat,mx,heading){
   const d=Math.abs(offset),reach=6*d+6,limit=Math.cos(150*Math.PI/180),hx=Math.cos(heading),hz=Math.sin(heading);
-  const lo=Math.max(1,upper(shape.length,i=>shape[i][2],meter-reach)),hi=Math.min(shape.length-1,upper(shape.length,i=>shape[i][2],meter+reach));
+  const lo=Math.max(1,shapeUpper(shape,meter-reach)),hi=Math.min(shape.length-1,shapeUpper(shape,meter+reach));
   for(let pass=0;pass<4;pass++){
     let moved=false;
     for(let i=lo;i<=hi;i++){
@@ -463,7 +479,7 @@ function* operatingPlan(data,trip,traffic,curbs,positions,vehicleLength,alignmen
   return {times,legs,curbs,alignment,road};
 }
 
-export function tripState(data, trip, time, plan={times:trip[5],legs:[],curbs:[]}){
+export function tripState(data, trip, time, plan={times:trip[5],legs:[],curbs:[]}, field){
   const {times,legs,curbs,alignment,road}=plan,pattern=data.patterns[trip[4]],shape=data.shapes[pattern.shape],n=pattern.stops.length;
   if(time<times[0] || time>=times.at(-1))return null;
   const i=Math.max(0,upper(n,j=>times[2*j],time)-1), j=Math.min(n-1,i+1);
@@ -482,6 +498,9 @@ export function tripState(data, trip, time, plan={times:trip[5],legs:[],curbs:[]
   const progress=elapsed=>Math.max(0,Math.min(1,leg.progress(elapsed)));
   const f=stopped?0:leg?.progress?progress(time-depart):t/(1-ramp),end=b??a;
   const length=end[0]-a[0],metres=f*length,meter=a[0]+metres;
+  // The follower also samples past and future distances to limit its pace.
+  // Those queries need no curb, steering, position or lane calculations.
+  if(field==='meter')return {meter};
   const curb=curbs[i],nextCurb=i===j?null:curbs[j];
   const span=Math.min(22,length/2)||22;
   const pullOut=curb && i!==j && time>=depart-2 && time<depart+4 && metres<18;

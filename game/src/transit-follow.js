@@ -42,6 +42,7 @@ function movingSpace(metre, last) {
 }
 
 export function createTransitFollow(index, options = {}) {
+  const meterAt = (trip, time) => index.state(trip, time, 'meter')?.meter;
   const o = {...DEFAULTS, ...options}, data = index.data;
   const lat0 = data.trips.length ? (data.stops[data.patterns[data.trips[0][4]].stops[0]]?.[2] ?? 54.7) : 54.7;
   const mx = 111320 * Math.cos(lat0 * Math.PI / 180), mz = 111132;
@@ -549,14 +550,14 @@ export function createTransitFollow(index, options = {}) {
       if (approaches && was && (was.pressed || was.metre > was.target)) {
         metre = Math.max(metre, was.metre);
         if (!st.stopped && st.eta > t && was.metre >= was.target) {
-          const limit = index.state(trip, Math.min(t+8, st.eta-.001))?.meter;
+          const limit = meterAt(trip, Math.min(t+8, st.eta-.001));
           const stride = was.pressed ? step+1.5 : step*.8;
           if (limit > metre) metre = Math.max(metre, Math.min(limit, was.metre + Math.min(o.maxStep, stride)));
         }
       }
       // A slow catch-up after a hold must not fall behind the moving time floor.
       if (approaches && was && metre < st.meter) {
-        const floor = index.state(trip, t-o.budget)?.meter ?? 0;
+        const floor = meterAt(trip, t-o.budget) ?? 0;
         // After a longer car hold, the ordinary transit floor can be a
         // street ahead. Catch up at the same bounded step as free travel.
         const limit = o.externalAhead || o.laneSequences ? was.metre + o.maxStep : Infinity;
@@ -716,7 +717,7 @@ export function createTransitFollow(index, options = {}) {
         const spaces = approaches?.[l.from[4]];
         if (metre == null && Array.isArray(spaces) && o.side === LANE_OFFSET &&
             (index.body(l.from)?.width ?? BUS_WIDTH) <= BUS_WIDTH && l.end-l.start >= 60) {
-          l.floor ??= index.state(l.from,l.start-o.budget)?.meter ?? 0;
+          l.floor ??= meterAt(l.from,l.start-o.budget) ?? 0;
           const min = Math.max(length/2, l.floor, actual.get(l.from[0])?.metre ?? 0);
           let fallback;
           for (const row of spaces) {
@@ -785,7 +786,7 @@ export function createTransitFollow(index, options = {}) {
             // A reservation must respect the same lateness bound as following.
             if (inbound.metre > metre) {
               const previous = actual.get(l.from[0])?.metre ?? 0;
-              const floor = approaches ? index.state(l.from,t-o.budget)?.meter ?? 0 : 0;
+              const floor = approaches ? meterAt(l.from,t-o.budget) ?? 0 : 0;
               inbound.metre = Math.min(inbound.metre, Math.max(previous, floor, metre));
             }
           }
@@ -890,7 +891,7 @@ export function createTransitFollow(index, options = {}) {
           const l = e.layover, stand = e.reservation.loop ? lastMetre(e.trip) : e.reservation.metre;
           const driveTime = drivePath(l,stand).path.at(-1)[2] / (l.cruise ?? o.driveSpeed) + 4;
           floor = Math.max(previous, stand - o.driveSpeed * (l.end-t-driveTime));
-        } else floor = Math.max(previous, index.state(e.trip, t - o.budget)?.meter ?? -Infinity);
+        } else floor = Math.max(previous, meterAt(e.trip, t - o.budget) ?? -Infinity);
         const metre = Math.max(stopAt, floor);
         if (metre >= e.metre) continue;
         e.floor = floor;
@@ -936,7 +937,7 @@ export function createTransitFollow(index, options = {}) {
       // Behind a car (the bubble) the budget is carBudget: a queue at a red signal outlasts 45 s.
       const budget = byCar ? o.carBudget : o.budget;
       if (e.floor == null || e.floorBudget !== budget) { e.floorBudget = budget;
-        e.timeFloor = index.state(e.trip, t - budget)?.meter ?? -Infinity;
+        e.timeFloor = meterAt(e.trip, t - budget) ?? -Infinity;
         e.floor = Math.max(approaches ? 0 : -Infinity, e.first ? -Infinity : actual.get(e.trip[0]).metre, e.timeFloor);
       }
       if (approaches && lead.kind === 'move' && !byCar && e.metre - deficit < e.timeFloor + 12) {
@@ -1075,7 +1076,7 @@ export function createTransitFollow(index, options = {}) {
           e.kind==='drive' && prior && prior.kind==='slot' ? 'drive' : null;
         return {id:e.trip[0],length:e.length,from,to:e.metre,recover,
           minimum:recover==='start'?
-            Math.max(firstMetre(e.trip),index.state(e.trip,t-o.carBudget)?.meter??0,e.metre-3*o.maxStep):from,
+            Math.max(firstMetre(e.trip),meterAt(e.trip,t-o.carBudget)??0,e.metre-3*o.maxStep):from,
           position:m=>{const xy=at(m),[x,z]=xz(xy[0],xy[1]);return {x,z};},
           footprints:m=>{
             const xy=at(m);
@@ -1277,13 +1278,20 @@ export function createTransitFollow(index, options = {}) {
       stopped: speed === 0, braking: speed < .5, indicator: null, holding: false, layover: e.kind, entering: e.entering, nextTrip: e.layover?.to[0],
       boardingLane: null, alignedLane: null, mergeLanes: null};
   }
-  // Trips to draw at `time`: those shown at either tick (movers, slots and drives).
+  // The two whole-second snapshots define the roster. Camera motion can
+  // request it many times between ticks. Always advance the simulation, but
+  // only sort again after a tick or a seek replaces a snapshot.
+  let rosterA, rosterB, roster;
   function active(time) {
     advance(time);
+    if (ticks.a === rosterA && ticks.b === rosterB) return roster.slice();
     const ids = new Set([...ticks.a.shown.keys(), ...ticks.b.shown.keys()]), list = [];
     for(const entry of ticks.a.shown.values())if(entry.transfer)ids.add(entry.transfer.incoming.trip[0]);
     for (const id of ids) { const trip = index.byId.get(id); if (trip) list.push(trip); }
-    return list.sort((a, b) => a[5][0] - b[5][0] || (a[0] < b[0] ? -1 : 1));
+    roster = list.sort((a, b) => a[5][0] - b[5][0] || (a[0] < b[0] ? -1 : 1));
+    rosterA = ticks.a;
+    rosterB = ticks.b;
+    return roster.slice();
   }
   const betweenTrips = trip => {
     const e=ticks?.a.shown.get(trip[0]);
@@ -1298,7 +1306,7 @@ export function createTransitFollow(index, options = {}) {
 export function liveShiftedIndex(index, delays) {
   const shift = id => delays.get(id) ?? 0;
   return {...index, shift,
-    state: (trip, time) => index.state(trip, time - shift(trip[0])),
+    state: (trip, time, field) => index.state(trip, time - shift(trip[0]), field),
     active(time) {
       const trips = index.active(time);
       if (!delays.size) return trips;

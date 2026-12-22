@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {serviceIndex} from '../src/transit-service.js';
-import {createTransitFollow, followIndex} from '../src/transit-follow.js';
+import {serviceIndex, pointAlong} from '../src/transit-service.js';
+import {createTransitFollow, followIndex, liveShiftedIndex} from '../src/transit-follow.js';
 
 // A fictional line: a straight street east for 3 km with three stops, and the way back. Buses run every 40 s, some
 // of them slower to start, so that later ones catch up and follow; one block runs out and back with a layover.
@@ -27,6 +27,48 @@ function timetable() {
       {shape: 'west', stops: ['D', 'E', 'F'], matches: [[0, 0], [1500, 0], [3000, 0]]}]};
 }
 const create = options => createTransitFollow(serviceIndex(timetable(), null, []), {warmUp: false, ...options});
+
+test('roster reuse preserves caller isolation, interpolation and clock seeks', () => {
+  const first = create({catchUpMs: 0}), control = create({catchUpMs: 0});
+  for (const t of [36700.1, 36700.6, 36701, 36810, 36700.3]) {
+    const roster = first.active(t);
+    assert.ok(roster.length);
+    roster.length = 0;
+    assert.deepEqual(snapshot(first, t), snapshot(control, t));
+    assert.deepEqual(snapshot(first, t + .1), snapshot(control, t + .1));
+  }
+});
+
+test('distance queries keep timetable, dwell, end and live-delay boundaries', () => {
+  const data = timetable(), index = serviceIndex(data, null), trip = data.trips[0];
+  const delays = new Map([[trip[0], 13]]);
+  const shifted = liveShiftedIndex(index, delays);
+  for (const time of [35999.9, 36000, 36024.9, 36025, 36090, 36150, 36299, 36324.99, 36325]) {
+    const expected = index.state(trip, time)?.meter;
+    assert.equal(index.state(trip, time, 'meter')?.meter, expected);
+    assert.equal(shifted.state(trip, time + 13, 'meter')?.meter, expected);
+  }
+  const plan = index.plan(trip);
+  plan.road = {xyAt() { assert.fail('a distance query should not sample lane geometry'); }};
+  assert.ok(index.state(trip, 36090, 'meter').meter > 0);
+});
+
+test('offset normals cross repeated distances and endpoints on the correct segment', () => {
+  const straight = line(0, 3000);
+  const repeated = straight.slice();
+  repeated.splice(1, 0, straight[0]);
+  repeated.splice(12, 0, straight[11]);
+  for (const metre of [-10, 0, .1, 1097, 1100, 1103, 2999, 3000, 3100]) {
+    for (const offset of [-2, 0, 2]) {
+      if (metre < 0) {
+        assert.deepEqual(pointAlong(straight, metre, offset), pointAlong(straight, 0, offset));
+      } else {
+        assert.deepEqual(pointAlong(repeated, metre, offset), pointAlong(straight, metre, offset));
+      }
+    }
+  }
+});
+
 // Everything the game reads of the follower at `time`: the roster and each trip's shown state.
 function snapshot(follow, time) {
   return follow.active(time).map(trip => {

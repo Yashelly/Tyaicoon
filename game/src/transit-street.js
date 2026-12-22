@@ -9,6 +9,16 @@ import {registerWarmup} from './warmup.js';
 import {laneSequenceState} from './transit-lane-path-v2.js';
 import {liveTransit} from './transit-live.js';
 
+// Horizontal distance is a lower bound. Keep a millimetre of rounding slack
+// here and use the exact 3D distance for the cutoff and near-model priority.
+export function transitDistance(position,eye,x,z,state,elevation,limit) {
+  const dx=x-eye.x, dz=z-eye.z, padded=limit+.001;
+  if (dx*dx+dz*dz>padded*padded) return null;
+  position.set(x,elevation(state.xy,x,z,state.boardingLane??state.alignedLane),z);
+  const distance=position.distanceTo(eye);
+  return distance>limit ? null : distance;
+}
+
 // roads: a feature list, or a function returning the roads of the loaded tiles (version 3); with `streaming`
 // the deck list is rebuilt when tiles arrive or leave, never per frame.
 // drawMetres, nearCapacity: device profile (vehicleDrawMetres, transitNearCapacity); repeatable: ?shots=1.
@@ -169,12 +179,12 @@ export async function streetTransit({data,baseUrl,scene,model,roads,camera,contr
       const [lon,lat]=state.xy;
       if (lon<west || lon>east || lat<south || lat>north) continue;
       const [x,z]=model.project(state.xy);
+      // No hysteresis in captures (repeatable): it depends on how many frames ran before (road-traffic.js).
+      const limit=(!repeatable && drawnIds.has(trip[0])?1.1:1)*drawMetres;
+      const distance=transitDistance(position,eye,x,z,state,elevation,limit);
+      if (distance===null) continue;
       const spec=assets.get(trip[0])?.spec ?? index.body(trip);
       if (!spec) continue;
-      position.set(x,elevation(state.xy,x,z,state.boardingLane??state.alignedLane),z);
-      const distance=position.distanceTo(eye);
-      // No hysteresis in captures (repeatable): it depends on how many frames ran before (road-traffic.js).
-      if (distance>(!repeatable && drawnIds.has(trip[0])?1.1:1)*drawMetres) continue;
       // In the frustum (with the same margin as road traffic); a vehicle behind or beside the camera is not drawn.
       viewPoint.copy(position).applyMatrix4(camera.matrixWorldInverse);
       const depth=-viewPoint.z;
