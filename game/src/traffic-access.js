@@ -134,14 +134,13 @@ export function createAccessDemand(net){
     }
     near.sort((a,b)=>a.left-b.left || (a.car.id<b.car.id?-1:1));
     for(const {car,entries,later} of near){
-      const i=arrivals.findIndex(e=>entries.has(e.site));
+      // The first arrival this car can legally take. One it cannot take stays queued for another car. A car that is
+      // still a lane away is checked when it gets there.
+      const moves=later?null:legal(car);
+      const i=arrivals.findIndex(e=>entries.has(e.site) && (later || moves.some(m=>m.lane===entries.get(e.site))));
       if(i<0)continue;
       const e=arrivals[i];
-      if(!later){
-        const move=legal(car).find(m=>m.lane===entries.get(e.site));
-        if(!move)continue;
-        car.next=move;
-      }
+      if(!later)car.next=moves.find(m=>m.lane===entries.get(e.site));
       car.turnIn=e;arrivals.splice(i,1);stats.turnedIn++;
     }
   }

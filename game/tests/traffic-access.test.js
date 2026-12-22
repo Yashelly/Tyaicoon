@@ -109,6 +109,24 @@ test('cars come to a site and leave it as often as it asks for', () => {
   assert.ok(!run.cars.some(c => c.lane === 'garage-in' && c.speed < .1 && c.m < 50), 'and nobody is left standing there');
 });
 
+// Both sites open off the junction at the end of street-2: the garage to the left, the hotel to the right. The left turn
+// is forbidden for cars from street-2.
+test('an arrival behind a forbidden turn does not keep a car from a legal one', () => {
+  const raw = quarter({even: 24 * 240}, {even: 24 * 120});
+  raw.lanes.find(l => l.id === 'street-2').way = 10;
+  const garage = raw.lanes.find(l => l.id === 'garage-in');
+  garage.from = 3;
+  garage.coordinates = [xy(100, 0), xy(100, -60)];
+  raw.lanes = raw.lanes.filter(l => l.id !== 'garage-out');
+  raw.movements = raw.movements.filter(m => m.from !== 'garage-out');
+  Object.assign(raw.movements.find(m => m.to === 'garage-in'), {from: 'street-2', turn: 'left'});
+  raw.turnRestrictions = [{id: 1, ways: [1, 10, 2], rule: 'no_left_turn'}];
+  const run = watch(simulate(raw), NINE, 60);
+  assert.equal(run.in.garage, undefined, 'nobody makes the forbidden turn');
+  assert.ok(run.in.hotel >= 118, `every arrival of the hotel turns in, but for one on its way at the end (${run.in.hotel} of 120)`);
+  assert.ok(run.access.arrivalsDropped > 200, 'the arrivals of the garage wait and are dropped');
+});
+
 test('nobody turns into a site that expects nobody', () => {
   const run = watch(simulate(quarter({morning: 500}, {})), NINE + 600, 30);  // its arrivals were at eight
   assert.deepEqual([run.in, run.out], [{}, {}]);
