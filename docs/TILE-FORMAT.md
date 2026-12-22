@@ -85,7 +85,7 @@ Files are named by the SHA-256 of their bytes, as JSON tiles are, and `./city ve
 
 Compression still matters: it took 58 to 84% off the bundles measured, most of it off the head. Hosts choose what to compress by content type, and `application/octet-stream`, the usual guess for an unknown ending, is commonly left out. Serve `.ctb` under a type your host compresses.
 
-Cloudflare compresses only the types on [its list](https://developers.cloudflare.com/speed/optimization/content/compression/). The one there for general binary data is `application/x-protobuf`. A `.ctb` file is not a protocol buffer: the type is only a label the host knows, and the viewer does not look at it. With a [`_headers` file](DEPLOY.md):
+Cloudflare compresses only the types on [its list](https://developers.cloudflare.com/speed/optimization/content/compression/). No type on it says "binary tile", so there is a workaround: serve `.ctb` as `application/x-protobuf`, which is on the list. **This is not the format's own type.** A `.ctb` file is not a protocol buffer, and the viewer does not look at the type. Use it only for a host that compresses nothing but the types it lists; where you can choose what is compressed, `application/octet-stream` is the honest type. With a [`_headers` file](DEPLOY.md):
 
 ```text
 /generated/:scene/*.ctb
