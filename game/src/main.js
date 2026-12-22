@@ -19,7 +19,7 @@ import {createHemisphere, setupSkyLight} from './sky-light.js';
 import {platformPicker} from './transport-stops.js';
 import {derivedRoofColor, facadeName, factRows} from './fabric-materials.js';
 import {validRoofCapRows, validRoofFixtureRows, validRoofHousingRows} from './fabric-roofs.js';
-import {panelBays, validPanelEntranceRows} from './panel-blocks.js';
+import {apartmentEntranceFamilies, panelBays, validPanelEntranceRows} from './panel-blocks.js';
 import {entryColors} from './building-fabric.js';
 import * as THREE from 'three';
 import { createCameraRig } from './camera-rig.js';
@@ -606,8 +606,10 @@ function updateInspection(feature, sources, modeledRoof, architecture, partial =
         row(label, sourceNode(reference));
       }
     }
-    const {panel_entrances: entrances, entrance_basis: basis, entrance_reference: reference} = properties.fabric;
-    if (Object.hasOwn(panelBays, properties.fabric.family) && validPanelEntranceRows(entrances)) {
+    const {family, entrance_basis: basis, entrance_reference: reference} = properties.fabric;
+    const entrances = Object.hasOwn(panelBays, family) ? properties.fabric.panel_entrances
+      : apartmentEntranceFamilies.has(family) ? properties.fabric.apartment_entrances : null;
+    if (validPanelEntranceRows(entrances)) {
       row('Supplied entrance positions', String(entrances.length));
       if (Array.isArray(basis) && basis.length === entrances.length &&
           basis.every(value => typeof value === 'string' && value.trim() && value.length <= 120)) {

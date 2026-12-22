@@ -441,15 +441,18 @@ class VariantLook(unittest.TestCase):
         self.assertEqual(rest["properties"]["fabric"], dict(roof_housing_reference=reference))
         self.assertEqual(tiles.merge_feature(render, rest), feature)
 
-    def test_panel_entrances_render_independently_of_their_evidence_and_roof_plan(self):
-        fabric = dict(family="panel-relief", roof="flat", panel_entrances=[[-8, -6], [8, -6]])
+    def test_entrances_render_independently_of_their_evidence_and_roof_plan(self):
         sources = dict(entrance_reference=dict(name="Test survey", url="https://example.org/entrances"),
-                       entrance_basis=["Surveyed", "Estimated from stair windows"])
-        feature = dict(id="way/8", properties=dict(fabric=dict(fabric, **sources), roof_plan={"evidence": "Separate review"}))
-        render, rest = tiles.split_feature("buildings", feature)
-        self.assertEqual(render["properties"]["fabric"], fabric)
-        self.assertEqual(rest["properties"]["fabric"], sources)
-        self.assertEqual(tiles.merge_feature(render, rest), feature)
+                       entrance_basis=["Surveyed", "Estimated from paths and a driveway"])
+        for family, field in (("panel-relief", "panel_entrances"), ("brick", "apartment_entrances")):
+            with self.subTest(family=family):
+                fabric = {"family": family, "roof": "flat", field: [[-8, -6], [8, -6]]}
+                properties = dict(fabric=dict(fabric, **sources), roof_plan={"evidence": "Separate review"})
+                feature = dict(id="way/8", properties=properties)
+                render, rest = tiles.split_feature("buildings", feature)
+                self.assertEqual(render["properties"]["fabric"], fabric)
+                self.assertEqual(rest["properties"]["fabric"], sources)
+                self.assertEqual(tiles.merge_feature(render, rest), feature)
 
     def test_panel_finishes_reach_the_renderer_without_changing_the_structural_fact(self):
         fabric = dict(family="panel-loggia", roof="flat", wall_finish="plaster",

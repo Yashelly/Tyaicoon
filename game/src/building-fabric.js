@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import {panelBlock, panelBays} from './panel-blocks.js';
+import {apartmentEntrances, panelBlock, panelBays} from './panel-blocks.js';
 import {dormantFacadeTint} from './visible-ruins.js';
 import {derivedRoofColor, mappedColor, renderedTones, wallOf} from './fabric-materials.js';
 import {fabricRoof, roofCaps, roofFixtures, roofHousings, validRoofMutedLids} from './fabric-roofs.js';
@@ -95,7 +95,8 @@ function broadRoof(rings) {
 // hips are cut on that grid, and each wall is one quad from the ground to the eave, without the plinth, trim, upstand,
 // entrance and balcony bands, which are under 1 m tall (REPORT.md section 21). `roofDetail` (leaf tiles, info.roofDetail,
 // fabric-roofs.js ROOF_DETAILS): a cheaper roof surface only, the walls, bands and doors stay as in the full leaf; parents ignore it.
-export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {positions: [], uvs: [], colors: []}, uvOrigin = [0, 0], {dropBelow = 0, roofGrid = 0, roofDetail = ''} = {}) {
+export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {positions: [], uvs: [], colors: []}, uvOrigin = [0, 0],
+                                       {dropBelow = 0, entranceDropBelow = dropBelow, roofGrid = 0, roofDetail = '', walkEndAt} = {}) {
   const {positions, uvs, colors} = out;
   const start = positions.length / 3;
   const {fabric, height_m: height, floors} = feature.properties;
@@ -171,9 +172,9 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
     uvs.push(u, v);
     colors.push(color.r, color.g, color.b);
   }
-  function quad(a, b, lowA, lowB, highA, highB, color, repeat = 0, rows = 0, from = 0) {
-    vertex(a, lowA, 0, from, color); vertex(b, lowB, repeat, from, color); vertex(b, highB, repeat, rows, color);
-    vertex(a, lowA, 0, from, color); vertex(b, highB, repeat, rows, color); vertex(a, highA, 0, rows, color);
+  function quad(a, b, lowA, lowB, highA, highB, color, repeat = 0, rows = 0, from = 0, fromU = 0) {
+    vertex(a, lowA, fromU, from, color); vertex(b, lowB, repeat, from, color); vertex(b, highB, repeat, rows, color);
+    vertex(a, lowA, fromU, from, color); vertex(b, highB, repeat, rows, color); vertex(a, highA, fromU, rows, color);
   }
   const spans = [], upper = [];
   const panels = isPanelBlock && !roofGrid ? panelBlock(rings[0], family, levels, sill, wallTop, seed, white, dropBelow, vertex, {
@@ -182,6 +183,8 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
     entranceColor: panelPaint(fabric.entrance_color),
     entrances: fabric.panel_entrances,
   }) : null;
+  const apartments = fabric.apartment_entrances && !roofGrid && !panels &&
+    apartmentEntrances(rings[0], family, levels, sill, wallTop, seed, white, entranceDropBelow, vertex, fabric.apartment_entrances, elevation);
   for (const ring of rings) {
     ring.forEach((a, i) => {
       const b = ring[(i + 1) % ring.length], length = a.distanceTo(b);
@@ -196,7 +199,9 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
       else if (shop) {
         quad(a, b, sill, sill, sill + ground, sill + ground, white, bays / 3, 1);
         if (levels > 1) upper.push([a, b, bays / 3]);
-      } else quad(a, b, sill, sill, wallTop, wallTop, white, bays / 3, levels);
+      } else if (!apartments || ring !== rings[0] || !apartments.wall(a, b, length, i, bays, quad)) {
+        quad(a, b, sill, sill, wallTop, wallTop, white, bays / 3, levels);
+      }
     });
   }
   const groundEnd = positions.length / 3;
@@ -223,9 +228,10 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
       quad(innerA,innerB,eave-cap,eave-cap,eave,eave,parapetFace);
     }
   }
-  // Offset a single entrance from the exterior wall so it remains visible at street level.
+  // The generic panel balconies and the single-door fallback use the longest wall.
   const entrance = spans.filter(span => span[3]).sort((a, b) => b[2] - a[2])[0];
-  if (panels) panels.fittings(quad, elevation, spans);
+  if (panels) panels.fittings(quad, elevation, spans, walkEndAt);
+  else if (apartments) apartments.fittings(walkEndAt);
   else if (!roofGrid && entrance && entrance[2] > 4 && !['canopy', 'service'].includes(family)) {
     const [a, b, length] = entrance;
     const direction = b.clone().sub(a).normalize();

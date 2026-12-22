@@ -27,6 +27,13 @@ export function panelEntranceType(family, levels) {
   return 'sheltered';
 }
 
+// On a low ordinary storey, use the space up to the slab instead of reserving
+// room for stair glazing. Generic panel balconies hang 12 cm below that slab.
+export function compactApartmentHead(family, sill, storey) {
+  const underside = sill + storey - (family === 'panel' ? .12 : 0);
+  return underside - sections.sheltered.thickness - .03;
+}
+
 // Test a rectangle in doorway coordinates against the rest of the outline.
 // A sloping return can enter the landing even when both front corners look clear.
 function obstructed(outline, sides, index, middle, dir, out, half, depth) {
@@ -43,7 +50,8 @@ function obstructed(outline, sides, index, middle, dir, out, half, depth) {
 // Keep all fittings in the existing roof batch. Sample a blank texel between
 // the seams of the felt, tile and metal maps, including on vertical surfaces.
 export function panelEntrances(doors, {family, levels, seed, entranceColor, detailed, vertex, elevation,
-                                      sign, sill, storey, top, outline, sides}) {
+                                      sign, sill, storey, top, outline, sides, headLimit = sill + storey * .81,
+                                      walkEndAt, ordinary = false}) {
   if (!doors.length) return;
   const type = panelEntranceType(family, levels);
   const glazed = type === 'glazed', tower = type === 'tower', open = type === 'open';
@@ -54,16 +62,34 @@ export function panelEntrances(doors, {family, levels, seed, entranceColor, deta
   const cheek = surround.clone().lerp(concrete, .28);
   const reveal = cheek.clone().multiplyScalar(.58);
   const soffit = glazed ? steel : new THREE.Color('#88857c');
-  const {canopy: projection, thickness, landing: depth, returnDepth} = sections[type];
+  const {canopy: projection, thickness: slab, landing: depth, returnDepth} = sections[type];
   function paint(p, y, color) {
     vertex(p, y, 44/128, 56/128, color);
   }
   for (const [a, b, out, index] of doors) {
     const middle = a.clone().lerp(b, .5);
     const dir = b.clone().sub(a).normalize();
-    const base = elevation(middle.x, -middle.y);
+    const terrain = elevation(middle.x, -middle.y);
+    const end = walkEndAt?.(middle.x, -middle.y, out.x, -out.y);
+    // A mapped footway can end above the terrain. Use its actual surface if
+    // the frame and canopy still fit below the next window or balcony.
+    let limit = end && ordinary ? compactApartmentHead(family, sill, storey) : headLimit;
+    let thickness = slab;
+    if (end && ordinary && family === 'brick' && end.height > terrain && end.height + 2.12 > limit) {
+      // The brick texture has 30.5 clear pixels below the next window frame.
+      // Keep a margin for filtering. Fit a thin hood or just the frame where
+      // a pitched roof has compressed the storeys above the footpath.
+      const clear = sill + storey * (1 + 29 / 128) - .03;
+      const room = clear - (end.height + 2.12);
+      if (room >= 0) {
+        thickness = room >= slab ? slab : room >= .09 ? .09 : 0;
+        limit = clear - thickness;
+      }
+    }
+    const paved = end && end.height > terrain && end.height + 2.12 <= Math.min(top, limit);
+    const base = paved ? end.height : terrain;
     // Size from pavement, even on a foundation a full storey high downhill.
-    const head = Math.min(top, sill + storey * .81, base + 2.55);
+    const head = Math.min(top, paved ? limit : headLimit, base + 2.55);
     if (head < base + 1.4) continue;
     const half = Math.min(1.65, a.distanceTo(b) / 2);
     // Use the same left and right when the source ring is reversed.
@@ -81,16 +107,20 @@ export function panelEntrances(doors, {family, levels, seed, entranceColor, deta
       paint(p, y + slope, color); paint(q, y + slope, color); paint(r, y, color);
       paint(p, y + slope, color); paint(r, y, color); paint(s, y, color);
     }
-    const fascia = glazed ? frame : concrete;
-    front(0, half*2, projection, head, head + thickness, fascia);
-    deck(half*2, 0, projection, head + thickness, fascia);
+    if (thickness) {
+      const fascia = glazed ? frame : thickness < slab ? steel : concrete;
+      front(0, half*2, projection, head, head + thickness, fascia);
+      deck(half*2, 0, projection, head + thickness, fascia);
+      if (detailed) {
+        for (const x of [-half, half]) wall(at(x, 0), at(x, projection), head, head + thickness, fascia);
+        deck(half*2, 0, projection, head, soffit, true);
+        front(0, half*2, projection + .012, head + thickness - .04, head + thickness, steel);
+      }
+    }
     if (!detailed) {
       front(0, 1.57, .09, base, head - .12, door);
       continue;
     }
-    for (const x of [-half, half]) wall(at(x, 0), at(x, projection), head, head + thickness, fascia);
-    deck(half*2, 0, projection, head, soffit, true);
-    front(0, half*2, projection + .012, head + thickness - .04, head + thickness, steel);
 
     const w = Math.min(half - .045, tower ? 1.42 : 1.22);
     const ground = (x, z) => {
@@ -103,21 +133,22 @@ export function panelEntrances(doors, {family, levels, seed, entranceColor, deta
     const space = head - base >= 2.25 && w >= .96 && clear(depth);
     const foot = depth + .82;
     const corners = space ? [ground(-w, 0), ground(w, 0), ground(-w, depth), ground(w, depth)] : [];
-    const highest = Math.max(base, ...corners);
-    const low = space && type === 'raised' ? ground(0, foot) : base;
-    const raised = space && type === 'raised' && head - low >= 2.46 && low >= base - .22
+    const highest = Math.max(paved ? end.peak + depth * end.slope : base, ...corners);
+    const low = space && type === 'raised' && !paved ? ground(0, foot) : base;
+    const raised = space && type === 'raised' && !paved && head - low >= 2.46 && low >= base - .22
       && highest < low + .32 && clear(foot) && [-w, w].every(x => Math.abs(ground(x, foot) - low) <= .075
         && ground(x, depth) < low + .20 && ground(x, depth + .41) < low + .095);
     // Keep a low doorstep above the higher corner on modest longitudinal grades.
     // On a steep crossfall use only the framed opening.
-    const lower = Math.min(base, ...corners, raised ? low : base) - .12;
+    const lower = Math.min(terrain, ...corners, raised ? low : base) - .12;
     const stepTop = Math.max(base + .12, highest + .075);
-    const hasStep = raised || space && stepTop < head - 2.08 && stepTop - lower <= .45;
+    // The riser extends to the original ground on either side of the path.
+    const hasStep = raised || space && stepTop < head - 2.08 && stepTop - lower <= .45 + (base - terrain);
     const landing = raised ? low + .36 : hasStep ? stepTop : base;
 
     // The frame keeps the same centre at both detail levels. Fill the space
     // between the side walls so stair glazing cannot show through the jambs.
-    front(0, space ? w*2 - .025 : 1.95, .04, base, head, surround);
+    front(0, space ? w*2 - .025 : 1.95, .04, terrain, head, surround);
     front(0, 1.57, .09, base, head - .12, door);
     if (head - landing >= 2.08) {
       const lintel = Math.min(head - .17, landing + 2.08);

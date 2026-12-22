@@ -93,7 +93,9 @@ For repeated apartment plans, compare both long faces from the street. Check rec
 windows and doors against the footprint before using the same entrance rule elsewhere.
 Does each stair open on the side you expect? A roof enclosure can extend towards the opposite
 wall. Check mapped entrance nodes, paths and street views. Supply
-[`fabric.panel_entrances`](SCENES.md#district-features) with the evidence for each position.
+[`fabric.panel_entrances` or `fabric.apartment_entrances`](SCENES.md#district-features)
+for the relevant facade family with evidence for each position. Label estimates from
+footpaths or gaps in lawns as estimates. A driveway alone may serve both sides of a block.
 These positions replace all automatic doors. Check long blocks for missing stairs and
 record incomplete coverage, especially when only one entrance appears on the map.
 When a host generates approximate rooftop units, label the layout as synthetic in the inspection

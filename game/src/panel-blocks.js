@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import * as THREE from 'three';
-import {panelEntrances} from './panel-entrances.js';
+import {compactApartmentHead, panelEntrances} from './panel-entrances.js';
 
 export const panelBays = {
   'panel-balcony': 2.95, 'panel-loggia': 3.2, 'panel-relief': 3.1,
   'panel-tower': 3.2, 'panel-renovated': 3.15,
 };
+export const apartmentEntranceFamilies = new Set(['brick', 'plaster', 'rendered', 'panel']);
 
 // The existing 384 x 128 layer holds one floor. Each opening fits inside one
 // 128 px light cell, including the two narrower pieces in the last cell.
@@ -219,7 +220,8 @@ function entranceBays(centres, length, bayWidth) {
   let start = 0;
   function apartments(end) {
     const gap = end - start;
-    if (gap <= 1e-8) return;
+    // Ordinary walls keep their original window grid and only need the stair spans.
+    if (!bayWidth || gap <= 1e-8) return;
     const count = Math.max(1, Math.round(gap / bayWidth));
     for (let i = 0; i < count; i++) {
       bays.push({start: start + gap * i / count, end: start + gap * (i + 1) / count, solid: gap < 2.1});
@@ -325,6 +327,68 @@ function panelPlan(ring, family, levels) {
 export function panelReliefProfile(ring, family, levels) {
   if (ring.length < 3) return null;
   return panelPlan(ring, family, levels).profile;
+}
+
+// On an ordinary apartment block only the ground-floor openings change. Resolve
+// the doors once per straight front, even when a survey vertex splits a porch.
+export function apartmentEntrances(ring, family, levels, sill, top, seed, tint, drop, vertex, rows, elevation) {
+  const storey = (top - sill) / levels;
+  if (!apartmentEntranceFamilies.has(family) || levels <= 1 || storey <= 0) return null;
+  const {fronts, outline, sides} = panelPlan(ring, family, levels);
+  const layout = entranceLayout(rows, ring, outline, sides);
+  if (!layout) return null;
+  const sign = THREE.ShapeUtils.isClockWise(ring) ? -1 : 1;
+  // A steep roof can compress the estimated storey grid. Check the actual
+  // pavement at every door before cutting any windows. The frame needs 12 cm
+  // above the two-metre opening, even at the uphill end of a block.
+  const headLimit = storey <= 2.1 ? compactApartmentHead(family, sill, storey) : undefined;
+  const doors = [];
+  for (const [index, stairs] of layout) {
+    const along = sides[index].clone().normalize();
+    const out = new THREE.Vector2(along.y * sign, -along.x * sign);
+    const at = x => outline[index].clone().addScaledVector(along, x);
+    for (const {start, end} of stairs) {
+      if (headLimit !== undefined) {
+        const centre = at((start + end) / 2);
+        if (headLimit < elevation(centre.x, -centre.y) + 2.12) return null;
+      }
+      doors.push([at(start), at(end), out, index]);
+    }
+  }
+  function wall(a, b, length, edge, bays, quad) {
+    const span = fronts?.spans[edge];
+    const stairs = layout.get(span?.side ?? edge);
+    if (!stairs || drop >= 1) return false;
+    const from = span?.start ?? 0, to = span?.end ?? length;
+    const scale = bays / (to - from);
+    // Keep the upper windows and the original light cells. Omit whole ground
+    // windows only. Even the widest frame in paintRendered has a 14/128 margin.
+    const at = i => i === 0 ? a : i === bays ? b : a.clone().lerp(b, i / bays);
+    const floor = sill + storey;
+    let cursor = 0;
+    function strip(i, j, blank) {
+      if (j <= i) return;
+      const u = blank ? 10 / 384 : i / 3, v = blank ? u : j / 3;
+      quad(at(i), at(j), sill, sill, floor, floor, tint, v, 1, 0, u);
+    }
+    for (const {start, end} of stairs) {
+      const i = Math.max(cursor, Math.floor((start - from) * scale + .1));
+      const j = Math.min(bays, Math.ceil((end - from) * scale - .1));
+      if (j <= i) continue;
+      strip(cursor, i, false);
+      strip(i, j, true);
+      cursor = j;
+    }
+    if (!cursor) return false;
+    strip(cursor, bays, false);
+    quad(a, b, floor, floor, top, top, tint, bays / 3, levels, 1);
+    return true;
+  }
+  function fittings(walkEndAt) {
+    if (drop < 1) panelEntrances(doors, {family, levels, seed, detailed: drop < .5, vertex, elevation,
+      sign, sill, storey, top, outline, sides, headLimit, walkEndAt, ordinary: true});
+  }
+  return {wall, fittings};
 }
 
 // Compute in footprint space while the tile is built. Only the walls use texture
@@ -534,7 +598,7 @@ export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, ve
       previousDeck = deck;
     }
   }
-  function fittings(quad, elevation, spans) {
+  function fittings(quad, elevation, spans, walkEndAt) {
     const slab = new THREE.Color('#aeaca2'), basement = new THREE.Color('#404b50');
     function flat(a, b, c, d, y, color) {
       for (const p of [a, b, c, a, c, d]) vertex(p, y, 0, 0, color);
@@ -561,7 +625,7 @@ export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, ve
       }
     }
     panelEntrances(doors, {family, levels, seed, entranceColor, detailed, vertex, elevation,
-      sign, sill, storey, top, outline, sides});
+      sign, sill, storey, top, outline, sides, walkEndAt: layout ? walkEndAt : undefined});
   }
   return {wall, fittings, runLength: edge => fronts?.spans[edge].length};
 }

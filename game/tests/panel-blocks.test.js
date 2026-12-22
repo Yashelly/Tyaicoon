@@ -15,12 +15,14 @@ const survey = Array.from({length:9}, (_,i) => i * 7.25);
 const splitRectangle = [...survey.map(x => [x,0]), ...survey.map(x => [58-x,12])];
 const families = Object.keys(panelBays);
 const originalDesigns = families.filter(family => family !== 'panel-renovated');
-function build(family, coords = rectangle, {gable_color, balcony_color, entrance_color, panel_entrances, roof_color, roof_plan, finish, vacant_treatment, id = 'slab-1', elevation = () => 0, ...options} = {}, floors = 5, holes = [], wall_color = '#c4c0b9') {
+function build(family, coords = rectangle, {gable_color, balcony_color, entrance_color, panel_entrances, apartment_entrances,
+    roof_color, roof_plan, roof = 'flat', height_m, finish, vacant_treatment, id = 'slab-1', elevation = () => 0,
+    ...options} = {}, floors = 5, holes = [], wall_color = '#c4c0b9') {
   const ring = data => data.map(p => new THREE.Vector2(...p));
   const footprint = new THREE.Shape(ring(coords));
   for (const hole of holes) footprint.holes.push(new THREE.Path(ring(hole)));
-  const properties = {height_m: floors * 2.85, floors, finish, roof_plan, vacant_treatment,
-    fabric: {family, wall_color, gable_color, balcony_color, entrance_color, panel_entrances, roof_color, roof: 'flat'}};
+  const properties = {height_m: height_m ?? floors * 2.85, floors, finish, roof_plan, vacant_treatment,
+    fabric: {family, wall_color, gable_color, balcony_color, entrance_color, panel_entrances, apartment_entrances, roof_color, roof}};
   const out = {positions: [], uvs: [], colors: []};
   const part = appendOrdinaryBuilding({id, properties}, footprint, 0, elevation, out, [0,0], options);
   const walls = [];
@@ -461,6 +463,187 @@ test('supplied entrances replace every guessed stair, even at gables and across 
       for (let j = 1; j < 6; j++) assert.equal(Math.floor(cut.uvs[(i + j) * 2] * 3), key);
     }
   }
+});
+
+const ordinaryApartments = ['brick', 'plaster', 'rendered', 'panel'];
+test('ordinary apartments replace the single guessed door on both near and medium tiles', () => {
+  const apartment_entrances = [[-14.5, -6], [7.25, -6], [0, 6]];
+  for (const family of ordinaryApartments) for (const dropBelow of [0, .5]) {
+    for (const outline of [rectangle, splitRectangle, [...splitRectangle].reverse()]) {
+      const row = build(family, outline, {apartment_entrances, dropBelow});
+      const original = build(family, outline, {dropBelow});
+      const doors = doorCentres(row);
+      assert.equal(doors.length, 3, family);
+      for (const [x,y] of apartment_entrances) {
+        assert.ok(doors.some(p => p.distanceTo(new THREE.Vector2(x + 29, y + 6 + Math.sign(y)*.09)) < 1e-6));
+      }
+      assert.ok(!fittingFaces(row).some(({width, a, c}) => Math.abs(width - 1.65) < 1e-6 && c.y-a.y > 1.2));
+      assert.equal(row.part.family, family);
+      assert.deepEqual(row.positions.slice(row.part.surfaceStart * 3), original.positions.slice(original.part.surfaceStart * 3));
+      assert.ok([...row.positions, ...row.uvs, ...row.colors].every(Number.isFinite));
+    }
+  }
+});
+
+test('only an aligned footpath end lifts the apartment door and its landing above the paving', () => {
+  const lonLat = ([x, y]) => [x / 111320, y / 111132];
+  const ring = [...rectangle, rectangle[0]].map(lonLat);
+  const fabric = {family: 'rendered', roof: 'flat', apartment_entrances: [[-12, -6], [12, -6]]};
+  const block = {id: 'slab-1', type: 'Feature', geometry: {type: 'Polygon', coordinates: [ring]},
+    properties: {height_m: 25.6, floors: 8, fabric}};
+  function draw(points, dropBelow = 0, props = {}) {
+    const path = {id: 'walk', type: 'Feature', geometry: {type: 'LineString', coordinates: points.map(lonLat)},
+      properties: {kind: 'path', highway: 'footway', width: 2, ...props}};
+    const tile = wrapV1({bbox: [-.001, -.001, .001, .001], buildings: {features: [block]}, geography: {features: [path]}});
+    const {items, street} = computeTile(tile, {dropBelow, roofGrid: dropBelow >= 1 ? 4 : 0});
+    const p = items.find(item => item.material === 'fabric:roof').geometry.attributes.position.array;
+    function heights(centre, offset) {
+      const ys = [];
+      for (let i = 0; i < p.length; i += 3) {
+        if (Math.abs(p[i] - centre) < 2 && Math.abs(p[i+2] - offset) < 1e-5) ys.push(p[i+1]);
+      }
+      return ys;
+    }
+    return {frame: heights(17, .09), step: heights(17, 1.32), other: heights(41, .09),
+      pavement: street.surfaces[0]?.geometry.attributes.position.array[1]};
+  }
+  const walk = [[17, 0], [17, -10]];
+  const near = draw(walk);
+  assert.ok(near.pavement > .6);
+  assert.equal(Math.min(...near.frame), near.pavement);
+  assert.ok(Math.max(...near.frame) - near.pavement >= 2);
+  assert.ok(Math.abs(Math.max(...near.step) - near.pavement - .12) < 1e-5);
+  assert.ok(Math.min(...near.step) < 0);
+  assert.equal(Math.min(...near.other), 0);
+  assert.deepEqual(draw([...walk].reverse(), .5).frame, near.frame);
+  assert.deepEqual(draw(walk, 1).frame, []);
+  for (const line of [[[17, -.5], [17, -10]], [[17, 0], [22, 0]], [[17, 0], [17, 5]],
+                       [[17, -5], [17, 0], [17, 5]]]) {
+    assert.equal(Math.min(...draw(line).frame), 0);
+  }
+  for (const props of [{layer: 1}, {bridge: true}, {footway: 'crossing'}]) {
+    assert.equal(Math.min(...draw(walk, 0, props).frame), 0);
+  }
+});
+
+test('low brick entrances reserve two metres over a walk without covering the next window', () => {
+  const apartment_entrances = [[-12, -6], [12, -6]];
+  const walkEndAt = x => x < 20 ? {height: .71, peak: .71, slope: 0} : undefined;
+  for (const [storey, thickness] of [[2, 0], [2.04, .09], [2.18, .21]]) {
+    for (const dropBelow of [0, .5]) {
+      const height_m = .48 + storey * 5 + .25;
+      const result = build('brick', rectangle, {apartment_entrances, walkEndAt, height_m, dropBelow});
+      const faces = fittingFaces(result).filter(({a}) => Math.abs(a.x - 17) < 2);
+      const door = faces.find(({width}) => Math.abs(width - 1.57) < 1e-6);
+      assert.equal(door.a.y, .71);
+      assert.ok(door.c.y - door.a.y >= 2);
+      const hood = faces.find(({width, a, c}) => Math.abs(width - 3.3) < 1e-6 && c.y > a.y);
+      if (thickness) assert.ok(Math.abs(hood.c.y - hood.a.y - thickness) < 1e-6);
+      else assert.equal(hood, undefined);
+      const windowBottom = .48 + storey * (1 + 30.5 / 128);
+      assert.ok(faces.every(({a,b,c}) => Math.max(a.y,b.y,c.y) < windowBottom - .03));
+    }
+  }
+});
+
+test('a tile with raycast chimney stacks still simplifies its apartment entrances', () => {
+  const lonLat = ([x, y]) => [x / 111320, y / 111132];
+  const ring = [...rectangle, rectangle[0]].map(lonLat);
+  const runs = [{kind: 'stacks', axis: [[10, 6], [48, 6]].map(lonLat), width_m: .8, rise_m: .8}];
+  const fabric = {family: 'brick', roof: 'gabled', apartment_entrances: [[-12, -6], [12, -6]]};
+  const block = {id: 'slab-1', type: 'Feature', geometry: {type: 'Polygon', coordinates: [ring]},
+    properties: {height_m: 16, floors: 5, roof_plan: {runs}, fabric}};
+  const tile = wrapV1({bbox: [-.001, -.001, .001, .001], buildings: {features: [block]}});
+  function draw(dropBelow) {
+    const {items} = computeTile(tile, {dropBelow, roofGrid: dropBelow >= 1 ? 4 : 0});
+    const batch = items.find(item => item.material === 'fabric:roof');
+    const {position, color} = batch.geometry.attributes;
+    const roof = [], porches = [];
+    for (let i = 0; i < position.array.length; i += 3) {
+      const [x, y, z] = position.array.subarray(i, i + 3);
+      if (y > 5) roof.push([x, y, z, ...color.array.subarray(i, i + 3)]);
+      // Only porch fittings project beyond the south wall at ground level.
+      if (z > .02 && y < 4) porches.push(x);
+    }
+    return {roof, porches};
+  }
+  const near = draw(0), medium = draw(.5), far = draw(1);
+  assert.ok(near.porches.length > medium.porches.length);
+  for (const x of [17, 41]) assert.ok(medium.porches.some(u => Math.abs(u - x) < 1));
+  assert.equal(far.porches.length, 0);
+  assert.ok(near.roof.some(([, y]) => y > 15.9));
+  assert.deepEqual(medium.roof, near.roof);
+  assert.deepEqual(far.roof, near.roof);
+});
+
+test('pitched apartment roofs leave the doors below the next slab on short storeys', () => {
+  for (const [family,roof,height_m,depth,floors] of [
+    ['brick','gabled',12.8,12,4], ['rendered','hipped',16,14.75,5], ['panel','gabled',13.4,12,4],
+  ]) for (const dropBelow of [0,.5]) {
+    const ring = [[0,0],[58,0],[58,depth],[0,depth]];
+    const options = {roof,height_m,dropBelow};
+    const apartment_entrances = [[-20,-depth/2],[12,-depth/2]];
+    const row = build(family, ring, {...options, apartment_entrances}, floors);
+    const original = build(family, ring, options, floors);
+    const floor = Math.min(...row.walls.map(([,y])=>y).filter(y=>y>.48));
+    assert.ok(floor-.48 < 2.1, family);
+    const faces = fittingFaces(row);
+    const doors = faces.filter(({width,a,c})=>Math.abs(width-1.57)<1e-6 && c.y-a.y>=2);
+    const covers = faces.filter(({a,normal})=>normal.y>0 && Math.abs(a.z-1.4)<1e-6);
+    assert.equal(doors.length, 2, family);
+    assert.equal(covers.length, 2, family);
+    const underside = floor - (family === 'panel' ? .12 : 0);
+    assert.ok(covers.every(({a})=>a.y <= underside-.029), family);
+    assert.deepEqual(row.positions.slice(row.part.surfaceStart*3), original.positions.slice(original.part.surfaceStart*3));
+    const upper = r => r.walls.flatMap(([x,y,z],i)=>y>floor ? [[x,y,z, ...r.uvs.slice(i*2,i*2+2)]] : []);
+    assert.deepEqual(upper(row), upper(original));
+  }
+});
+
+test('a short wall with inadequate headroom at one door retains its entire automatic layout', () => {
+  const options = {height_m:12.2, roof:'gabled', elevation:x=>x<20 ? -.4 : 0};
+  const draw = apartment_entrances => build('brick', rectangle, {...options,apartment_entrances}, 4);
+  assert.equal(doorCentres(draw([[-20,-6]])).length, 1);
+  assert.deepEqual(draw([[-20,-6],[12,-6]]), draw());
+});
+
+test('a porch across a survey cut blanks both ground windows and keeps the upper light cells', () => {
+  for (const family of ordinaryApartments) {
+    const row = build(family, splitRectangle, {apartment_entrances:[[-14.5,-6]]});
+    const original = build(family, splitRectangle);
+    const top = result => result.walls.flatMap(([x,y,z],i) =>
+      y > 13 ? [[x,y,z, ...result.uvs.slice(i*2, i*2+2)]] : []);
+    assert.deepEqual(top(row), top(original));
+    let opaque = 0, glazed = 0;
+    for (let i = 0; i < row.part.wallEnd; i += 6) {
+      const [[x,y,z],[u,,v]] = row.walls.slice(i,i+2);
+      if (z !== 0 || v !== 0 || y !== .48) continue;
+      const a = row.uvs[i*2], b = row.uvs[i*2+2];
+      if (Math.min(x,u) < 16 && Math.max(x,u) > 13) {
+        assert.equal(a, b);
+        assert.ok(a * 384 > 2 && a * 384 < 26);
+        opaque++;
+      } else if (b > a) glazed++;
+    }
+    assert.equal(opaque, 2);
+    assert.ok(glazed > 0);
+  }
+});
+
+test('ordinary apartment layouts are optional, atomic and independent of named panel families', () => {
+  const draw = (apartment_entrances, options = {}, family = 'brick', floors = 5) =>
+    build(family, rectangle, {apartment_entrances, ...options}, floors, [[[20,3],[20,9],[26,9],[26,3]]]);
+  const valid = [[0,-6]];
+  for (const extra of [[2.19,-6], [0,0], [1,NaN], [-6,-3], [-28,-6], [9,-5.7]]) {
+    assert.deepEqual(draw([...valid, extra]), draw());
+  }
+  for (const family of ['panel-relief', 'shopfront', 'office', 'school']) {
+    assert.deepEqual(draw(valid, {}, family), draw(undefined, {}, family));
+  }
+  assert.deepEqual(draw(valid, {}, 'brick', 1), draw(undefined, {}, 'brick', 1));
+  const far = {dropBelow:1, roofGrid:4};
+  assert.deepEqual(draw(valid, far), draw(undefined, far));
+  assert.equal(doorCentres(draw(valid, {dropBelow:1})).length, 0);
 });
 
 test('the measured stair occupies its own wall bay with no balcony in front', () => {
