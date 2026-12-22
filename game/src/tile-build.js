@@ -23,6 +23,7 @@ import {parentInfo} from './hlod.js';
 import {parentOutput, decodeBaked, BAKE_FORMAT} from './hlod-bake.js';
 import {createPrefetcher, workerFetch} from './parent-prefetch.js';
 import {createPackSource, packMember} from './tile-pack.js';
+import {fetchNamed} from './named-fetch.js';
 
 // docs/MUNICIPAL.md, the make part of the tile pipeline. computeTile (geometry.js) turns one tile into
 // typed arrays, in a worker (tile-worker.js) or inline; makeTile turns that into meshes with shared
@@ -994,7 +995,7 @@ export function createTileBuilder({manifest = {}, shared = createSharedResources
     let output = null;
     if (parent.baked) {
       try {
-        const response = await fetch(parent.baked.url, {signal});
+        const response = await fetchNamed(parent.baked.url, {signal});
         if (!response.ok) throw new Error(`request failed (${response.status})`);
         const body = parent.baked.encoding === 'gzip' ? new Response(response.body.pipeThrough(new DecompressionStream('gzip'))) : response;
         output = (await decodeBaked(await body.arrayBuffer(), {generator, key: parent.baked.key})).value;
@@ -1005,7 +1006,7 @@ export function createTileBuilder({manifest = {}, shared = createSharedResources
     }
     if (!output) {
       const children = await Promise.all(parent.urls.map(async url => parseTile(packMember(url)
-        ? await fetchPacked(url, signal) : await (await fetch(url)).arrayBuffer())));
+        ? await fetchPacked(url, signal) : await (await fetchNamed(url)).arrayBuffer())));
       if (signal?.aborted) throw abortError();
       output = parentOutput(children, parent, info);
     }

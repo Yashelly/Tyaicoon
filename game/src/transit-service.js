@@ -2,6 +2,7 @@
 import {composeRoad} from './transit-lane-path.js';
 import {laneSequenceState} from './transit-lane-path-v2.js';
 import {followIndex} from './transit-follow.js';
+import {fetchPatiently} from './named-fetch.js';
 const planRetention=120;
 function upper(length, valueAt, value) {
   let lo=0, hi=length;
@@ -562,7 +563,7 @@ export function transitRosterWithTraffic(index,time,traffic){
 const prefetched=new Map();
 const serviceUrl=(reference,base)=>new URL(reference.file,new URL(base,location.href)).href;
 async function fetchService(url){
-  const r=await fetch(url);if(!r.ok)throw Error('Could not load the transit timetable ('+r.status+').');
+  const r=await fetchPatiently(url);if(!r.ok)throw Error('Could not load the transit timetable ('+r.status+').');
   return r.json();
 }
 // A timetable already read is not fetched again by a late prefetch (the viewer may defer it, docs/MUNICIPAL.md R8).
