@@ -208,6 +208,8 @@ export function estimateBytes(root, shared = new Set()) {
 // 3 bytes per byte of a parsed render file (1.2-3.3x for the Tyaicoon and pilot tiles).
 export const HEAP_PER_TREE = 2048;
 export const HEAP_PER_RENDER_BYTE = 3;
+// A binary file (tile-binary.js) is denser: its record takes 2.7 to 5.2 bytes per byte.
+export const HEAP_PER_BINARY_BYTE = 5;
 // A tile's cost before it is built (the ceiling, phones): max(GPU, heap) per byte of its render file, measured on
 // the phone page through two districts (docs/evidence/ux-mobile/REPORT.md section 13): leaves 9–42, median
 // 18.5; runtime parents 8–19 per byte of their leaves' files, median 11. A tile built before costs what it cost.
@@ -746,7 +748,8 @@ export function createTileManager(options) {
 
   const sharedSet = () => (typeof options.shared === 'function' ? options.shared() : options.shared) ?? new Set();
   function measure(record) {
-    const renderBytes = record.entry.parent ? 0 : record.entry.bytes ?? 0;
+    const {parent, bytes = 0, file} = record.entry;
+    const renderBytes = parent ? 0 : file?.endsWith('.ctb') ? bytes * HEAP_PER_BINARY_BYTE / HEAP_PER_RENDER_BYTE : bytes;
     record.heapBytes = heapBytes(record.result, {shared: sharedSet(), renderBytes});
     record.bytes = Math.max(record.gpuBytes ?? 0, record.heapBytes);
   }

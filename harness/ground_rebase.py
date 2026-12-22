@@ -67,10 +67,10 @@ def transfer(origin, donor, out, origin_archive=None):
                 tile[key] = incoming_tile[key]
             else:
                 tile.pop(key, None)
-        name, raw, zipped, _ = store(out, f"tile-{cell[0]}-{cell[1]}", check_terrain(tile))
+        name, raw, zipped, _ = store(out, f"tile-{cell[0]}-{cell[1]}", check_terrain(tile), manifest.get("binary_tiles"))
         entry.update(file=name, bytes=raw, gzip_bytes=zipped)
         if "memory_bytes" in entry:  # otherwise the origin is older than the estimate and keeps the old rule
-            entry["memory_bytes"] = memory_bytes(tile, raw, ground)
+            entry["memory_bytes"] = memory_bytes(tile, raw, ground, "binary_tiles" in manifest)
         entry["counts"]["land_cover"] = len(tile["land_cover"])
         props = json.loads((out / entry["props"]).read_text())
         incoming_props = json.loads((donor / other["props"]).read_text())

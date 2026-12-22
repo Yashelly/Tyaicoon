@@ -14,6 +14,7 @@ import {parentOutput, decodeBaked} from './hlod-bake.js';
 import {compactNormals, packTreeStubs, wrapV1} from './tile-build.js';
 import {packTerrainMosaic} from './terrain-transfer.js';
 import {HIDE_ALL_PARTS_M, packCoarseLamps} from './lamp-transfer.js';
+import {isBinaryTile} from './tile-binary.js';
 import {parseTile} from './tile-file.js';
 
 const decoder = new TextDecoder();
@@ -111,9 +112,9 @@ self.onmessage = async ({data}) => {
     }
     let tile = data.tile, fetchMs = 0, source = null;
     if (data.bytes) {
-      // Return the original text for picking. Cloning the parsed graph would
+      // Return the original text (or bytes) for picking. Cloning the parsed graph would
       // deserialize thousands of objects even when the camera has moved on.
-      source = decoder.decode(data.bytes);
+      source = isBinaryTile(new Uint8Array(data.bytes)) ? data.bytes : decoder.decode(data.bytes);
       tile = parseTile(source);
       fetchMs = performance.now() - t0;
     }
@@ -134,7 +135,7 @@ self.onmessage = async ({data}) => {
     raster(result, result.landCover ? terrainParcels(tile) : null);
     if (info.lean && !tile.v1) compact(result);
     const t3 = performance.now();
-    self.postMessage({id, result, source, timings: {fetch: fetchMs, compute: t2 - t1, raster: t3 - t2}}, [...transferables(result)]);
+    self.postMessage({id, result, source, timings: {fetch: fetchMs, compute: t2 - t1, raster: t3 - t2}}, [...transferables(result), ...(source instanceof ArrayBuffer ? [source] : [])]);
   } catch (error) {
     self.postMessage({id, error: error?.stack ?? String(error)});
   }

@@ -95,12 +95,12 @@ class TileWriter:
         self.pending = deque()
         self.pool = None
         self.shared = shared
-        self.ground = None
+        self.ground = self.binary = None
 
-    def start(self, origin, size, ground=None, trim=False):
-        self.ground = ground
+    def start(self, origin, size, ground=None, trim=False, binary=None):
+        self.ground, self.binary = ground, binary
         if self.root:
-            self.key = fingerprint([origin, size, self.shared, trim])
+            self.key = fingerprint([origin, size, self.shared, trim, binary])
             self.previous = load(self.root / "tiles", self.key) or {}
 
     def reuse(self, cell, tile, terrain):
@@ -144,7 +144,7 @@ class TileWriter:
         if self.pool is None and self.workers > 1 and self.misses >= 32:
             self.pool = ThreadPoolExecutor(max_workers=self.workers)
         self.misses += 1
-        args = self.directory, cell, row, render, props, self.ground
+        args = self.directory, cell, row, render, props, self.ground, self.binary
         if self.pool is None:
             self._record(cell, store_pair(*args))
         else:

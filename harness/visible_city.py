@@ -18,6 +18,7 @@ from .atlas_io import read_detail
 from .context import write_json
 from .scene_tiles import (Frame, encode, layer_index, merge_feature, spec_bounds,
                           split_feature, split_spec, store, union)
+from .tile_binary import is_binary
 from .tile_files import loads
 from .tile_memory import Ground, memory_bytes
 from .tile_trim import check_terrain
@@ -450,7 +451,8 @@ def update_tiles(out, src, dest, manifest, frame, changes, models, additions, ow
     for t in manifest["tiles"]:
         x,z = t["column"], t["row"]
         raw = (src/component(t["file"])).read_bytes()
-        if (x,z) not in cells and not pattern.search(raw):
+        # A binary tile keeps no text for the identifiers that follow from a position, so it is always read.
+        if (x,z) not in cells and not is_binary(raw) and not pattern.search(raw):
             continue
         tile = loads(raw)
         bs = {f["id"]:i for i,f in enumerate(tile["buildings"])}
@@ -508,9 +510,9 @@ def update_tiles(out, src, dest, manifest, frame, changes, models, additions, ow
         for category in ("geography","architecture","buildings","vegetation"):
             manifest["totals"][category] += len(tile[category])-t["counts"][category]
             t["counts"][category] = len(tile[category])
-        t["file"],t["bytes"],t["gzip_bytes"],_ = store(dest,f"tile-{x}-{z}",check_terrain(tile))
+        t["file"],t["bytes"],t["gzip_bytes"],_ = store(dest,f"tile-{x}-{z}",check_terrain(tile), manifest.get("binary_tiles"))
         if "memory_bytes" in t:
-            t["memory_bytes"] = memory_bytes(tile, t["bytes"], Ground.of(manifest))
+            t["memory_bytes"] = memory_bytes(tile, t["bytes"], Ground.of(manifest), "binary_tiles" in manifest)
         t["props"],t["props_bytes"],t["props_gzip_bytes"],_ = store(dest,f"props-{x}-{z}",props)
         touched.append(f"{x},{z}")
     if cleared != removed:

@@ -67,6 +67,8 @@ A tile then has only the parcel vertices its own square and the 100 m around it 
 
 The build writes the same tile format with two additions, described in [the scene guide](SCENES.md#trimmed-tiles). A viewer older than the option cannot build the distant views of a trimmed bundle. Baked parents must be baked again. Implementation: [harness/tile_trim.py](../harness/tile_trim.py).
 
+`"binary_tiles": true` goes further and writes the render file of each tile in a [binary format](TILE-FORMAT.md) instead of JSON, trimmed as above. It is off by default. Mesh coordinates are kept to 0.1 mm, ground parcels and trees to 1e-7 degrees (11 mm), everything else exactly, and the build compares every tile with the scene. It helps most where tiles hold hand-made models. Publish `.ctb` files under a content type your host compresses ([Serving](TILE-FORMAT.md#serving)). Only viewers at least as new as the option open such a bundle.
+
 ### Fewer files to publish
 
 Static hosts limit the number of files of one site (Cloudflare Workers static assets: 20,000 per version), and every leaf is two files. A large area of small tiles is mostly woods, fields and water. The area option `tile_packs` joins the leaves without buildings or architecture into packs. It is off by default.
@@ -75,7 +77,7 @@ Static hosts limit the number of files of one site (Cloudflare Workers static as
 "tile_packs": {"block": 4, "max_bytes": 2097152}
 ```
 
-`block` caps a pack at that many tiles each way (4 × 4 here) and `max_bytes` at that many uncompressed bytes. These are the defaults, and `true` takes both. A block over the byte cap becomes several packs. A leaf larger than the cap, a leaf with no neighbour to join and every leaf with buildings stay single files. The render files and the properties files of the joined leaves go to separate packs, because a view needs only the first.
+`block` caps a pack at that many tiles each way (4 × 4 here) and `max_bytes` at that many uncompressed bytes. These are the defaults, and `true` takes both. A block over the byte cap becomes several packs. A leaf larger than the cap, a leaf with no neighbour to join and every leaf with buildings stay single files. The render files and the properties files of the joined leaves go to separate packs, because a view needs only the first. The render packs of [binary tiles](TILE-FORMAT.md#packs) are binary too.
 
 The viewer downloads and holds a whole pack even when it needs one of its leaves, so the cap is what a phone pays for that one leaf. Packs suit small tiles: at 125 m a pack of 2 MiB usually holds a whole block, at 500 m only a few leaves. Packs trade bytes for files. On a synthetic city at 500 m a phone downloaded 9 to 25% more tile bytes for whole views, so leave packs off there unless the file limit leaves no choice. At 125 m one whole view needed 9% fewer, but a flight across the city 41% more, because packs bring neighbours the camera never shows. To compare, copy a built bundle, run `python -m harness.tile_packs pack <copy>` on it (`unpack` reverses it), and give both preview URLs to `node game/scripts/check-tile-packs.mjs --bundles "off=<url>;on=<url>" --cam <view>`. It reports load time, bytes and peak memory on the phone profile.
 

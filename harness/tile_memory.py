@@ -37,6 +37,8 @@ WEIGHTS = {
     "tree_forms": (68000, 54000),  # one texture per form in the tile
 }
 HEAP_PER_FILE_BYTE = 3
+# A binary file (tile_binary.py) is denser: its record takes 2.7 to 5.2 bytes per byte in the heap of two cities.
+HEAP_PER_BINARY_BYTE = 5
 TEXELS_PER_METRE = 1.6
 TEXEL_BLOCK = 64
 
@@ -124,8 +126,8 @@ def content(render, ground):
     return counts
 
 
-def memory_bytes(render, file_bytes, ground):
-    """The estimate for a tile entry."""
+def memory_bytes(render, file_bytes, ground, binary=False):
+    """The estimate for a tile entry whose render file has this many bytes, JSON or `binary`."""
     counts = content(render, ground)
     gpu, heap = (sum(WEIGHTS[name][side] * count for name, count in counts.items()) for side in (0, 1))
-    return round(max(gpu, heap + HEAP_PER_FILE_BYTE * file_bytes))
+    return round(max(gpu, heap + (HEAP_PER_BINARY_BYTE if binary else HEAP_PER_FILE_BYTE) * file_bytes))
