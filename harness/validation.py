@@ -9,7 +9,9 @@ from pathlib import Path
 from shapely.geometry import shape
 
 from .scene_tiles import FEATURE_SECTIONS, ROW_LAYERS, merge_tile
+from .tile_files import loads
 from .tile_packs import Reader, is_packed, verify as verify_packs
+from .tile_trim import piece_of
 
 
 def validate_scene(scene, *, check_json=True):
@@ -83,7 +85,7 @@ def checked_bytes(directory, name, sha=None):
 
 
 def checked_file(directory, name, sha=None):
-    return json.loads(checked_bytes(directory, name, sha))
+    return loads(checked_bytes(directory, name, sha))
 
 
 def verify(directory, original=None):
@@ -150,9 +152,12 @@ def verify_manifest(directory, data, original=None, *, check_facts=True, validat
             # A feature (e.g. land cover) can occur in both a new and a reused tile.
             # Always compare new copies, even if a previous tile also covers the ID.
             covered = receipts.covered[name] if receipts else set()
-            if actual.keys() | covered != expected.keys() or any(
-                value != expected[key] for key, value in actual.items()
-            ):
+
+            def same(key, value):
+                # The new copies of a trimmed parcel are pieces of it. Without a reused tile they make the whole.
+                return piece_of(value, expected[key]) if "kept" in value and key in covered else value == expected[key]
+
+            if actual.keys() | covered != expected.keys() or not all(same(*item) for item in actual.items()):
                 raise ValueError(f"Tile round trip changed {name}")
 
         for name in FEATURE_SECTIONS:

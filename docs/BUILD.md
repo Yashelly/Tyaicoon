@@ -55,6 +55,18 @@ Stage-cache entries written before entry ids covered the stored contents are not
 
 Use `--no-stage-cache` to recompute stages, models, tiles and facts without reading or updating build receipts. Use `--cache` or `CITY_CACHE` to select an external directory you own. The defaults are `~/Library/Application Support/Tyaicoon/sources` on macOS and `$XDG_DATA_HOME/tyaicoon/sources` on Linux, falling back to `~/.local/share/tyaicoon/sources`. Intermediate data lives under `.stages/`. Keep the cache local and separate from any files you publish.
 
+### Smaller tiles
+
+Every tile carries the whole outline of every ground parcel near it, and a terrain window over everything it owns, however far a street runs. The area option `trim_tiles` leaves out what the tile cannot show. It is off by default.
+
+```json
+"trim_tiles": true
+```
+
+A tile then has only the parcel vertices its own square and the 100 m around it need, and no terrain far from its square and its content. Nothing is moved or rounded: the fill inside that window is the same, every vertex stays in at least one tile, and `verify --against` joins the pieces and compares them with the scene as before. Large parcels, small tiles and long streets gain most. In 1.8 × 1.8 km of a city centre from OpenStreetMap the render files shrank by 9% of their gzip size at 500 m tiles and 24% at 125 m.
+
+The build writes the same tile format with two additions, described in [the scene guide](SCENES.md#trimmed-tiles). A viewer older than the option cannot build the distant views of a trimmed bundle. Baked parents must be baked again. Implementation: [harness/tile_trim.py](../harness/tile_trim.py).
+
 ### Fewer files to publish
 
 Static hosts limit the number of files of one site (Cloudflare Workers static assets: 20,000 per version), and every leaf is two files. A large area of small tiles is mostly woods, fields and water. The area option `tile_packs` joins the leaves without buildings or architecture into packs. It is off by default.

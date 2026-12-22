@@ -96,9 +96,9 @@ class TileWriter:
         self.pool = None
         self.shared = shared
 
-    def start(self, origin, size):
+    def start(self, origin, size, trim=False):
         if self.root:
-            self.key = fingerprint([origin, size, self.shared])
+            self.key = fingerprint([origin, size, self.shared, trim])
             self.previous = load(self.root / "tiles", self.key) or {}
 
     def reuse(self, cell, tile, terrain):
@@ -110,6 +110,8 @@ class TileWriter:
             [cell, tile["architecture"], tile["props"]["architecture"], tile["bounds"], terrain]
             + ([tile["lights"]] if tile.get("lights") else [])
             + ([tile["objects"]] if tile.get("objects") else [])
+            # Which vertices of a trimmed parcel a tile keeps depends on the other tiles too.
+            + ([kept] if (kept := [f["kept"] for f in tile["render"].get("land_cover", ()) if "kept" in f]) else [])
         )
         self.keys[cell] = key
         if record := self.previous.get(key):

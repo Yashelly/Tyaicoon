@@ -21,6 +21,7 @@ from pathlib import Path
 from shapely import STRtree, get_parts, union_all
 from shapely.geometry import LineString, Point, box, mapping, shape
 
+from . import tile_trim
 from .atlas_io import read_detail
 from .buildings import _as_polygon
 from .context import ROOT, area, write_bytes, write_json
@@ -853,7 +854,7 @@ def encode(value):
 
 
 def store(directory, prefix, value):
-    data = encode(value)
+    data = encode(tile_trim.compact(value))
     checksum = hashlib.sha256(data).hexdigest()
     name = f"{prefix}-{checksum[:16]}.json"
     path = directory / name
@@ -998,11 +999,13 @@ def export(
     terrain_source_priority=None,
     margin_streets=None,
     writer=None,
+    trim_tiles=False,
 ):
     """Write a version 3 bundle for one or more version 1 scenes. Returns the manifest.
 
     margin_streets: render-only street features for the ground margin outside every district (margin_streets.py),
-    each placed like a district's street and attributed to the nearest district."""
+    each placed like a district's street and attributed to the nearest district.
+    trim_tiles: leave out the parcel vertices and terrain a tile cannot show (tile_trim.py)."""
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     frame = Frame(origin, size)
@@ -1456,6 +1459,12 @@ def export(
                 tiles[cell]["props"]["land_cover"][feature["id"]] = rest
     for tile in tiles.values():
         tile["render"]["land_cover"].sort(key=lambda row: row["order"])
+    if trim_tiles:
+        tile_trim.trim_parcels(
+            {cell: tile["render"]["land_cover"] for cell, tile in tiles.items()},
+            {cell: grow(frame.square(*cell), cover_halo_m) for cell in tiles},
+            frame.project,
+        )
 
     # Context: render roads and paths of other tiles within CONTEXT_RADIUS_M of the tile's street features
     # and trees (the only radius queries: mappedPath, platform orientation, pavingAt), road junction
@@ -1519,7 +1528,7 @@ def export(
     terrain_welds = {}
     order = {fid: i for i, fid in enumerate(rendered)}
     if writer:
-        writer.start(origin, size)
+        writer.start(origin, size, trim_tiles)
     for cell in sorted(tiles):
         tile = tiles[cell]
         column, row = cell
@@ -1657,6 +1666,8 @@ def export(
         props = {k: v for k, v in tile["props"].items() if v}
         if tile["unrendered"]:
             props["unrendered"] = tile["unrendered"]
+        if trim_tiles:
+            render = tile_trim.trim_terrain(render)
         manifest_tiles.append(
             dict(
                 column=column,
@@ -2031,9 +2042,10 @@ def merge_tile(render, props, result, architecture, rows=None):
             )
         for feature in records:
             assert not feature.get("context")
-            result[section][feature["id"]] = merge_feature(
-                feature, props.get(section, {}).get(feature["id"])
-            )
+            whole = merge_feature(feature, props.get(section, {}).get(feature["id"]))
+            if "kept" in whole and (known := result[section].get(feature["id"])):
+                whole = tile_trim.join(known, whole)  # a trimmed tile has only the vertices it needs of a parcel
+            result[section][feature["id"]] = whole
     for spec in render["architecture"]:
         architecture[spec["target"]] = merge(spec, props.get("architecture", {}).get(spec["target"], {}))
     for section, records in props.get("unrendered", {}).items():
@@ -2274,6 +2286,7 @@ def export_path(scene_path, out, city=DEFAULT_CITY, origin_kind=None, cache=None
         terrain_source_priority=config.get("terrain_source_priority"),
         margin_streets=margin,
         writer=writer,
+        trim_tiles=tile_trim.settings(config.get("trim_tiles")),
         **extra,
     )
     if margin_report is not None:

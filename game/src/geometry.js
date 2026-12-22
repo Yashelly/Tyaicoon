@@ -12,6 +12,7 @@ import { ordinaryBuilding, appendOrdinaryBuilding, createBuildingBatches } from 
 import { weldEntries } from './geometry-optimize.js';
 import { fabricLayers } from './fabric-materials.js';
 import { landmarkGeometry, createLandmarkBatches } from './architecture.js';
+import { blockAt } from './terrain-blocks.js';
 import { geometryFor as buildV1 } from './tile-build.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
@@ -71,6 +72,9 @@ export function tileFrame(tile, info = {}) {
 // tile square; a point in no listed tile takes the nearest one.
 export function mosaicSampler(windows, unproject, datumM, offset, leafSize) {
   const samplers = new Map(windows.map(w => [w.column + ',' + w.row, {...w, sampler: terrainSampler(w.terrain, unproject, datumM, w.terrain_detail_height)}]));
+  // A trimmed leaf leaves out the far parts of its window that its own content does not need (tile-file.js). A sibling's
+  // street can still ask for one there, and the sibling's window has it.
+  const sparse = windows.some(w => w.terrain?.present);
   const nearest = new Map();
   function pick(column, row) {
     const key = column + ',' + row;
@@ -89,7 +93,10 @@ export function mosaicSampler(windows, unproject, datumM, offset, leafSize) {
   return {
     hasTerrain: [...samplers.values()].some(w => w.sampler.hasTerrain),
     elevation(x, z) {
-      const sampler = pick(Math.floor((x + offset[0]) / leafSize), Math.floor((z + offset[1]) / leafSize));
+      let sampler = pick(Math.floor((x + offset[0]) / leafSize), Math.floor((z + offset[1]) / leafSize));
+      if (sparse && sampler?.absent(x, z)) {
+        for (const w of samplers.values()) if (w.sampler.absent(x, z) === false) { sampler = w.sampler; break; }
+      }
       return sampler ? sampler.elevation(x, z) : 0;
     },
   };
@@ -143,7 +150,21 @@ export function terrainSampler(terrain, unproject, datumM = null, detail = null)
     const t = Math.min(1, edge / detail.fade_m), weight = t * t * (3 - 2*t);
     return base + (h - base) * weight;
   }
-  return {elevation, hasTerrain, datum};
+  // Whether elevation(x, z) would read a height the window leaves out. null: it has one, but (x, z) lies beyond the window
+  // and gets the height of its edge.
+  function absent(x, z) {
+    if (!hasTerrain) return null;
+    const [lon, lat] = unproject(x, z), [left, bottom, right, top] = terrain.bbox;
+    if (terrain.present) {
+      const {columns, rows} = terrain, clamp = THREE.MathUtils.clamp;
+      const column = clamp(Math.floor((lon - left) / (right - left) * (columns - 1)), 0, columns - 2);
+      const row = clamp(Math.floor((top - lat) / (top - bottom) * (rows - 1)), 0, rows - 2);
+      const has = (c, r) => blockAt(terrain.present, r, c);
+      if (!(has(column, row) && has(column + 1, row) && has(column, row + 1) && has(column + 1, row + 1))) return true;
+    }
+    return lon < left || lon > right || lat < bottom || lat > top ? null : false;
+  }
+  return {elevation, hasTerrain, datum, absent};
 }
 
 // Subdivide only ground triangles touching the local measured patch. The sampler fades

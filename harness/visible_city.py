@@ -18,6 +18,8 @@ from .atlas_io import read_detail
 from .context import write_json
 from .scene_tiles import (Frame, encode, layer_index, merge_feature, spec_bounds,
                           split_feature, split_spec, store, union)
+from .tile_files import loads
+from .tile_trim import check_terrain
 
 
 def read(path):
@@ -449,7 +451,7 @@ def update_tiles(out, src, dest, manifest, frame, changes, models, additions, ow
         raw = (src/component(t["file"])).read_bytes()
         if (x,z) not in cells and not pattern.search(raw):
             continue
-        tile = json.loads(raw)
+        tile = loads(raw)
         bs = {f["id"]:i for i,f in enumerate(tile["buildings"])}
         geo = {f["id"] for f in tile["geography"]}
         new = [f for f in additions.values() if cell(f)==(x,z)]
@@ -505,7 +507,7 @@ def update_tiles(out, src, dest, manifest, frame, changes, models, additions, ow
         for category in ("geography","architecture","buildings","vegetation"):
             manifest["totals"][category] += len(tile[category])-t["counts"][category]
             t["counts"][category] = len(tile[category])
-        t["file"],t["bytes"],t["gzip_bytes"],_ = store(dest,f"tile-{x}-{z}",tile)
+        t["file"],t["bytes"],t["gzip_bytes"],_ = store(dest,f"tile-{x}-{z}",check_terrain(tile))
         t["props"],t["props_bytes"],t["props_gzip_bytes"],_ = store(dest,f"props-{x}-{z}",props)
         touched.append(f"{x},{z}")
     if cleared != removed:

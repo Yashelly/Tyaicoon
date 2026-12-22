@@ -15,6 +15,8 @@ from pathlib import Path
 
 from .context import digest, write_json
 from .scene_tiles import layer_index, store
+from .tile_files import load
+from .tile_trim import check_terrain
 
 
 def keyed(manifest):
@@ -53,8 +55,8 @@ def transfer(origin, donor, out, origin_archive=None):
     for entry in manifest["tiles"]:
         cell = (entry["column"], entry["row"])
         other = b[cell]
-        tile = json.loads((out / entry["file"]).read_text())
-        incoming_tile = json.loads((donor / other["file"]).read_text())
+        tile = load(out / entry["file"])
+        incoming_tile = load(donor / other["file"])
         old_ids.update(f["id"] for f in tile["land_cover"])
         donor_ids.update(f["id"] for f in incoming_tile["land_cover"])
         tile["land_cover"] = incoming_tile["land_cover"]
@@ -63,7 +65,7 @@ def transfer(origin, donor, out, origin_archive=None):
                 tile[key] = incoming_tile[key]
             else:
                 tile.pop(key, None)
-        name, raw, zipped, _ = store(out, f"tile-{cell[0]}-{cell[1]}", tile)
+        name, raw, zipped, _ = store(out, f"tile-{cell[0]}-{cell[1]}", check_terrain(tile))
         entry.update(file=name, bytes=raw, gzip_bytes=zipped)
         entry["counts"]["land_cover"] = len(tile["land_cover"])
         props = json.loads((out / entry["props"]).read_text())

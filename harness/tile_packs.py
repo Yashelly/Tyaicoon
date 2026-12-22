@@ -32,6 +32,7 @@ import re
 from collections import defaultdict
 from pathlib import Path
 
+from . import tile_files
 from .context import write_bytes, write_json
 
 PACK_NAME = re.compile(r"^pack-(-?\d+--?\d+-)?[0-9a-f]{16}\.json$")
@@ -126,7 +127,7 @@ class Reader:
         return _checked(self.last[field][1][offset:offset + length], name, f" in {pack}")
 
     def json(self, entry, field="file"):
-        return json.loads(self.bytes(entry, field))
+        return tile_files.loads(self.bytes(entry, field))
 
 
 def pack_names(manifest):
@@ -306,7 +307,7 @@ def render_files(directory):
     packed = {entry["file"]: entry for entry in manifest.get("tiles", ()) if entry.get("pack")}
     for path in sorted(directory.glob("tile-*.json")):
         if path.name not in packed:  # a single file left by an interrupted run
-            yield json.loads(path.read_text())
+            yield tile_files.load(path)
     reader = Reader(directory)
     for entry in packed.values():
         yield reader.json(entry)

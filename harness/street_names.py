@@ -49,12 +49,14 @@ def osm_names(cache, patterns=("osm-*.xml",)):
 def apply_to_bundle(directory, rule, tags_by_way):
     """Rewrite the road and path names of a tiled bundle's tile files under the rule. Returns {changed, kept, unknown}."""
     rule = check_rule(rule)
+    from .tile_files import load
     from .tile_packs import unpack
+    from .tile_trim import compact
 
     unpack(directory)  # packed leaves (harness/tile_packs.py) are rewritten as single files like the others
     counts = dict(changed=0, kept=0, unknown=0, examples=[])
     for path in sorted(Path(directory).glob("tile-*.json")):
-        tile = json.loads(path.read_text())
+        tile = load(path)
         touched = False
         for feature in tile.get("geography") or []:
             properties = feature.get("properties", {})
@@ -74,7 +76,7 @@ def apply_to_bundle(directory, rule, tags_by_way):
             else:
                 counts["kept"] += 1
         if touched:
-            path.write_text(json.dumps(tile, ensure_ascii=False, separators=(",", ":")))
+            path.write_text(json.dumps(compact(tile), ensure_ascii=False, separators=(",", ":")))
     return counts
 
 
