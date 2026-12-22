@@ -83,6 +83,8 @@ node scripts/bake-parents.mjs path/to/preview-tiles --min-level 1 --max-level 3 
 
 This replaces the copy's `scene.json` HLOD section and writes compressed binary files alongside it. The fast mode stores full precision arrays and uses more disk space. Add `--available-only` for a partial local download. Omit `--write-manifest` to print the result without installing it. Rebuild the viewer after changing geometry code. Serve the binary files as raw bytes with no additional gzip content encoding.
 
+Each baked parent with geometry includes optional `bounds` in `scene.json` under `hlod.parents`. The six values are `[minX, minY, minZ, maxX, maxY, maxZ]` in metres relative to the city origin. A compatible viewer can therefore choose the same detail level before the mesh arrives and after it leaves the cache. The grid still protects visibility at child edges. Reusing an existing compatible binary restores missing bounds from its header. The standard bake starts at level 3. Use `--min-level 2` to include level 2 or `--bake-min-level 2` with the municipal build's `--bake` option.
+
 The viewer downloads groups on demand and builds missing or incompatible ones from the original tiles. During camera movement the default desktop scheduler admits new jobs when fewer than two workers are busy. This keeps several large mesh assemblies from arriving at once. The full pool resumes after 180 ms at rest. Explicit `?workers=N` and ordered capture bypass that scheduling. Use `?keepRecent=0` to disable the reversal cache for comparison.
 
 ### Panning across districts

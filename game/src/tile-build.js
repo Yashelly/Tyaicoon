@@ -1070,6 +1070,7 @@ export function createTileBuilder({manifest = {}, shared = createSharedResources
     fetchPacked,
     cameraMoved,
     buildParent,
+    canUseBake,
     prefetch,
     // Start-up: a replaced worker loads its script again and runs the first builds with cold code, about a third of the
     // opening's build time on a phone's single worker. While `promise` is pending the workers are kept; the garbage of

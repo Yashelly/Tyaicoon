@@ -324,6 +324,22 @@ async function defaultFetchJson(url, signal) {
 // wanted for what it reaches as well; from farther away the missing end of a street is too small to load a tile for.
 const REACH_M = 250;
 
+// Baked bounds are in city metres. Subtract the view's origin once, just
+// as makeTile does for the parent-local mesh and its frame offset.
+function bakedBox(entry, frame, builder, grid) {
+  const b = entry?.bounds;
+  if (!Array.isArray(b) || b.length !== 6 || !b.every(Number.isFinite) ||
+      !entry.file || !builder.canUseBake?.({baked: entry.file})) return null;
+  const [x, z] = frame.center;
+  const box = new THREE.Box3(new THREE.Vector3(b[0] - x, b[1], b[2] - z),
+    new THREE.Vector3(b[3] - x, b[4], b[5] - z));
+  // A stale box for a different district could prevent this one from
+  // ever loading. Allow features to extend across cell boundaries.
+  if (box.isEmpty() || box.max.x < grid.min.x || box.min.x > grid.max.x ||
+      box.max.z < grid.min.z || box.min.z > grid.max.z) return null;
+  return box;
+}
+
 // A street or building can extend well outside its owner cell. On a phone, merging a distant
 // parent just to discover that it must immediately split can exhaust the page during a reload.
 // Predict that split from the manifest at datum height. Keep the original frustum, priority and
@@ -535,6 +551,7 @@ export function createTileManager(options) {
       for (const leaf of leaves) if (leaf.reachBox) reachBox.union(leaf.reachBox);
       const square = [box.min.x, box.min.z, box.max.x, box.max.z];
       records.set(node.key, {key: node.key, reachBox, node, entry: {parent: true, level: node.level, column: node.column, row: node.row, leaves: node.leaves},
+        lodBox: bakedBox(manifest.hlod?.parents?.[node.key], frame, builder, box),
         contentBox: ceilingBytes < Infinity && node.level <= maxParentLevel && !globalThis.__bisect?.has('noContentBounds')
           ? parentContentBox(leaves, frame) : null,
         column: node.column, row: node.row, level: node.level, square, defaultBox: box, box: box.clone(), state: 'idle', wanted: false,
@@ -578,17 +595,19 @@ export function createTileManager(options) {
   const deferred = new Map();
   const quietMs = 100, maxWaitMs = 1100;
   const vertex = new THREE.Vector3();
+  function positiveVertex(box, n) {
+    return vertex.set(n.x > 0 ? box.max.x : box.min.x, n.y > 0 ? box.max.y : box.min.y, n.z > 0 ? box.max.z : box.min.z);
+  }
   function cameraScale(camera) {
     const height = camera.userData.viewportHeight ?? (globalThis.innerHeight ?? 1000) * (globalThis.devicePixelRatio ?? 1);
     return pixelScale(height, camera.fov);
   }
   function trackExit(record, now, scale) {
-    const box = record.box;
+    const box = selectionBox(record);
     let side = Infinity;
     for (let i = 0; i < 4; i++) {
-      const plane = frustum.planes[i], n = plane.normal;
-      vertex.set(n.x > 0 ? box.max.x : box.min.x, n.y > 0 ? box.max.y : box.min.y, n.z > 0 ? box.max.z : box.min.z);
-      side = Math.min(side, plane.distanceToPoint(vertex));
+      const plane = frustum.planes[i];
+      side = Math.min(side, plane.distanceToPoint(positiveVertex(box, plane.normal)));
     }
     const split = box.distanceToPoint(lastEye) - levelDistance(record.level, scale);
     // Smooth displacement and elapsed time together. A long render between
@@ -611,10 +630,17 @@ export function createTileManager(options) {
     s.edge = edge;
     s.near = near;
   }
+  function showingChildren(record) {
+    return record.node.children.every(key => records.get(key).displayed);
+  }
   function canWait(record, now) {
     const sample = record.forecast;
-    if (!sample?.leaving || now - sample.time >= quietMs || !overview || !record.wanted ||
+    if (!sample || !Number.isFinite(sample.time) || now - sample.time >= quietMs || !overview || !record.wanted ||
         pinned.has(record.key) || required.length || inspectionLeaf || landing.length) return false;
+    // A measured parent above a complete set of visible children adds
+    // no coverage. Give the worker replies for missing areas priority.
+    if (record.lodBox && showingChildren(record)) return true;
+    if (!sample.leaving) return false;
     // Protect the inner 1 / 1.4 of each screen dimension. A parent box
     // can intersect it even when every individual block is peripheral.
     return !record.entry.leaves.some(e => centre.intersectsBox(records.get(tileKey(e.column ?? 0, e.row ?? 0)).defaultBox));
@@ -955,6 +981,7 @@ export function createTileManager(options) {
           beforeRead: predict ? () => beforeOverview(record, controller.signal) : null,
           onPosted: baked => {
             record.merging = !baked || !cacheTurns;
+            if (!baked) record.lodBox = null;
             if (predict) record.forecast = baked ? {} : null;
           }})
         : await builder.build(render, {signal: controller.signal, entry: record.entry, key: record.key, bytes,
@@ -978,6 +1005,7 @@ export function createTileManager(options) {
       result.group?.updateMatrixWorld(true);
       if (result.bounds && !result.bounds.isEmpty()) {
         record.box = result.bounds.clone();
+        if (record.lodBox) record.lodBox = record.box;
         // Kept across unloads, widened to the tile's square so a later selection sees at least its ground.
         record.builtBox = record.box.clone().union(new THREE.Box3(new THREE.Vector3(record.square[0], record.box.min.y, record.square[1]), new THREE.Vector3(record.square[2], record.box.max.y, record.square[3])));
       }
@@ -1248,6 +1276,17 @@ export function createTileManager(options) {
       unload(record);
       bytes = totalBytes(usage);
     }
+    // At the turn limit a single hidden overview can displace an entire
+    // neighbourhood of prepared streets. Drop unused groups first. During
+    // an approach also consider groups that have already faded away.
+    if (cacheTurns && bytes > turnBudget()) {
+      const hidden = candidates.filter(r => r.state === 'built' && r.lodBox && r.level >= 2 && !r.fadingOn &&
+        (!r.everShown || (now < approachingUntil && r.lastWantedAt < now - panGraceMs)));
+      for (const record of hidden.sort((a, b) => Number(!!a.everShown) - Number(!!b.everShown) || oldest(a, b))) {
+        if (bytes <= turnBudget()) break;
+        reclaim(record);
+      }
+    }
     // A tile wanted in the last few seconds is kept even over budget: when the wanted set alone exceeds the
     // budget (no HLOD before Phase 3) evicting it would only reload it on the next frustum wobble.
     const graceStart = clock() - graceMs;
@@ -1443,6 +1482,31 @@ export function createTileManager(options) {
     return keys;
   }
 
+  // The measured split box survives eviction. The coverage box used for
+  // picking and depth can change as a tile loads or leaves the cache.
+  function selectionBox(record) {
+    return record.lodBox ?? record.box;
+  }
+
+  // Two sides of the frustum can each intersect a large district while
+  // admitting disjoint parts of it. Intersect their allowed X and Z ranges.
+  // Each plane gets the most favourable corner on the other axes, so an
+  // empty interval proves that no point in the measured box can be drawn.
+  function intersectsOverview(box) {
+    let x0 = box.min.x, x1 = box.max.x, z0 = box.min.z, z1 = box.max.z;
+    for (let i = 0; i < 4; i++) {
+      const plane = frustum.planes[i], n = plane.normal;
+      const p = positiveVertex(box, n);
+      const slack = plane.distanceToPoint(p) + 1e-6;
+      if (n.x > 0) x0 = Math.max(x0, p.x - slack / n.x);
+      if (n.x < 0) x1 = Math.min(x1, p.x - slack / n.x);
+      if (n.z > 0) z0 = Math.max(z0, p.z - slack / n.z);
+      if (n.z < 0) z1 = Math.min(z1, p.z - slack / n.z);
+      if (x0 > x1 || z0 > z1) return false;
+    }
+    return true;
+  }
+
   // Quadtree selection: from the roots, a parent is taken where it may be shown (its drop size projects below
   // one pixel at its distance, from the live viewport height and field of view), otherwise its children.
   // Required leaves (presets on decks) split their ancestors down to themselves.
@@ -1455,7 +1519,9 @@ export function createTileManager(options) {
     // a river path) can reach into a close-up even when that entire grid box is offscreen.
     function visible(node) {
       const record = records.get(node.key);
-      if (inView(record.box)) return true;
+      // The coarse mesh can miss detail at the edge of a child. Keep the
+      // grid visible too, even after the coarse mesh replaces the fallback.
+      if (inView(selectionBox(record)) || (record.lodBox && inView(record.defaultBox))) return true;
       if (reaches(record) && (!node.children.length || node.children.some(key => visible(tree.get(key))))) {
         if (!node.children.length) reachOnly.add(node.key);
         return true;
@@ -1467,14 +1533,24 @@ export function createTileManager(options) {
       visible,
       distance: node => {
         const record = records.get(node.key);
-        const distance = record.box.distanceToPoint(camera.position);
-        // A parent above the drawable level only leads to its children: near content must open it.
-        if (node.level > maxParentLevel && reaches(record)) return Math.min(distance, record.reachBox.distanceToPoint(camera.position));
-        return record.contentBox && !record.builtBefore
+        let distance = selectionBox(record).distanceToPoint(camera.position);
+        // A parent beyond the current profile limit is traversal-only.
+        // It must still open for nearby children within the grid.
+        if (record.lodBox && node.level > maxParentLevel) distance = Math.min(distance, record.defaultBox.distanceToPoint(camera.position));
+        // A mapped feature may reach closer than its coarse representation.
+        if ((node.level > maxParentLevel || record.lodBox) && reaches(record)) {
+          return Math.min(distance, record.reachBox.distanceToPoint(camera.position));
+        }
+        return !record.lodBox && record.contentBox && !record.builtBefore
           ? Math.min(distance, record.contentBox.distanceToPoint(camera.position)) : distance;
       },
       scale,
       maxLevel: maxParentLevel,
+    }).filter(node => {
+      // Only test the chosen mesh. The wider traversal above must still
+      // find children outside their coarse parent's measured geometry.
+      const record = records.get(node.key);
+      return !record.lodBox || (inView(record.lodBox) && intersectsOverview(record.lodBox)) || reaches(record);
     }).map(node => node.key);
     const inspectionBox = records.get(inspectionLeaf)?.box;
     const keepInspection = inspectionBox && inspectionBox.distanceToPoint(camera.position) <= loadRadius && frustum.intersectsBox(inspectionBox);
@@ -1497,13 +1573,13 @@ export function createTileManager(options) {
     // as seen. It is still loaded, but after the tiles whose ground, with ordinary houses on it, is in the view.
     const later = new Set(nodes.filter(key => {
       const {state, square: [x0, z0, x1, z1]} = records.get(key);
-      if (state === 'built') return false;
+      if (state === 'built' || records.get(key).lodBox) return false;
       lowBox.min.set(x0, groundY + LOW_Y[0], z0);
       lowBox.max.set(x1, groundY + LOW_Y[1], z1);
       return !frustum.intersectsBox(lowBox);
     }));
     // Nearest first within each part.
-    const distance = key => records.get(key).box.distanceToPoint(camera.position);
+    const distance = key => selectionBox(records.get(key)).distanceToPoint(camera.position);
     return nodes.sort((a, b) => later.has(a) - later.has(b) || distance(a) - distance(b));
   }
 
@@ -1525,8 +1601,7 @@ export function createTileManager(options) {
         // into its children. Keep complete, already displayed detail
         // instead of cross-fading it out and immediately back in.
         const record = records.get(key);
-        if (now < approachingUntil && record.entry.parent && !record.displayed && !record.fadingOn &&
-            record.node.children.every(k => records.get(k).displayed)) {
+        if (now < approachingUntil && record.entry.parent && !record.displayed && !record.fadingOn && showingChildren(record)) {
           for (const child of record.node.children) shown.add(child);
           heldDetail = true;
         } else shown.add(key);

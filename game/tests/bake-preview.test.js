@@ -5,6 +5,7 @@ import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {gzipSync} from 'node:zlib';
 import {parentJobs} from '../scripts/bake-parents.mjs';
 import {encodeBaked, decodeBaked, firstDifference} from '../src/hlod-bake.js';
 
@@ -37,11 +38,11 @@ test('local binary geometry is lossless and a different parent from the same gen
 test('a partial preview updates only the HLOD section, reuses verified files and repairs a corrupt copy', t => {
   const dir = mkdtempSync(join(tmpdir(), 'tile-preview-'));
   t.after(() => rmSync(dir, {recursive: true, force: true}));
-  const tiles = Array.from({length: 6}, (_, column) => ({column, row: 0, file: column + '.json'}));
-  const manifest = {version: 3, kind: 'city-tiles', origin: [0,0], bbox: [0,-.001,.006,0], tile_size_m: 100, tiles};
+  const tiles = Array.from({length: 6}, (_, column) => ({column, row: -2, file: column + '.json'}));
+  const manifest = {version: 3, kind: 'city-tiles', origin: [0,0], bbox: [0,0,.006,.004], tile_size_m: 100, tiles};
   const scene = join(dir, 'scene.json');
   writeFileSync(scene, JSON.stringify(manifest));
-  for (const tile of tiles.slice(0, 2)) {
+  for (const tile of tiles.slice(2, 4)) {
     writeFileSync(join(dir, tile.file), JSON.stringify({...tile, version: 3, bbox: manifest.bbox, buildings: []}));
   }
   const script = fileURLToPath(new URL('../scripts/bake-parents.mjs', import.meta.url));
@@ -51,10 +52,29 @@ test('a partial preview updates only the HLOD section, reuses verified files and
   assert.equal(stats.baked, 1);
   assert.equal(stats.skipped, 2);
   assert.deepEqual(JSON.parse(readFileSync(scene)), {...manifest, hlod});
-  assert.equal(run().stats.reused, 1);
-  const entry = hlod.parents['L1:0,0'];
+  const entry = hlod.parents['L1:1,-1'];
+  // Only the northern row is present. The frame offset is (200, -200)
+  // and the measured ground covers half the 200 m parent square.
+  assert.deepEqual(entry.bounds, [200, 0, -200, 400, 0, -100]);
+  const warm = run();
+  assert.equal(warm.stats.reused, 1);
+  assert.deepEqual(warm.hlod, hlod);
+  const old = JSON.parse(readFileSync(scene));
+  delete old.hlod.parents['L1:1,-1'].bounds;
+  writeFileSync(scene, JSON.stringify(old));
+  const backfilled = run();
+  assert.equal(backfilled.stats.reused, 1);
+  assert.deepEqual(backfilled.hlod, hlod);
   writeFileSync(join(dir, entry.file), Buffer.alloc(entry.bytes));
   const repaired = run();
   assert.equal(repaired.stats.baked, 1);
   assert.deepEqual(repaired.hlod, hlod);
+  // An older bundle may have files but no manifest entry or digest.
+  // A different input's valid binary must never supply this parent's box.
+  writeFileSync(scene, JSON.stringify(manifest));
+  const other = {result: {frame: {offset: [0, 0]}, bounds: [0, 0, 0, 1, 1, 1]}};
+  writeFileSync(join(dir, entry.file), gzipSync(encodeBaked(other, {generator: hlod.generator, key: 'other'})));
+  const replaced = run();
+  assert.equal(replaced.stats.baked, 1);
+  assert.deepEqual(replaced.hlod, hlod);
 });

@@ -9,7 +9,7 @@ const edge = 'L2:0,0', centre = 'L2:-1,0';
 // Two adjacent 2 km squares. The camera looks straight down at the western
 // one. The eastern one can leave either by crossing a side plane or by
 // reaching the distance at which its four children replace it.
-function fixture(t, {split = false, ...options} = {}) {
+function fixture(t, {split = false, covered = false, ...options} = {}) {
   const tiles = [];
   for (let column = -4; column < 4; column++) {
     for (let row = 0; row < 4; row++) tiles.push({column, row, file: `${column}-${row}.json`});
@@ -20,10 +20,12 @@ function fixture(t, {split = false, ...options} = {}) {
   t.mock.timers.enable({apis: ['setTimeout']});
   let now = 0;
   const advance = ms => { now += ms; t.mock.timers.tick(ms); };
+  const hlod = covered ? {parents: {[centre]: {file: 'centre.bin', bounds: [-2000,0,0,0,400,2000]}}} : null;
   const manager = createTileManager({
-    manifest: {version: 3, kind: 'city-tiles', origin: [0,0], bbox: [-.02,-.02,.02,.02], tile_size_m: 500, tiles},
+    manifest: {version: 3, kind: 'city-tiles', origin: [0,0], bbox: [-.02,-.02,.02,.02], tile_size_m: 500, tiles, hlod},
     predictOverview: true, now: () => now, ...options,
     builder: {
+      canUseBake: () => true,
       async buildParent({level, column, row}, {signal, beforeRead, before, onPosted}) {
         const key = `L${level}:${column},${row}`;
         const {promise, resolve} = Promise.withResolvers();
@@ -52,7 +54,8 @@ function fixture(t, {split = false, ...options} = {}) {
     jobs.get(key).reply();
     await flush();
   }
-  for (const x of split ? [-1120, -1080, -1040, -1000, -960] : [-1500, -1550, -1600, -1650, -1700]) move(x);
+  if (covered) move(-1000, 1300);
+  else for (const x of split ? [-1120, -1080, -1040, -1000, -960] : [-1500, -1550, -1600, -1650, -1700]) move(x);
   return {manager, jobs, move, advance, assembled, reply};
 }
 
@@ -157,6 +160,22 @@ test('a central parent starts immediately even when approaching a split', async 
   await reply(centre);
   assert.deepEqual(assembled, [centre]);
 });
+
+for (const complete of [true, false]) {
+  test(`a central overview only waits behind missing coverage with all four children visible (complete=${complete})`, async t => {
+    const {manager, move, assembled, reply} = fixture(t, {covered: true});
+    const children = manager.records.get(centre).node.children;
+    for (const key of children.slice(0, complete ? 4 : 3)) await reply(key);
+    assert.equal(children.filter(k => manager.records.get(k).displayed).length, complete ? 4 : 3);
+    move(-1000, 1750);
+    move(-1000, 1800);
+    await reply(centre);
+    assert.equal(assembled.includes(centre), !complete);
+    await reply(edge);
+    assert.ok(assembled.includes(centre));
+    if (complete) assert.ok(assembled.indexOf(edge) < assembled.indexOf(centre));
+  });
+}
 
 for (const options of [{ordered: true}, {ceilingBytes: 2 ** 30}, {predictOverview: false}, {keepRecentSelections: false}]) {
   test(`prediction preserves normal assembly with ${Object.keys(options)[0]}`, async t => {
