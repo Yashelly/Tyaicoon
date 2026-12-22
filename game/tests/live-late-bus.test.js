@@ -259,3 +259,15 @@ test('a late trip and a next trip with a skipped stop are still one bus', async 
   assert.deepEqual(at(300).map(r => r.trip[0]), ['run1']);
   assert.deepEqual(at(331).map(r => [r.trip[0], T + 331 - r.time]), [['run2', 80]]);
 });
+
+test('a first report that comes after the next trip was drawn: it still starts at its first stop', async () => {
+  const updates = [], {index, live, at} = await lateBlock({updates});
+  assert.deepEqual(at(259).map(r => r.trip[0]), ['run2'], 'on its timetable');
+  updates.push({trip: 'run1', delay: 120});
+  at(260); await live.poll();
+  for (let t = 260; t < 330; t++) assert.deepEqual(at(t).map(r => r.trip[0]), ['run1'], `one bus at ${t}`);
+  const [row] = at(330);
+  assert.equal(row.trip[0], 'run2');
+  assert.equal(T + 330 - row.time, live.delayOf('run2').delay, 'drawn as late as the board says');
+  assert.equal(index.state(row.trip, row.time).meter, 0, 'at its first stop');
+});

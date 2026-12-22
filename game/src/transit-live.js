@@ -413,7 +413,10 @@ export function liveTransit({url,index,clock,interval=15000,stale=120,reach=60,w
       return result.filter(row=>{
         const running=occupied.get(row.trip[6]);
         if(row.live && !carried.has(row.trip[0]) || !running || running===row.trip)return true;
-        scheduled.delete(row.trip[0]);
+        const id=row.trip[0];
+        scheduled.delete(id);
+        // Nobody sees a held trip, so it takes its whole delay at once and leaves from its first stop.
+        if(carried.has(id)){shown.set(id,predicted.get(id)?.delay ?? carried.get(id).delay);handover.delete(id);}
         return false;
       });
     },
