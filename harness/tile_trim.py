@@ -33,7 +33,7 @@ TERRAIN_REACH_M = 80
 # Windows with fewer samples are written whole.
 TERRAIN_SPARSE_FROM = 4096
 # A file can be far smaller than the window it stands for, so a reader refuses one over this many samples before it takes
-# memory (game/src/terrain-blocks.js has the same number). The largest window is the whole terrain grid, for a tile with a
+# memory (game/src/terrain-blocks.js has the same number, though it keeps only the present blocks). The largest window is the whole terrain grid, for a tile with a
 # street or river across the area: 20 x 20 km at 5 m fit. A larger window is written whole, as plain JSON samples.
 TERRAIN_LIMIT = 1 << 24
 
@@ -371,6 +371,11 @@ def present_samples(terrain, runs):
     if int((~here).sum()) != absent:
         raise ValueError("Bad terrain blocks")
     return here
+
+
+def window_bytes(runs, sample):
+    """The memory of a trimmed window in the viewer: its present blocks, `sample` bytes per height, and which they are."""
+    return sum(runs[1::2]) * TERRAIN_BLOCK**2 * sample + 4 * sum(runs)
 
 
 def compact(render):

@@ -10,6 +10,7 @@ import {paintPlaza} from './plaza-material.js';
 import {batchMesh, featureOutlineGeometries} from './building-fabric.js';
 import {pointInRings} from './hydrography.js';
 import {parseTile} from './tile-file.js';
+import {windowBytes} from './terrain-blocks.js';
 import {waterSurface} from './shoreline.js';
 import {entryIndexAt} from './feature-ranges.js';
 import {addWindowAttributes, nightLook, noteHousing} from './building-light.js';
@@ -678,6 +679,7 @@ function finishParent(result, computed, slim, info) {
     result.lightField = {...computed.lightField, rect: [x + result.group.position.x, z + result.group.position.z, w, d]};
   }
   result.pickable = false;
+  result.windowBytes = (slim.terrainMosaic ?? []).reduce((sum, {terrain}) => sum + windowBytes(terrain), 0);
   // What tile-lighting.js reads from a record's render data: the merged lamps and deck outlines.
   result.render = {street_lighting: slim.street_lighting, street_lighting_context: slim.street_lighting_context,
     geography: slim.deckOutlines, context: []};

@@ -67,5 +67,18 @@
   {"name": "a parcel with more vertices than fit", "head": {"land_cover": [{"id": "a"}]}, "streams": {"LAND": [10, 1, 3, 2, 1, 7, 2], "LPOS": [0, 0, 2000, 0, 0, 2000]}},
   {"name": "a parcel with more kept vertices than are here", "head": {"land_cover": [{"id": "a"}]}, "streams": {"LAND": [10, 1, 3, 10, 1, 1, 3], "LPOS": [0, 0, 2000, 0, 0, 2000]}},
   {"name": "a parcel with an odd number of coordinates", "head": {"land_cover": [{"id": "a"}]}, "streams": {"LAND": [2, 1, 3], "LPOS": [0, 0, 2000, 0, 0]}}
+ ],
+ "extreme": [
+  {"name": "a large window with one block", "head": {"terrain": {"bbox": [-2.007, 38.995, -1.993, 39.005], "rows": 944, "columns": 1194, "scale": 100, "absent": 1126880}}, "streams": {"TBLK": [700, 1, 3724], "TERR": [2, [0, 255]]}, "memory": [19039, 10588]},
+  {"name": "a wide window with one block", "head": {"terrain": {"bbox": [-2.007, 38.995, -1.993, 39.005], "rows": 32, "columns": 60000, "scale": 100, "absent": 1919744}}, "streams": {"TBLK": [0, 1, 7499], "TERR": [2, [0, 255]]}, "memory": [31339, 481036]},
+  {"name": "a large flat window", "head": {"terrain": {"bbox": [-2.007, 38.995, -1.993, 39.005], "rows": 600, "columns": 600, "scale": 100}}, "streams": {"TERR": [4000, [0, 359999]]}, "memory": [1440261, 1444800]},
+  {"name": "one corner many times", "head": {"mesh_units_per_m": 10, "architecture": [{"target": "a", "parts": [{"kind": "mesh", "mesh": 1}]}]}, "streams": {"MESH": [200000, 3, 200000, 0], "VREF": [0, [1, 199999]], "VERX": [0], "VERY": [0], "VERZ": [0]}, "memory": [4800246, 800032]},
+  {"name": "one sample many times", "head": {"mesh_units_per_m": 10, "architecture": [{"target": "a", "parts": [{"kind": "mesh", "mesh": 1}]}]}, "streams": {"MESH": [200000, 1, 1], "VREF": [0, [1, 199999]], "VERX": [0], "VERY": [0], "VERZ": [0], "SREF": [0, [1, 199999]], "SAMP": [0, 0, 0]}, "memory": [6000270, 1600052]},
+  {"name": "one face many times", "head": {"mesh_units_per_m": 10, "architecture": [{"target": "a", "parts": [{"kind": "mesh", "mesh": 1}]}]}, "streams": {"MESH": [3, 400000, 0], "FACE": [[0, 600000]], "VREF": [0, 0, 0], "VERX": [0, 0, 0], "VERY": [0, 0, 0], "VERZ": [0, 0, 0]}, "memory": [1200306, 2400072]},
+  {"name": "a parcel of many vertices close together", "head": {"land_cover": [{"id": "a"}]}, "streams": {"LAND": [2, 1, 200000], "LPOS": [[2, 400000]]}, "memory": [8800261, 1600012]},
+  {"name": "a parcel of many small rings", "head": {"land_cover": [{"id": "a"}]}, "streams": {"LAND": [2, 60000, [3, 60000]], "LPOS": [[2, 360000]]}, "memory": [11520201, 1680008]},
+  {"name": "water of many vertices", "head": {"geography": [{"id": "a", "properties": {"kind": "water"}}]}, "streams": {"GEOM": [2, 1, 200000], "GPOS": [[2, 400000]]}, "memory": [8800348, 1600012]},
+  {"name": "many short lines", "head": {"geography": [{"id": "a", "properties": {"kind": "water"}}]}, "streams": {"GEOM": [5, 100000, [2, 100000]], "GPOS": [[2, 400000]]}, "memory": [14800288, 2000008]},
+  {"name": "many trees", "head": {"vegetation": {"count": 20000, "templates": [{"properties": {"kind": "tree"}, "numbers": ["height_m"], "scales": [10], "id": "t"}], "ids": []}}, "streams": {"GEOM": [[0, 20000]], "GPOS": [[2, 40000]], "TREE": [[0, 20000]], "TNUM": [[2, 40000]]}, "memory": [5760390, 800000]}
  ]
 }

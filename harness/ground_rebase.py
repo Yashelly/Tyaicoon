@@ -14,7 +14,7 @@ import zipfile
 from pathlib import Path
 
 from .context import digest, write_json
-from .scene_tiles import layer_index, store
+from .scene_tiles import layer_index, render_file, store, store_file
 from .tile_files import load
 from .tile_memory import Ground, memory_bytes
 from .tile_trim import check_terrain
@@ -67,10 +67,11 @@ def transfer(origin, donor, out, origin_archive=None):
                 tile[key] = incoming_tile[key]
             else:
                 tile.pop(key, None)
-        name, raw, zipped, _ = store(out, f"tile-{cell[0]}-{cell[1]}", check_terrain(tile), manifest.get("binary_tiles"))
+        data = render_file(check_terrain(tile), manifest.get("binary_tiles"))
+        name, raw, zipped, _ = store_file(out, f"tile-{cell[0]}-{cell[1]}", data)
         entry.update(file=name, bytes=raw, gzip_bytes=zipped)
         if "memory_bytes" in entry:  # otherwise the origin is older than the estimate and keeps the old rule
-            entry["memory_bytes"] = memory_bytes(tile, raw, ground, "binary_tiles" in manifest)
+            entry["memory_bytes"] = memory_bytes(tile, data, ground)
         entry["counts"]["land_cover"] = len(tile["land_cover"])
         props = json.loads((out / entry["props"]).read_text())
         incoming_props = json.loads((donor / other["props"]).read_text())

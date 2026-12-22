@@ -15,7 +15,9 @@
 import * as THREE from 'three';
 import {measureStream} from './perf.js';
 import {createPackSource, packMember, tileFileUrl} from './tile-pack.js';
+import {recordBytes} from './tile-binary.js';
 import {parseTile} from './tile-file.js';
+import {windowBytes} from './terrain-blocks.js';
 import {createSharedResources, createTileBuilder, wrapV1} from './tile-build.js';
 export {warmTileDownloads} from './tile-build.js';
 import {createTileLighting} from './tile-lighting.js';
@@ -208,8 +210,9 @@ export function estimateBytes(root, shared = new Set()) {
 // 3 bytes per byte of a parsed render file (1.2-3.3x for the Tyaicoon and pilot tiles).
 export const HEAP_PER_TREE = 2048;
 export const HEAP_PER_RENDER_BYTE = 3;
-// A binary file (tile-binary.js) is denser: its record takes 2.7 to 5.2 bytes per byte.
-export const HEAP_PER_BINARY_BYTE = 5;
+// What a leaf's parsed render file takes: a binary one says so itself (tile-binary.js), and a trimmed terrain window
+// (terrain-blocks.js) takes the same whatever the file it came from.
+export const recordHeap = (render, fileBytes) => recordBytes(render) ?? HEAP_PER_RENDER_BYTE * fileBytes + windowBytes(render?.terrain);
 // A tile's cost before it is built (the ceiling, phones): max(GPU, heap) per byte of its render file, measured on
 // the phone page through two districts (docs/evidence/ux-mobile/REPORT.md section 13): leaves 9–42, median
 // 18.5; runtime parents 8–19 per byte of their leaves' files, median 11. A tile built before costs what it cost.
@@ -264,7 +267,7 @@ export function parentEnvelope(level, leaves, tileSize = 500) {
 }
 const BVH_MIN_TRIANGLES = 256;  // pick-bvh.js MIN_TRIANGLES
 const BVH_BYTES_PER_TRIANGLE = 17;  // indirect index (4) + nodes of 32 bytes for leaves of up to 10 triangles
-export function heapBytes(result, {shared = new Set(), renderBytes = 0} = {}) {
+export function heapBytes(result, {shared = new Set(), record = 0} = {}) {
   const seen = new Set();
   let bytes = 0;
   const add = array => {
@@ -301,7 +304,7 @@ export function heapBytes(result, {shared = new Set(), renderBytes = 0} = {}) {
     }
   });
   add(result?.lightField?.pixels);
-  return bytes + HEAP_PER_TREE * (result?.counts?.trees ?? 0) + HEAP_PER_RENDER_BYTE * renderBytes;
+  return bytes + HEAP_PER_TREE * (result?.counts?.trees ?? 0) + record;
 }
 
 // ------------------------------------------------------------------------------------------------ manager
@@ -748,9 +751,9 @@ export function createTileManager(options) {
 
   const sharedSet = () => (typeof options.shared === 'function' ? options.shared() : options.shared) ?? new Set();
   function measure(record) {
-    const {parent, bytes = 0, file} = record.entry;
-    const renderBytes = parent ? 0 : file?.endsWith('.ctb') ? bytes * HEAP_PER_BINARY_BYTE / HEAP_PER_RENDER_BYTE : bytes;
-    record.heapBytes = heapBytes(record.result, {shared: sharedSet(), renderBytes});
+    const {parent, bytes = 0} = record.entry;
+    // A parent keeps the packed terrain windows of its leaves.
+    record.heapBytes = heapBytes(record.result, {shared: sharedSet(), record: parent ? record.result?.windowBytes ?? 0 : recordHeap(record.render, bytes)});
     record.bytes = Math.max(record.gpuBytes ?? 0, record.heapBytes);
   }
 

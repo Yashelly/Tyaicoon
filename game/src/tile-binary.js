@@ -4,10 +4,10 @@
 // decodeTile gives the record a JSON tile parses to, with two heavy parts in typed arrays:
 //   mesh parts   `grid` (Int32Array, x y z per vertex in whole units), `units` (per metre), `index` and, where the part has
 //                them, `sampleGrid`, instead of vertices, faces and samples (mesh-arrays.js reads both forms)
-//   terrain      `elevations` as a Float64Array; absent samples and `present` as terrain-blocks.js gives them
+//   terrain      `samples` and `scale` instead of elevations, and `present` for a trimmed window (terrain-blocks.js)
 // Every length and index is checked before it is used, so a damaged or cut file throws and never gives a broken tile.
 // No three.js here: the workers, Node scripts and tests share it.
-import {blockAt, checkWindow, expandTerrain, presentBlocks} from './terrain-blocks.js';
+import {BLOCK_SAMPLES, TERRAIN_BLOCK, checkWindow, expandTerrain, presentBlocks, windowBytes} from './terrain-blocks.js';
 
 const VERSION = 1, HEAD_BYTES = 8, ENTRY_BYTES = 12;
 // tag -> signed (zigzag), in the fixed order of the streams after the head.
@@ -22,6 +22,14 @@ const TREE_SCALES = [0, 10, 100, 1000, 10000], MAX_MESH_UNITS = 1e6;
 // Terrain samples lie within this many units of zero, so that a prediction fits 32 bits.
 const SAMPLE_LIMIT = Math.floor((2 ** 31 - 1) / 16);
 const NONE = new Int32Array(0);
+// What a decoded tile takes in memory. A file says little about it: a repeated corner is one byte and becomes twelve, a
+// position is two to eight bytes and becomes a list of two numbers. The arrays of meshes and terrain are counted as they are.
+// The rest is counted per number of a stream, as large as Chrome's heap showed it: 44 bytes per position, up to 72 per ring.
+// The estimate of the build (harness/tile_binary.py decoded_bytes) is the same sum.
+const HEAD_RECORD = 3, RECORD_BYTES = {GEOM: 60, GPOS: 22, LAND: 60, LPOS: 22, TREE: 160, TNUM: 12};
+const memoryOf = new WeakMap();
+// The memory of the record of a binary tile, in bytes; undefined for any other record.
+export const recordBytes = tile => memoryOf.get(tile);
 // As Python reads the head: a byte that is no UTF-8 is refused, and so is a byte order mark (JSON.parse).
 const utf8 = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
 
@@ -62,7 +70,7 @@ function open(bytes) {
   if (!isBinaryTile(bytes)) fail('not a binary tile');
   if (bytes[4] !== VERSION) fail(`version ${bytes[4]} is not supported (this viewer knows ${VERSION})`);
   const count = bytes[5];
-  let offset = HEAD_BYTES + count * ENTRY_BYTES, previous = -1, head = null;
+  let offset = HEAD_BYTES + count * ENTRY_BYTES, previous = -1, head = null, memory = 0;
   if (view.getUint16(6) || offset > bytes.length) fail('truncated');
   const values = {}, at = {};
   for (let n = 0; n < count; n++) {
@@ -71,13 +79,14 @@ function open(bytes) {
     const place = ORDER.indexOf(tag);
     if (place <= previous || offset + size > bytes.length) fail('truncated or damaged directory');
     previous = place;
+    memory += tag === 'HEAD' ? HEAD_RECORD * size : (RECORD_BYTES[tag] ?? 0) * length;
     if (tag === 'HEAD') head = JSON.parse(utf8.decode(bytes.subarray(offset, offset + size)));
     else { values[tag] = numbers(bytes, offset, offset + size, length, STREAMS[tag], tag); at[tag] = 0; }
     offset += size;
   }
   if (offset !== bytes.length || !isRecord(head)) fail('truncated or damaged directory');
   return {
-    head,
+    head, memory,
     length: tag => values[tag]?.length ?? 0,
     one(tag) {
       const list = values[tag];
@@ -164,8 +173,10 @@ function meshReader(streams, units) {
     part.grid = out;
     part.units = units;
     part.index = index;
+    streams.memory += out.byteLength + index.byteLength;
     if (!sampled) return;
     const refs = streams.take('SREF', count), samples = part.sampleGrid = new Int32Array(3 * count);
+    streams.memory += samples.byteLength;
     let known = 0;
     for (let i = 0; i < count; i++) if (refs[i] === 0) known++;
     const deltas = streams.take('SAMP', 3 * known), table = new Int32Array(3 * known);
@@ -199,12 +210,12 @@ function geometryReader(streams, counts, positions) {
   const one = () => streams.one(counts);
   function line(count, closed) {
     if (!(count > 0) || at + 2 * count > steps.length) fail('coordinates end early');
-    const out = [];
+    const out = new Array(count + (closed ? 1 : 0));
     for (let i = 0; i < count; i++) {
       lon = lon + steps[at++] | 0; lat = lat + steps[at++] | 0;
-      out.push([lon / DEGREE_UNITS, lat / DEGREE_UNITS]);
+      out[i] = [lon / DEGREE_UNITS, lat / DEGREE_UNITS];
     }
-    if (closed) out.push([...out[0]]);
+    if (closed) out[count] = [out[0][0], out[0][1]];
     return out;
   }
   function list(read) {
@@ -296,23 +307,30 @@ function readTerrain(streams, terrain) {
   const present = absent !== 0 ? presentBlocks(terrain, [...streams.take('TBLK', streams.length('TBLK'))]) : null;
   const steps = streams.take('TERR', streams.length('TERR'));
   if (steps.length !== rows * columns - absent) fail('terrain ends early');
-  // The samples in whole units first, in the array they stay in.
-  const elevations = new Float64Array(rows * columns);
-  for (let row = 0, i = 0, read = 0; row < rows; row++) {
-    for (let column = 0; column < columns; column++, i++) {
-      if (present && !blockAt(present, row, column)) {
-        elevations[i] = column ? elevations[i - 1] : row ? elevations[i - columns] : 0;
+  // The samples stay in whole units (terrain-blocks.js heightReader). The prediction needs this row and the one before with
+  // the gaps filled, so those two are kept beside them.
+  const samples = new Int32Array(present ? present.count * BLOCK_SAMPLES : steps.length);
+  let above = new Int32Array(columns), line = new Int32Array(columns);
+  for (let row = 0, read = 0; row < rows; row++) {
+    const inBlock = row % TERRAIN_BLOCK * TERRAIN_BLOCK, blocks = present ? Math.floor(row / TERRAIN_BLOCK) * present.across : 0;
+    for (let from = 0, k = 0; from < columns; from += TERRAIN_BLOCK, k++) {
+      const slot = present ? present.slots[blocks + k] : 0, end = Math.min(columns, from + TERRAIN_BLOCK);
+      if (slot < 0) {
+        line.fill(from ? line[from - 1] : row ? above[0] : 0, from, end);
         continue;
       }
-      const guess = !row ? (column ? elevations[i - 1] : 0) : !column ? elevations[i - columns]
-        : 3 * elevations[i - 1] + 3 * elevations[i - columns] - 2 * elevations[i - columns - 1] + 2 >> 2;
-      const value = elevations[i] = guess + steps[read++];
-      if (!(value > -SAMPLE_LIMIT && value < SAMPLE_LIMIT)) fail('terrain sample out of range');
+      let at = present ? slot * BLOCK_SAMPLES + inBlock : row * columns + from;
+      for (let column = from; column < end; column++) {
+        const guess = !row ? (column ? line[column - 1] : 0) : !column ? above[0]
+          : 3 * line[column - 1] + 3 * above[column] - 2 * above[column - 1] + 2 >> 2;
+        const value = guess + steps[read++];
+        if (!(value > -SAMPLE_LIMIT && value < SAMPLE_LIMIT)) fail('terrain sample out of range');
+        samples[at++] = line[column] = value;
+      }
     }
+    [above, line] = [line, above];
   }
-  for (let i = 0; i < elevations.length; i++) elevations[i] /= scale;
-  delete terrain.scale;
-  terrain.elevations = elevations;
+  terrain.samples = samples;
   if (present) terrain.present = present;
 }
 
@@ -345,6 +363,7 @@ export function decodeTile(bytes) {
   }
   if (tile.terrain?.scale !== undefined) readTerrain(streams, tile.terrain);
   else if (tile.terrain) tile.terrain = expandTerrain(tile.terrain);
+  streams.memory += windowBytes(tile.terrain);
   const positions = geometryReader(streams, 'GEOM', 'GPOS');
   if (tile.vegetation && !Array.isArray(tile.vegetation)) tile.vegetation = readTrees(streams, tile.vegetation, positions);
   for (const section of GEOMETRY_SECTIONS) {
@@ -354,5 +373,6 @@ export function decodeTile(bytes) {
   positions.finish();
   if (tile.land_cover?.length) readParcels(streams, tile.land_cover);
   streams.finish();
+  memoryOf.set(tile, streams.memory);
   return tile;
 }

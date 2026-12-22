@@ -261,12 +261,17 @@ class RoundTrip(unittest.TestCase):
 
 
 def case_file(case):
-    """The bytes of a case in game/tests/fixtures/tile-cases.json, which says what its head and streams hold."""
-    head = case["head"] if isinstance(case["head"], str) else json.dumps(case["head"])
+    """The bytes of a case in game/tests/fixtures/tile-cases.json, which says what its head and streams hold. A pair
+    [value, times] in a stream is that many of the value."""
+    head = case["head"] if isinstance(case["head"], str) else json.dumps(case["head"], separators=(",", ":"))
+    spread = {
+        tag: [n for item in values for n in (item[:1] * item[1] if isinstance(item, list) else [item])]
+        for tag, values in case["streams"].items()
+    }
     streams = [(b"HEAD", head.encode(), 0)] + [
-        (tag.encode(), tile_binary.pack_varints(case["streams"][tag]), len(case["streams"][tag]))
+        (tag.encode(), tile_binary.pack_varints(spread[tag]), len(spread[tag]))
         for tag in tile_binary.STREAMS
-        if tag in case["streams"]
+        if tag in spread
     ]
     return b"".join(
         [
@@ -288,6 +293,18 @@ class Cases(unittest.TestCase):
         for case in cases["invalid"]:
             with self.subTest(case["name"]), self.assertRaises(ValueError):
                 tile_files.loads(case_file(case))
+
+    def test_the_memory_of_tiles_that_grow_most_when_read(self):
+        # Tiles of one extreme each. The numbers are what the viewer's reader is held to in tile-binary.test.js, so a
+        # change here is one there.
+        cases = json.loads((FIXTURES / "tile-cases.json").read_text())["extreme"]
+        ground = Ground(FRAME, FRAME.geographic([-600, -500, 600, 500]), False)
+        for case in cases:
+            with self.subTest(case["name"]):
+                data = case_file(case)
+                self.assertEqual(list(tile_binary.decoded_bytes(data)), case["memory"])
+                render = dict(tile_files.loads(data), column=0, row=0)
+                self.assertGreaterEqual(memory_bytes(render, data, ground), sum(case["memory"]))
 
     def test_a_small_file_takes_no_large_memory(self):
         cases = json.loads((FIXTURES / "tile-cases.json").read_text())["invalid"]
@@ -451,7 +468,7 @@ class Build(CityCommands):
             self.assertLess(size["whole"], size["json"] / 3)
             manifest, tiles = load_bundle(Path(temp) / "cut")
             for entry, render, _ in tiles:
-                self.assertEqual(entry["memory_bytes"], memory_bytes(render, entry["bytes"], Ground.of(manifest), True))
+                self.assertEqual(entry["memory_bytes"], memory_bytes(render, (Path(temp) / "cut" / entry["file"]).read_bytes(), Ground.of(manifest)))
             moved = copy.deepcopy(scene)
             moved["land_cover"]["features"][0]["geometry"]["coordinates"][0][5][0] += 2e-7
             with self.assertRaisesRegex(ValueError, "changed land_cover"):

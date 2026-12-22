@@ -1,8 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Which blocks of samples of a trimmed tile's terrain window (harness/tile_trim.py) its file has. No three.js here.
+// The terrain window of a tile as the viewer holds it, and the blocks of samples a trimmed one (harness/tile_trim.py) leaves
+// out. Everything reads heights through heightReader. A window has one of two forms:
+//   elevations           a list of rows x columns heights, as in a JSON tile that is not trimmed; null for missing ground
+//   samples, scale?,     a typed array of heights, or of whole units with `scale` units per metre. Without `present` they
+//   present?             are rows x columns in row order; with it only the blocks that are there, TERRAIN_BLOCK² samples each
+// A trimmed window stays this small in memory: a street across the area gives its tile a window of the whole area, most of
+// it absent, and both the worker and the main thread hold one. No three.js here.
 export const TERRAIN_BLOCK = 16;
-// A file can be far smaller than the window it stands for, so a window over this many samples is refused before its memory
-// is taken. The same number as in harness/tile_trim.py, which leaves a larger window whole.
+const SHIFT = 4, MASK = TERRAIN_BLOCK - 1;
+export const BLOCK_SAMPLES = TERRAIN_BLOCK ** 2;
+// A file can be far smaller than the window it stands for, so a larger window than this is refused. The same number as in
+// harness/tile_trim.py, which leaves a larger window whole.
 export const TERRAIN_LIMIT = 2 ** 24;
 
 export function checkWindow({rows, columns}) {
@@ -10,42 +18,66 @@ export function checkWindow({rows, columns}) {
 }
 
 // `runs`: absent and present blocks in turn, absent first, row by row; `absent` counts the samples of the absent ones.
-// Returns {blocks (Uint8Array, 1 for a present block), across (blocks per row), size (samples per side)}.
+// Returns {slots (Int32Array: which of the present blocks each one is, -1 for an absent one), across (blocks per row), count}.
 export function presentBlocks({rows, columns, absent}, runs) {
   checkWindow({rows, columns});
   if (!Array.isArray(runs)) throw new Error('Bad terrain blocks');
-  const across = Math.ceil(columns / TERRAIN_BLOCK), blocks = new Uint8Array(across * Math.ceil(rows / TERRAIN_BLOCK));
-  let at = 0, left = absent;
+  const across = Math.ceil(columns / TERRAIN_BLOCK), slots = new Int32Array(across * Math.ceil(rows / TERRAIN_BLOCK)).fill(-1);
+  let at = 0, count = 0, left = absent;
   runs.forEach((run, i) => {
-    if (!(Number.isInteger(run) && run >= 0 && at + run <= blocks.length)) throw new Error('Bad terrain blocks');
-    if (i % 2) blocks.fill(1, at, at + run);
+    if (!(Number.isInteger(run) && run >= 0 && at + run <= slots.length)) throw new Error('Bad terrain blocks');
+    if (i % 2) for (let k = at; k < at + run; k++) slots[k] = count++;
     at += run;
   });
-  blocks.forEach((present, i) => {
-    if (!present) left -= Math.min(TERRAIN_BLOCK, columns - i % across * TERRAIN_BLOCK) * Math.min(TERRAIN_BLOCK, rows - Math.floor(i / across) * TERRAIN_BLOCK);
+  slots.forEach((slot, i) => {
+    if (slot < 0) left -= Math.min(TERRAIN_BLOCK, columns - i % across * TERRAIN_BLOCK) * Math.min(TERRAIN_BLOCK, rows - Math.floor(i / across) * TERRAIN_BLOCK);
   });
-  if (at !== blocks.length || !(Number.isInteger(absent) && absent > 0) || left !== 0) throw new Error('Bad terrain blocks');
-  return {blocks, across, size: TERRAIN_BLOCK};
+  if (at !== slots.length || !(Number.isInteger(absent) && absent > 0) || left !== 0) throw new Error('Bad terrain blocks');
+  return {slots, across, count};
 }
 
-export const blockAt = ({blocks, across, size}, row, column) => blocks[Math.floor(row / size) * across + Math.floor(column / size)] === 1;
+export const blockAt = ({slots, across}, row, column) => slots[(row >> SHIFT) * across + (column >> SHIFT)] >= 0;
 
-// A trimmed tile (harness/tile_trim.py) leaves out blocks of samples far from everything it draws. An absent sample repeats
-// the one to its west (in the first column the one to the north), and `present` says which are there: a parent, whose other
-// leaves may ask for a height there, takes it from their windows (geometry.js mosaicSampler).
-// Any other terrain comes back as it is. JSON tiles and the head of a binary one (tile-binary.js) both go through here.
+// (row, column) -> the height there, or null for a window that has none to give. An absent sample repeats the one to its
+// west, in the first column the one to the north, and 0 where there is none. `present` says which are absent: a parent,
+// whose other leaves may ask for a height there, takes it from their windows (geometry.js mosaicSampler).
+export function heightReader(terrain) {
+  const {rows, columns, elevations, samples, scale = 1, present} = terrain ?? {};
+  if (!(rows >= 2 && columns >= 2)) return null;
+  if (!ArrayBuffer.isView(samples)) return elevations?.length === rows * columns ? (row, column) => elevations[row * columns + column] : null;
+  if (!present) return samples.length === rows * columns ? (row, column) => samples[row * columns + column] / scale : null;
+  const {slots, across} = present;
+  const read = (slot, row, column) => samples[slot * BLOCK_SAMPLES + ((row & MASK) << SHIFT) + (column & MASK)] / scale;
+  return (row, column) => {
+    let down = row >> SHIFT, along = column >> SHIFT;
+    const slot = slots[down * across + along];
+    if (slot >= 0) return read(slot, row, column);
+    while (along-- > 0) if (slots[down * across + along] >= 0) return read(slots[down * across + along], row, MASK);
+    while (down-- > 0) if (slots[down * across] >= 0) return read(slots[down * across], MASK, 0);
+    return 0;
+  };
+}
+
+// The bytes a decoded window takes, but for the list of a plain one, which its file accounts for.
+export const windowBytes = terrain => ArrayBuffer.isView(terrain?.samples) ? terrain.samples.byteLength + (terrain.present?.slots.byteLength ?? 0) : 0;
+
+// A trimmed window of a JSON tile, or of the head of a binary one (tile-binary.js), whose `blocks` and `elevations` have only
+// what is present. Any other terrain comes back as it is.
 export function expandTerrain(terrain) {
   if (terrain.blocks === undefined) {
     if ((terrain.absent ?? 0) !== 0 || terrain.absent === null) throw new Error('Bad terrain blocks');  // samples are missing and nothing says where
     return terrain;
   }
-  const {blocks: runs, ...window} = terrain, {rows, columns, elevations: values} = terrain, present = presentBlocks(terrain, runs);
+  const {blocks: runs, elevations: values, ...window} = terrain, {rows, columns} = terrain, present = presentBlocks(terrain, runs);
   if (!Array.isArray(values) || values.length !== rows * columns - terrain.absent || !values.every(value => typeof value === 'number')) throw new Error('Bad terrain blocks');
-  const elevations = new Array(rows * columns);
-  for (let row = 0, i = 0, read = 0; row < rows; row++) {
-    for (let column = 0; column < columns; column++, i++) {
-      elevations[i] = blockAt(present, row, column) ? values[read++] : column ? elevations[i - 1] : row ? elevations[i - columns] : 0;
+  const {slots, across, count} = present, samples = new Float64Array(count * BLOCK_SAMPLES);
+  for (let row = 0, read = 0; row < rows; row++) {
+    for (let along = 0; along < across; along++) {
+      const slot = slots[(row >> SHIFT) * across + along];
+      if (slot < 0) continue;
+      const at = slot * BLOCK_SAMPLES + ((row & MASK) << SHIFT), width = Math.min(TERRAIN_BLOCK, columns - along * TERRAIN_BLOCK);
+      for (let k = 0; k < width; k++) samples[at + k] = values[read++];
     }
   }
-  return {...window, elevations, present};
+  return {...window, samples, scale: 1, present};
 }

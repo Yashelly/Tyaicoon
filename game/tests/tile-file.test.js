@@ -7,6 +7,7 @@ import {parseTile} from '../src/tile-file.js';
 import {joinParcels} from '../src/parcel-pieces.js';
 import {mosaicSampler, terrainSampler} from '../src/geometry.js';
 import {mergeTiles} from '../src/hlod.js';
+import {BLOCK_SAMPLES, blockAt, heightReader} from '../src/terrain-blocks.js';
 
 const bytes = value => new TextEncoder().encode(JSON.stringify(value));
 
@@ -22,16 +23,41 @@ function window({runs, columns = 40, rows = 20}) {
 test('an absent terrain block repeats its western neighbour, in the first column the northern one', () => {
   const {terrain} = parseTile(bytes({terrain: window({runs: [0, 1, 1, 1, 1, 2]})}));
   assert.equal(terrain.blocks, undefined);
-  assert.equal(terrain.elevations.length, 800);
-  const at = (row, column) => terrain.elevations[row * 40 + column];
+  // Only the present blocks take memory.
+  assert.equal(terrain.elevations, undefined);
+  assert.equal(terrain.samples.length, 4 * BLOCK_SAMPLES);
+  const at = heightReader(terrain);
   assert.deepEqual([at(3, 7), at(3, 15), at(3, 16), at(3, 31), at(3, 32)], [3007, 3015, 3015, 3015, 3032]);
   assert.deepEqual([at(17, 0), at(17, 15), at(17, 16)], [15000, 15000, 17016]);
-  assert.deepEqual([...terrain.present.blocks], [1, 0, 1, 0, 1, 1]);
+  assert.deepEqual([...terrain.present.slots], [0, -1, 1, -1, 2, 3]);
   // Bytes, a view into a larger buffer and text are read alike; a file with all its terrain is not touched.
   const plain = {terrain: {rows: 2, columns: 2, elevations: [1, null, 3, 4]}}, data = bytes(plain);
   const larger = new Uint8Array(data.length + 9);
   larger.set(data, 5);
   for (const form of [data, data.buffer, larger.subarray(5, 5 + data.length), JSON.stringify(plain)]) assert.deepEqual(parseTile(form), plain);
+});
+
+test('a window with gaps reads as the whole window with the gaps filled', () => {
+  const next = random(11);
+  for (let round = 0; round < 80; round++) {
+    const rows = 2 + Math.floor(next() * 70), columns = 2 + Math.floor(next() * 70), across = Math.ceil(columns / 16), count = across * Math.ceil(rows / 16);
+    const present = Array.from({length: count}, () => next() < 0.4), runs = [];
+    if (present.every(Boolean)) present[count - 1] = false;
+    for (let i = 0, last = false; i < count; i++) { if (present[i] !== last || !runs.length && present[i]) runs.push(...(runs.length || !present[i] ? [] : [0]), 0); else if (!runs.length) runs.push(0); runs[runs.length - 1]++; last = present[i]; }
+    const packed = window({runs, rows, columns}), {terrain} = parseTile(bytes({terrain: packed})), at = heightReader(terrain), whole = [];
+    let read = 0;
+    for (let row = 0; row < rows; row++) for (let column = 0; column < columns; column++) {
+      const here = present[Math.floor(row / 16) * across + Math.floor(column / 16)];
+      whole.push(here ? packed.elevations[read++] : column ? whole.at(-1) : row ? whole[(row - 1) * columns] : 0);
+      assert.equal(at(row, column), whole.at(-1), `${rows}x${columns} ${row},${column}`);
+      assert.equal(blockAt(terrain.present, row, column), here);
+    }
+  }
+  // Fields of a later version do not change how a window is read.
+  for (const extra of [{scale: 100}, {samples: [9]}, {present: true}]) {
+    assert.equal(heightReader(parseTile(bytes({terrain: {...window({runs: [0, 1, 1, 1, 1, 2]}), ...extra}})).terrain)(3, 7), 3007);
+    assert.equal(heightReader(parseTile(bytes({terrain: {rows: 2, columns: 2, elevations: [1, 2, 3, 4], ...extra}})).terrain)(1, 0), 3);
+  }
 });
 
 test('damaged terrain blocks are refused', () => {

@@ -40,6 +40,7 @@ from .tile_trim import (
     present_samples,
     rings_of,
     whole_number,
+    window_bytes,
     window_size,
 )
 
@@ -904,6 +905,42 @@ def _decode(data):
     parcels.finish()
     cursor.finish()
     return render
+
+
+# What the viewer's reader takes for a file, in bytes per number of a stream (game/src/tile-binary.js has the reasons and the
+# same numbers): what stays in the record, and what it needs beside that while it reads, 4 where nothing else is said.
+HEAD_RECORD = 3
+RECORD_BYTES = {"GEOM": 60, "GPOS": 22, "LAND": 60, "LPOS": 22, "TREE": 160, "TNUM": 12}
+WORK_BYTES = {"VERX": 8, "SAMP": 8, "TNUM": 12}
+
+
+def decoded_bytes(data):
+    """(record, work): the memory a binary file takes in the viewer once it is read, and what reading it takes beside that."""
+    cursor = Cursor(data)
+    lengths = {tag: len(values) for tag, values in cursor.values.items()}
+    record = HEAD_RECORD * ENTRY.unpack_from(data, HEAD.size)[1]
+    record += sum(RECORD_BYTES.get(tag, 0) * n for tag, n in lengths.items())
+    work = sum(WORK_BYTES.get(tag, 4) * n for tag, n in lengths.items())
+    while cursor.left("MESH"):  # as in _read_mesh
+        count, code = cursor.one("MESH"), cursor.one("MESH")
+        if code == 1:
+            triangles = count // 2
+        elif code & 1:
+            triangles = count - 2 * len(cursor.take("MESH", code >> 1))
+        else:
+            triangles = code >> 1
+        record += 12 * count * (1 + cursor.one("MESH")) + 3 * triangles * (4 if count > 65535 else 2)
+    terrain = cursor.head.get("terrain") or {}
+    if "scale" in terrain:
+        work += 8 * terrain["columns"]
+        if terrain.get("absent"):
+            runs = cursor.take("TBLK", lengths["TBLK"]).tolist()
+            record += window_bytes(runs, 4)
+        else:
+            record += 4 * lengths["TERR"]
+    elif "blocks" in terrain:
+        record += window_bytes(terrain["blocks"], 8)
+    return record, work
 
 
 def is_binary(data):

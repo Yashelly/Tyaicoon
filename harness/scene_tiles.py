@@ -856,9 +856,16 @@ def encode(value):
 
 def store(directory, prefix, value, binary=None):
     """`binary`: tile_binary.settings for a render file in that format, else the file is JSON."""
-    data = tile_binary.encode(value, binary["mesh_units_per_m"]) if binary else encode(tile_trim.compact(value))
+    return store_file(directory, prefix, render_file(value, binary))
+
+
+def render_file(value, binary=None):
+    return tile_binary.encode(value, binary["mesh_units_per_m"]) if binary else encode(tile_trim.compact(value))
+
+
+def store_file(directory, prefix, data):
     checksum = hashlib.sha256(data).hexdigest()
-    name = f"{prefix}-{checksum[:16]}{tile_binary.SUFFIX if binary else '.json'}"
+    name = f"{prefix}-{checksum[:16]}{tile_binary.SUFFIX if tile_binary.is_binary(data) else '.json'}"
     path = directory / name
     if path.is_symlink() or not path.exists() or hashlib.sha256(path.read_bytes()).hexdigest() != checksum:
         write_bytes(path, data)
@@ -868,13 +875,14 @@ def store(directory, prefix, value, binary=None):
 def store_pair(directory, cell, entry, render, props, ground=None, binary=None):
     """Fill one manifest entry and retain the full checksums for the next build. `ground`: tile_memory.Ground."""
     suffix = f"{cell[0]}-{cell[1]}"
-    name, raw, packed, sha = store(directory, "tile-" + suffix, render, binary)
+    data = render_file(render, binary)
+    name, raw, packed, sha = store_file(directory, "tile-" + suffix, data)
     props_name, props_raw, props_packed, props_sha = store(directory, "props-" + suffix, props)
     entry.update(
         file=name,
         bytes=raw,
         gzip_bytes=packed,
-        **({"memory_bytes": memory_bytes(render, raw, ground, bool(binary))} if ground else {}),
+        **({"memory_bytes": memory_bytes(render, data, ground)} if ground else {}),
         props=props_name,
         props_bytes=props_raw,
         props_gzip_bytes=props_packed,
