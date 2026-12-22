@@ -13,6 +13,8 @@
 //   calls wait for the GPU process, which is busy with the frame's other new pipelines, and made up most of
 //   the remaining first-use stalls. The check runs here instead, in idle time, with the same console error.
 import {BackSide, DoubleSide, FrontSide, MeshDepthMaterial, RGBADepthPacking, Scene, WebGLRenderTarget} from 'three';
+import {fadePartner} from './hlod-fade.js';
+import {impostorUniforms} from './tree-impostors.js';
 
 const jobs = [];
 const kept = [];
@@ -125,6 +127,24 @@ function proxy(object, material) {
   const view = Object.create(object);
   view.material = material;
   return view;
+}
+
+// The tree atlas can finish after the initial tiles have already warmed
+// their old materials. Their first frame using the atlas can be mid-fade.
+// Compile both variants before vegetation switches, without swapping a
+// material on a live object or warming the atlas bake itself.
+export function treeFadeVariants(templates) {
+  return {
+    traverseVisible: visit => templates.traverseVisible(visit),
+    traverse(visit) {
+      templates.traverse(object => {
+        const material = object.material;
+        if (!object.isInstancedMesh || !impostorUniforms(material)) return visit(object);
+        const fade = fadePartner(material);
+        visit(fade === material ? object : proxy(object, [material, fade]));
+      });
+    },
+  };
 }
 
 // Resolves when every registered template has been compiled (tests, probes).

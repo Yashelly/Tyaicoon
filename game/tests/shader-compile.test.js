@@ -1,6 +1,10 @@
 import {strict as assert} from 'node:assert';
 import {test} from 'node:test';
 import {installShaderCompile} from '../src/shader-compile.js';
+import * as THREE from 'three';
+import {treeFadeVariants} from '../src/warmup.js';
+import {addDitherFade} from '../src/tree-impostors.js';
+import {fadePartner} from '../src/hlod-fade.js';
 
 function setup() {
   const scene = {};
@@ -15,6 +19,60 @@ function setup() {
   properties.set(material, {programs});
   return {renderer, scene, material, programs};
 }
+
+test('new tree levels wait for their tile fade programs before switching to the atlas', async () => {
+  const {renderer} = setup();
+  const templates = new THREE.Scene(), target = new THREE.Scene(), camera = new THREE.PerspectiveCamera();
+  const tree = new THREE.InstancedMesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial(), 1);
+  tree.setColorAt(0, new THREE.Color());
+  tree.receiveShadow = true;
+  const base = tree.material;
+  addDitherFade(base);
+  const twin = fadePartner(base);
+  const ordinary = new THREE.Mesh(tree.geometry, new THREE.MeshBasicMaterial());
+  const light = new THREE.DirectionalLight();
+  templates.add(tree, ordinary, light);
+  let polls = 0, calls = 0;
+  renderer.compile = (source, view, lights) => {
+    calls++;
+    assert.equal(view, camera);
+    assert.equal(lights, target);
+    const objects = [], visible = [];
+    source.traverse(o => objects.push(o));
+    source.traverseVisible(o => visible.push(o));
+    assert.ok(visible.includes(light));
+    assert.ok(objects.includes(ordinary));
+    const proxy = objects.find(o => o.isInstancedMesh);
+    assert.equal(proxy.geometry, tree.geometry);
+    assert.equal(proxy.instanceColor, tree.instanceColor);
+    assert.equal(proxy.receiveShadow, true);
+    assert.deepEqual(proxy.material, [base, twin]);
+    assert.equal(tree.material, base);
+    const pending = {program: {}, isReady: () => ++polls >= 2};
+    renderer.properties.set(twin, {programs: new Map([['fade', pending]])});
+    renderer.properties.set(base, {});
+    return new Set(proxy.material);
+  };
+  installShaderCompile(renderer, {templateVariants: treeFadeVariants});
+  const waiting = renderer.compileAsync(templates, camera, target);
+  assert.equal(polls, 1);
+  assert.equal(await waiting, templates);
+  assert.equal(polls, 2);
+  assert.equal(calls, 1);
+  assert.equal(tree.material, base);
+});
+
+test('atlas baking, ordinary scene compiles and pre-expanded tile collections keep their inputs', async () => {
+  const {renderer} = setup();
+  const scene = new THREE.Scene(), collection = {traverse() {}};
+  const compiled = [];
+  renderer.compile = source => { compiled.push(source); return new Set(); };
+  installShaderCompile(renderer, {templateVariants: () => assert.fail('Unexpected expansion')});
+  await renderer.compileAsync(scene, null);
+  await renderer.compileAsync(scene, null, scene);
+  await renderer.compileAsync(collection, null, scene);
+  assert.deepEqual(compiled, [scene, scene, collection]);
+});
 
 test('evicted materials and deleted programs leave an in-flight compile without a stale GL query', async () => {
   const {renderer, scene, material, programs} = setup();

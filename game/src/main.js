@@ -59,7 +59,7 @@ import {ROAD_TICK_MS} from './traffic-motion.js';
 import { createStreaming, openingTiles, warmTileDownloads, wrapScene } from './tiles.js';
 import { BEAT_COLUMNS, FLIGHT_KEY, createFlightRecorder, describeBeat, describeFlight, flightReport } from './flight-recorder.js';
 import { startWalk } from './walk-autopilot.js';
-import { installWarmup, registerWarmup, warmObjects } from './warmup.js';
+import { installWarmup, registerWarmup, treeFadeVariants, warmObjects } from './warmup.js';
 import { installShaderCompile } from './shader-compile.js';
 import { ensurePickBVH as queuePickBVH, releasePickBVH } from './pick-bvh.js';
 import { GUARD_KEY, PROFILES, crashGuard, onPageDiscard, drawingHeight, hazeFor, loadRadiusFor, parentLevelFor, readSignals, trafficMode } from './device-profile.js';
@@ -337,9 +337,10 @@ function onCompileTimeout() {
   loadSteps.push({step: 'Shader compile timed out', ms: Math.round(performance.now())});
 }
 
-function createRenderer() {
+function createRenderer(hlod) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-  installShaderCompile(renderer, {waitMs: surveyMode ? Infinity : COMPILE_WAIT_MS, onTimeout: onCompileTimeout});
+  installShaderCompile(renderer, {waitMs: surveyMode ? Infinity : COMPILE_WAIT_MS, onTimeout: onCompileTimeout,
+    templateVariants: hlod ? treeFadeVariants : undefined});
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, profile.pixelRatioMax));
   watchContext(renderer);
   renderer.shadowMap.enabled = true;
@@ -798,7 +799,7 @@ async function loadViewer(data, baseUrl) {
   const startEarly = streaming => {
     if (surveyMode || !data.base || params.get('base') === '0') { releaseBaseWorker(); return; }
     const viewport = element('viewport');
-    const renderer = createRenderer();
+    const renderer = createRenderer(streaming.manager.hlod);
     const frameSize = Math.max(streaming.model.width, streaming.model.depth);
     const camera = new THREE.PerspectiveCamera(42, 1, 1, Math.max(1000, frameSize * 12));
     const provisional = new THREE.Scene();
@@ -961,7 +962,7 @@ async function loadViewer(data, baseUrl) {
   showVegetation.disabled = !model.vegetation.children.length;
   const size = Math.max(model.width, model.depth);
   const viewport = element('viewport');
-  const renderer = early?.renderer ?? createRenderer();
+  const renderer = early?.renderer ?? createRenderer(streaming.manager.hlod);
 
   // Hemisphere light, tree quality, cascaded sun shadows and the sky (sky-light.js).
   const skyLight = setupSkyLight({scene, renderer, params, profile, opening, openingSun, shared: streaming.builder.shared,
@@ -1298,7 +1299,14 @@ async function loadViewer(data, baseUrl) {
         nearMetres: () => traffic?.drawDistance?.() ?? profile.vehicleDrawMetres,
         depthTest: params.get('farTrafficDepth') !== '0',  // ?farTrafficDepth=0: drawn over everything (a check)
       })).then(async created => {
-        if (discarded) return;
+        // The distant layer can arrive after the initial scene compile.
+        // Its first frame needs both the tint and dash programs.
+        if (discarded) { created.dispose(); return; }
+        created.group.visible = false;
+        try { await warmObjects(created.group); }
+        catch (error) { console.warn('Far traffic shader warm-up failed:', error); }
+        if (discarded) { created.dispose(); return; }
+        created.group.visible = true;
         farTraffic = created;
         if ((!laneTraffic || localLanes) && params.get('streetDensity') !== '0') {
           const {streetDensity} = await import('./street-density.js');
@@ -1308,6 +1316,13 @@ async function loadViewer(data, baseUrl) {
       }).catch(error => console.warn('Far traffic unavailable:', error));
     }
   }
+  // The cascades create these boxes lazily on the first transit tick.
+  if (awaitingBus) registerWarmup('transit shadow boxes', () => {
+    const box = new THREE.InstancedMesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial({colorWrite: false}), 1);
+    box.layers.disableAll();
+    box.castShadow = true;
+    return box;
+  });
   if (!deferFleet) await installTraffic();
   // Shader warm-up (docs/MUNICIPAL.md): the first visible frame waits until the programs of the scene
   // built so far are linked off the main thread; tiles added later are compiled when they arrive, and
@@ -1318,6 +1333,13 @@ async function loadViewer(data, baseUrl) {
     ? (Array.isArray(object.material) ? object.material : [object.material]).map(fadePartner) : [];
   installWarmup({renderer, scene, camera, alternates: object =>
     object.userData.massing?.layer === 'm1' ? [massing?.scanMaterial] : [object.userData.heightMaterial, ...fadePartners(object)]});
+  // Transfer the provisional objects before warmScene gathers materials.
+  // The main scene has different lights and shadows from the opening view.
+  if (early) early.running = false;
+  massingRender = () => render();
+  if (early?.massing) scene.add(early.massing.group);
+  if (base) { scene.add(base.group); base.ready.then(() => render(), () => {}); }
+  if (sky) scene.add(sky.mesh);
   let shadersReady = false;
   mark('viewer-built');
   // Vegetation makes its per-cascade shadow copies when updateVegetation first sees a group in the scene
@@ -1330,7 +1352,8 @@ async function loadViewer(data, baseUrl) {
   mark('shaders-submitted');
   // Without a base layer the first frame waits for the nearest tiles instead (openTiles), and for their programs.
   const wave = streaming.firstWaveBuilt()?.then(() => { mark('first-wave'); return warmScene(); });
-  const firstCompile = Promise.all([warmed.then(() => mark('shaders-linked')), base?.ready.catch(() => {}), wave])
+  const baseCompile = base?.ready.then(() => warmObjects(base.group), () => {});
+  const firstCompile = Promise.all([warmed.then(() => mark('shaders-linked')), baseCompile, wave])
     .then(() => { shadersReady = true; render(); });
   // Playable (perf.js): the first compiled frame with the near tiles and the base layer is drawn and the camera
   // responds. The game view's status goes then, while the far HLOD parents, the timetable, advertising, tree
@@ -1386,12 +1409,6 @@ async function loadViewer(data, baseUrl) {
   let lastRoadFrame=-Infinity, lastTransitBodies=null;
   // ?perf=1: main-thread milliseconds spent in scheduled transit and road traffic (checks read them over a walk).
   const roadCost=perfFlags.enabled?{transitMs:0,trafficMs:0,ticks:0}:null;
-  // The viewer takes over from the early base frames: base and sky move into the scene.
-  if (early) early.running = false;
-  massingRender = () => render();
-  if (early?.massing) scene.add(early.massing.group);
-  if (base) { scene.add(base.group); base.ready.then(() => render(), () => {}); }
-  if (sky) scene.add(sky.mesh);
   function drawGame(yard) {
     const openingShot=window.__postcard?.player;
     try {

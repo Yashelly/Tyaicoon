@@ -274,7 +274,9 @@ function patchMaterial(material, night, fence = false) {
 function depthMaterial(viewer) {
   const uRanges = {value: RANGES.map(range => new THREE.Vector2(...range))};
   uRanges.value[LEVEL.far].set(1, 0);                 // an empty range: never drawn into the shadow map
-  const material = new THREE.MeshDepthMaterial({depthPacking: THREE.RGBADepthPacking});
+  // All casters use the front-sided solid material. Match the back faces
+  // selected by WebGLShadowMap for the very first PCF shadow draw.
+  const material = new THREE.MeshDepthMaterial({depthPacking: THREE.RGBADepthPacking, side: THREE.BackSide});
   material.customProgramCacheKey = () => 'airfield-objects-depth-v2';
   material.onBeforeCompile = shader => {
     shader.uniforms.uRanges = uRanges;

@@ -214,6 +214,8 @@ test('the layer loads with its tiles, merges each tile into one buffer, stands o
   assert.equal(stats.drawn, 4);                                                           // shaft, cab, pole, head
   assert.equal(stats.drawCalls, 1);                                                       // the far set is one buffer
   const farMesh = layer.object.children[0];
+  assert.equal(farMesh.material.side, THREE.FrontSide);
+  assert.equal(farMesh.customDepthMaterial.side, THREE.BackSide, 'warm the same side as the PCF shadow pass');
   const ys = farMesh.geometry.getAttribute('position').array;
   let top = -Infinity, bottom = Infinity;
   for (let i = 1; i < ys.length; i += 3) { top = Math.max(top, ys[i]); bottom = Math.min(bottom, ys[i]); }
