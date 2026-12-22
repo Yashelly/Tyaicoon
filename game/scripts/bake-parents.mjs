@@ -1,7 +1,7 @@
 // Bakes the HLOD parents of a version 3 bundle (docs/MUNICIPAL.md): runs game/src/hlod-bake.js
 // parentOutput, the same code the tile worker runs, in Node, and writes one hlod-l<level>-<c>-<r>-<key>.bin per
-// parent of level --min-level (default 3) and up next to scene.json. Leaves and lower parents are not baked; the
-// viewer builds them at runtime (L1 and L2 made no difference to the first frame, R7 follow-up).
+// parent of level --min-level (default 3) and up next to scene.json. During zoom the browser may also have
+// to assemble dense L1 blocks. --l1-min-bytes adds just those blocks, based on uncompressed leaf bytes.
 //
 //   node game/scripts/bake-parents.mjs <bundle dir> [--workers N] [--min-level L] [--max-level L]
 // For local previews --fast trades disk space for faster baking and decoding.
@@ -36,11 +36,21 @@ const canonical = value => JSON.stringify(value, (key, item) => item instanceof 
 
 export const MIN_BAKE_LEVEL = 3;
 
-export function parentJobs(manifest, generator, {minLevel = MIN_BAKE_LEVEL, maxLevel = Infinity, fast = false} = {}) {
+export function parentJobs(manifest, generator, {minLevel = MIN_BAKE_LEVEL, maxLevel = Infinity, fast = false, l1MinBytes} = {}) {
+  if (l1MinBytes !== undefined && (!Number.isSafeInteger(l1MinBytes) || l1MinBytes < 1)) {
+    throw new Error('--l1-min-bytes must be a positive safe integer');
+  }
   const info = tileInfo(manifest);
   const jobs = [];
   for (const node of buildQuadtree(manifest.tiles ?? []).values()) {
-    if (!node.level || node.level < Math.max(1, minLevel) || node.level > maxLevel) continue;
+    if (!node.level || node.level > maxLevel) continue;
+    if (node.level < minLevel) {
+      if (node.level !== 1 || l1MinBytes === undefined) continue;
+      // Older bundles without size metadata keep the runtime path. Include
+      // render files only, since props never enter the parent geometry.
+      if (!node.leaves.every(tile => Number.isSafeInteger(tile.bytes) && tile.bytes >= 0) ||
+          node.leaves.reduce((total, tile) => total + tile.bytes, 0) < l1MinBytes) continue;
+    }
     const pinfo = parentInfo(info, node);
     const inputs = crypto.createHash('sha256')
       .update(fast ? 'local-raw-v1\n' : '')
@@ -158,7 +168,8 @@ if (!isMainThread) {
   if (args.includes('--max-level') && (!Number.isInteger(maxLevel) || maxLevel < minLevel)) {
     throw new Error('--max-level must be an integer at least as large as --min-level');
   }
-  const planned = parentJobs(manifest, generator, {minLevel, maxLevel, fast});
+  const l1MinBytes = args.includes('--l1-min-bytes') ? Number(option('--l1-min-bytes')) : undefined;
+  const planned = parentJobs(manifest, generator, {minLevel, maxLevel, fast, l1MinBytes});
   const jobs = availableOnly ? planned.filter(job => job.files.every(file => fs.existsSync(path.join(dir, manifest.__leaves.get(file).pack?.file[0] ?? file)))) : planned;
   const install = args.includes('--write-manifest');
   if (install && !jobs.length) throw new Error('No matching parents. Leaving scene.json unchanged.');
@@ -216,6 +227,7 @@ if (!isMainThread) {
     parents[job.key] = baked[job.key]?.entry ?? reused[job.key];
   }
   const hlod = {format: BAKE_FORMAT, generator, encoding: 'gzip', min_level: minLevel, parents};
+  if (l1MinBytes !== undefined && minLevel > 1) hlod.l1_min_bytes = l1MinBytes;
   if (install) {
     const file = path.join(dir, 'scene.json');
     const preview = JSON.parse(fs.readFileSync(file, 'utf8'));

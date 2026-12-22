@@ -87,6 +87,10 @@ Each baked parent with geometry includes optional `bounds` in `scene.json` under
 
 The viewer downloads groups on demand and builds missing or incompatible ones from the original tiles. During camera movement the default desktop scheduler admits new jobs when fewer than two workers are busy. This keeps several large mesh assemblies from arriving at once. The full pool resumes after 180 ms at rest. Explicit `?workers=N` and ordered capture bypass that scheduling. Use `?keepRecent=0` to disable the reversal cache for comparison.
 
+For a city where a few dense blocks take a long time to assemble during zoom, add `--l1-min-bytes 5242880` to the bake command with `--min-level 2` or higher. In the municipal CLI use `--bake --bake-l1-min-bytes 5242880`. This example also precomputes level-one blocks with at least 5 MiB of uncompressed render files. The threshold is optional. Blocks with missing size metadata still build at runtime. Props do not count. An explicit `--min-level 1` always selects every level-one block.
+
+The threshold only changes which files the generator creates. It leaves geometry, cache keys and viewing distances unchanged. Baked files can be larger than compressed leaf downloads. Compare transfer size and camera motion on the target network before choosing a threshold. The viewer can still merge the leaves if a file is unavailable.
+
 ### Panning across districts
 
 During a continuous desktop zoom, the viewer can keep the finer tiles visible while they cover an entire prepared district. It starts the overview request when the zoom pauses for 100 ms or the tile retention grace period expires. Missing coverage and explicit inspection bypass the wait. While a district loads, a late neighbourhood mesh can fill a gap, but it no longer replaces a complete set of visible streets for an extra transition. If the turn cache exceeds its allowance, a neighbourhood mesh that has never been displayed can yield space once a visible district covers it.

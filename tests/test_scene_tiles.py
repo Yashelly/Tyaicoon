@@ -3,11 +3,14 @@ import json
 import math
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
 from shapely.geometry import Point, shape
 
+from harness import municipal
 from harness import scene_tiles as tiles
 from harness.context import ROOT
 
@@ -265,6 +268,60 @@ def by_feature(directory):
             where.setdefault("spec:" + spec["target"], []).append(cell)
         context[cell] = {f["id"] for f in render["context"]}
     return manifest, loaded, where, context
+
+
+class BakeOptions(unittest.TestCase):
+    def test_selective_l1_baking_reaches_node_from_both_commands(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "game/node_modules/three").mkdir(parents=True)
+            scene = root / "harbor/scene.json"
+            scene.parent.mkdir()
+            scene.write_text(json.dumps(synthetic()))
+            build = ["build", "harbor", "--output", tmp, "--tiles"]
+            export_args = ["export-tiles", str(scene), "--city", "harbor", "--out", str(root / "export")]
+            options = ["--bake", "--no-tile-budget"]
+            with (
+                patch.object(tiles, "ROOT", root),
+                patch.object(tiles.shutil, "which", return_value="node"),
+                patch.object(tiles.subprocess, "run") as node,
+                patch("harness.near_ground.build_near_ground"),
+                redirect_stdout(StringIO()),
+            ):
+                node.return_value.returncode = 0
+                node.return_value.stdout = json.dumps(
+                    {
+                        "hlod": {"parents": {}, "generator": "test"},
+                        "stats": {"parents": 0, "baked": 0, "reused": 0, "removed": 0, "seconds": 0},
+                    }
+                )
+                municipal.main(export_args + options)
+                self.assertEqual(node.call_args.args[0][3:], ["--min-level", "3"])
+                for args in (build, export_args):
+                    node.reset_mock()
+                    municipal.main(
+                        args + options + ["--bake-min-level", "2", "--bake-l1-min-bytes", "5242880"],
+                        build_fn=lambda _: None,
+                    )
+                    node.assert_called_once()
+                    self.assertEqual(
+                        node.call_args.args[0][3:], ["--min-level", "2", "--l1-min-bytes", "5242880"]
+                    )
+
+    def test_l1_threshold_rejects_invalid_or_inactive_options_before_build(self):
+        for flags, problem in (
+            (["--tiles", "--bake", "--bake-l1-min-bytes", "0"], "positive integer"),
+            (["--tiles", "--bake-l1-min-bytes", "1"], "requires --bake"),
+            (["--bake", "--bake-l1-min-bytes", "1"], "requires --tiles"),
+        ):
+            with (
+                self.subTest(flags=flags),
+                redirect_stderr(StringIO()) as errors,
+                self.assertRaises(SystemExit) as exc,
+            ):
+                municipal.main(["build", "harbor", *flags], build_fn=lambda _: self.fail("unexpected build"))
+            self.assertEqual(exc.exception.code, 2)
+            self.assertIn(problem, errors.getvalue())
 
 
 class AllowList(unittest.TestCase):
