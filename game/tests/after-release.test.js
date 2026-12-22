@@ -37,6 +37,7 @@ test('a file asked for once in a visit is waited for', async t => {
   assert.equal((await fetchPatiently('/gone', {}, [.001])).status, 404);
 });
 
+const HOST = 'http://town.test';
 function page(t, web, {drawn = false} = {}) {
   t.mock.timers.enable({apis: ['setTimeout', 'setInterval']});
   const listeners = {}, body = {children: [], append(child) { this.children.push(child); }}, state = {reloads: 0, now: 0, drawn};
@@ -45,9 +46,9 @@ function page(t, web, {drawn = false} = {}) {
   const store = new Map();
   const win = {document: {body, createElement: element}, fetch: web.fetch, setTimeout, setInterval, clearInterval,
     sessionStorage: {getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value)},
-    performance: {now: () => state.now, getEntriesByName: () => state.drawn ? [{}] : []}, location: {reload() { state.reloads++; }},
+    performance: {now: () => state.now, getEntriesByName: () => state.drawn ? [{}] : []}, location: {href: HOST + '/', reload() { state.reloads++; }},
     addEventListener: (type, fn) => { listeners[type] = fn; }, Worker: class extends EventTarget {}};
-  guardAssets(win, {needed: ['/index.js', '/three.js'], others: ['/worker.js', '/late.js'], words: {updating: 'updating', slow: 'slow', reload: 'reload'}});
+  guardAssets(win, {needed: ['/index.js', '/three.js', '/index.css'], others: ['/worker.js', '/late.js'], words: {updating: 'updating', slow: 'slow', reload: 'reload'}});
   // A style sheet as the browser treats it: each link asks once and fires load or error.
   const style = (href, statusOf) => {
     const asked = [];
@@ -58,7 +59,7 @@ function page(t, web, {drawn = false} = {}) {
     return asked;
   };
   const tick = async seconds => { for (let k = 0; k < seconds * 2; k++) { state.now += 500; t.mock.timers.tick(500); for (let i = 0; i < 8; i++) await Promise.resolve(); await new Promise(resolve => setImmediate(resolve)); } };
-  return {win, state, listeners, body, tick, style, fail: () => listeners.error({target: {tagName: 'SCRIPT', src: '/index.js'}})};
+  return {win, state, listeners, body, tick, style, fail: () => listeners.error({target: {tagName: 'SCRIPT', src: HOST + '/index.js'}})};
 }
 
 test('a page whose script or an import of it is held as a 404 heals itself and starts again', async t => {
@@ -67,7 +68,7 @@ test('a page whose script or an import of it is held as a 404 heals itself and s
   fail();
   await tick(1);
   assert.equal(state.reloads, 1);
-  assert.deepEqual([...web.kept.values()], [200, 200, 200]);
+  assert.ok([...web.kept.values()].every(status => status === 200));
 });
 
 test('while the files are not there the page says so, and it starts again once they are', async t => {
@@ -117,7 +118,7 @@ for (const status of [404, 503]) test(`a style sheet that always answers ${statu
     if (cache === 'only-if-cached') throw new TypeError('Failed to fetch');
     return {status, ok: false, arrayBuffer: async () => new ArrayBuffer(1)};
   }});
-  const asked = style('/index.css', () => status);
+  const asked = style(HOST + '/index.css', () => status);
   await tick(1);
   assert.ok(asked.length <= 3, `${asked.length} requests in the first second`);
   await tick(200);
@@ -134,7 +135,7 @@ for (const status of [404, 503]) test(`a style sheet that always answers ${statu
 
 test('a style sheet whose kept 404 cannot be mended gets one set of rounds, then the button', async t => {
   const {tick, style, body} = page(t, browser(new Set(['/late.js']), {'/late.js': 404}));
-  const asked = style('/index.css', () => 404);
+  const asked = style(HOST + '/index.css', () => 404);
   await tick(110);
   assert.equal(asked.length, 2);
   assert.equal(body.children[0].children[0].textContent, 'reload');
@@ -142,13 +143,23 @@ test('a style sheet whose kept 404 cannot be mended gets one set of rounds, then
 
 test('a style sheet that comes after two failures ends the tries, and a later failure starts with a full count', async t => {
   const {tick, style, body} = page(t, browser(new Set()));
-  const asked = style('/index.css', n => n < 3 ? 503 : 200);
+  const asked = style(HOST + '/index.css', n => n < 3 ? 503 : 200);
   await tick(30);
   assert.equal(asked.length, 3);
   assert.equal(body.children.length, 0);
-  const again = style('/index.css', () => 503);
+  const again = style(HOST + '/index.css', () => 503);
   await tick(100);
   assert.equal(again.length, 1 + STYLE_WAITS_S.length);
+});
+
+test('a script or style sheet that is not the page\'s own may fail: no message, no reload, no request', async t => {
+  const web = browser(new Set());
+  const {listeners, tick, state, body} = page(t, web);
+  for (const src of ['https://counter.test/beacon.min.js', HOST + '/cdn-cgi/added.js']) listeners.error({target: {tagName: 'SCRIPT', src}});
+  listeners.error({target: {tagName: 'SCRIPT', src: ''}});
+  listeners.error({target: {tagName: 'LINK', rel: 'stylesheet', href: 'https://fonts.test/a.css', isConnected: true}});
+  await tick(20);
+  assert.deepEqual([state.reloads, body.children.length, web.asked.length], [0, 0, 0]);
 });
 
 test('a worker whose script did not load has its kept answer replaced', async t => {

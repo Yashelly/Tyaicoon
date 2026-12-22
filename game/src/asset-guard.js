@@ -87,9 +87,12 @@ export function guardAssets(win, {needed, others, words}) {
     if (link.isConnected) link.replaceWith(link.cloneNode());
   }
 
+  // Only the page's own files. A host or an extension puts scripts into pages too, and others block them (a counter of visits
+  // that an ad blocker stops): the page needs none of those.
+  const own = new Set([...needed, ...others].map(url => new URL(url, win.location.href).href));
   win.addEventListener('error', ({target}) => {
-    if (target?.tagName === 'SCRIPT' && target.src) restart();
-    else if (target?.tagName === 'LINK' && target.rel === 'stylesheet') {
+    if (target?.tagName === 'SCRIPT') { if (own.has(target.src)) restart(); }
+    else if (target?.tagName === 'LINK' && target.rel === 'stylesheet' && own.has(target.href)) {
       restyle(target);
     }
   }, true);
