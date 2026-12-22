@@ -18,8 +18,8 @@ export function createDeadlockRelease(){
   const stats={confirmed:0,released:0,stuck:0,places:new Map()};
   const known=new Set();
   let next=-Infinity;
-  // `held`: car id -> {car, for: ids}. buses: an index of the transit bodies.
-  function look(t,held,{cars,buses,advance}){
+  // `held`: car id -> {car, for: ids}. buses: an index of the transit bodies, ahead: of where they are about to go.
+  function look(t,held,{cars,buses,ahead,advance}){
     if(t<next)return;
     next=t+CHECK_S;
     const rows=new Map([...held].filter(([,h])=>h.car.wait>=CONFIRM_S && !h.car.backing));
@@ -31,7 +31,7 @@ export function createDeadlockRelease(){
       const key=ring.join(' ');
       now.add(key);
       if(!known.has(key))stats.confirmed++;
-      const release=choose(ring.map(id=>rows.get(id)),t,{cars,bodies,buses,advance});
+      const release=choose(ring.map(id=>rows.get(id)),t,{cars,bodies,buses,ahead,advance});
       if(!release){if(!known.has(key))stats.stuck++;continue;}
       const {car,plan,freed}=release;
       for(const [other,metres] of plan)other.backing={left:metres,metres,until:t+metres/STEP_M/2+HOLD_S,freed};
@@ -43,7 +43,7 @@ export function createDeadlockRelease(){
     for(const key of now)known.add(key);
   }
   // The shortest way back, over the pairs of the ring, that gives a waiting car a clear way.
-  function choose(ring,t,{cars,bodies,buses,advance}){
+  function choose(ring,t,{cars,bodies,buses,ahead:busesAhead,advance}){
     let best=null;
     for(const {car} of ring){
       const failed=car.backedOff;
@@ -57,7 +57,7 @@ export function createDeadlockRelease(){
         for(let d=least;d<=most && !(best && d>=best.metres);d+=STEP_M){
           const back=privateBody(car,car.m-d,t);
           if(way.some(({body})=>bodyOverlap(body,back,GAP_M)>0))continue;
-          const plan=backOff(car,d,t,cars,bodies,buses);
+          const plan=backOff(car,d,t,cars,bodies,buses,busesAhead);
           if(!plan)break;
           best={car,metres:d,plan,freed:other.id};
           break;
@@ -75,8 +75,8 @@ function meets(body,self,except,bodies,buses){
   return false;
 }
 // The cars that have to back off, and how far each, for `car` to go back `metres`: itself and as much of the queue
-// behind it as stands too close. Null when something else is in the way, or the queue is too long.
-export function backOff(car,metres,t,cars,bodies,buses){
+// behind it as stands too close. Null when something else is in the way or a bus is about to be, or the queue is too long.
+export function backOff(car,metres,t,cars,bodies,buses,ahead=null){
   const plan=[];
   for(let need=metres,at=car;need>0;){
     if(plan.length===QUEUE_CARS || at.m-need<0 || at.changing || at.backing)return null;
@@ -85,7 +85,7 @@ export function backOff(car,metres,t,cars,bodies,buses){
     for(const other of cars)if(other!==at && other.lane===at.lane && other.m<at.m && !(behind?.m>other.m))behind=other;
     for(let d=STEP_M;d<=need;d+=STEP_M){
       const start=privateBody(at,at.m,t),body=privateBody(at,at.m-d,t);
-      for(const other of [...bodies.nearby(body),...buses.nearby(body)])
+      for(const other of [...bodies.nearby(body),...buses.nearby(body),...ahead?.nearby(body)??[]])
         if(other.id!==at.id && other.id!==behind?.id && bodyOverlap(body,other,GAP_M)>bodyOverlap(start,other,GAP_M))return null;
     }
     if(!behind)break;

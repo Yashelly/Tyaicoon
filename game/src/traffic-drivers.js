@@ -950,13 +950,15 @@ export function createDrivers(net,scheduled=()=>[],display=()=>[],options={}) {
           // Away from a car it already touches, never into one.
           const from=privateBody(c,c.m,t,tickBodies.take()),body=privateBody(c,m,t,tickBodies.take());
           const deeper=o=>bodyOverlap(body,o,0)>bodyOverlap(from,o,0)+1e-6;
-          if(!bodies.nearby(body).some(deeper) && !buses.nearby(body).some(deeper)){b.left-=c.m-m;c.m=m;}
+          if(!bodies.nearby(body).some(deeper) && !buses.nearby(body).some(deeper) && !spatial.intents.nearby(body).some(deeper)){b.left-=c.m-m;c.m=m;}
         }
         c.committed=false;c.pocketExit=c.pocketPermit=c.pocketSignal=null;c.relief=null;
         c.speed=0;c.braking=true;c.wait+=step;
         // It did not help: let another car of the ring try first, and go farther back the next time.
         if(t>=b.until){const at=c.backedOff?.at??c.m+b.metres-b.left;c.backedOff={t,at,reach:at-c.m,lane:c.lane};}
-        if(t>=b.until || b.left<=0 && !(history.get(b.freed)?.speed<.35))c.backing=null;
+        // A bus that comes up against it needs the car gone, not waiting.
+        const here=privateBody(c,c.m,t,tickBodies.take());
+        if(t>=b.until || buses.nearby(here).some(o=>!o.forecast && bodyOverlap(here,o,0)>0) || b.left<=0 && !(history.get(b.freed)?.speed<.35))c.backing=null;
         bodies.add(privateBody(c,c.m,t,tickBodies.take()));
         continue;
       }
@@ -1131,7 +1133,7 @@ export function createDrivers(net,scheduled=()=>[],display=()=>[],options={}) {
         if(bubbleOn)bubbleStats.fed+=cars.length-before;
       }
     }
-    if(held.size>1)deadlock.look(t,held,{cars,buses:busMovements,advance:advancePlanned});
+    if(held.size>1)deadlock.look(t,held,{cars,buses:busMovements,ahead:spatial.intents,advance:advancePlanned});
     if(recoveryOn)recoverKnots(t,yieldToBus,intentStops);
     if(releaseOn)releaseKnots(t,yieldToBus,intentStops);
     tick=t;history.clear();

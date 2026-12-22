@@ -42,8 +42,9 @@ In the car bubble:
 Every 2 s the cars that have stood for 15 s or more are searched for rings (`traffic-deadlock.js`). In a confirmed ring one car backs off at 0.5 m/s, at most 10 m, and lets another go:
 
 - only if its going back leaves the other's next 8 m clear, and only as far as that takes;
-- only into free road. Up to eight cars of the queue behind it make room too;
-- then it stands until the other has moved, 15 s at most, and the junction has to let it in again.
+- only into free road, and not where a bus or tram is about to go. Up to eight cars of the queue behind it make room too;
+- then it stands until the other has moved, 15 s at most, and the junction has to let it in again. It stops waiting at once if a bus touches it;
+- if it did not help, the next attempt goes at least 2 m farther, 10 m in all.
 
 No car drives through another, and red lights and pedestrians keep their priority: a car that waits for those is in no ring. `deadlocks` in the output counts the rings confirmed, the releases, the rings where no car could back off, and the releases by junction (the node a car was heading to).
 

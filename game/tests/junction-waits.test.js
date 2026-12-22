@@ -94,7 +94,7 @@ function knot({behind = false, wait = 20} = {}) {
   const cars = [a, b, ...(behind ? [car('behind a', 'from-west', 292.8, 'to-east')] : [])];
   const advance = c => ({...c, lane: c.next.lane, m: 0, connector: {old: c.lane, turn: c.next.turn}, next: null});
   const release = createDeadlockRelease(), held = new Map([['a', {car: a, for: ['b']}], ['b', {car: b, for: ['a']}]]);
-  return {a, b, cars, held, release, look: (t = 100, buses = collisionIndex()) => release.look(t, held, {cars, buses, advance})};
+  return {a, b, cars, held, release, look: (t = 100, buses = collisionIndex(), ahead = collisionIndex()) => release.look(t, held, {cars, buses, ahead, advance})};
 }
 
 test('of two cars that hold each other, one backs off just enough for the other to go', () => {
@@ -146,4 +146,16 @@ test('a car whose backing off did not help goes farther the next time, and not w
   car.backedOff = {t: 160, at: car.m, reach: 9, lane: car.lane};
   again.look(200, wall);
   assert.equal(car.backing, null, '10 m in all');
+});
+
+test('a car does not back off into the way of a bus that is still coming', () => {
+  // Free road behind both of them now, and a bus about to sweep over it.
+  const {cars, release, look} = knot(), ahead = collisionIndex();
+  for (const c of cars) ahead.add({...privateBody(c, c.m - 4.9, 0), id: 'coming behind ' + c.id});
+  look(100, collisionIndex(), ahead);
+  assert.ok(cars.every(c => !c.backing));
+  assert.equal(release.stats.stuck, 1);
+  // Once it has passed, the way is free.
+  look(103);
+  assert.equal(cars.filter(c => c.backing).length, 1);
 });
