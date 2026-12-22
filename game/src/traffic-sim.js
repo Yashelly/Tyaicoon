@@ -13,6 +13,7 @@ import {compileLaneSequences,laneSequenceMismatch} from './transit-lane-path-v2.
 
 import {prefetchTable,trafficTable} from './traffic-table.js';
 import {createFarDemand,decodeFarTable} from './traffic-far-demand.js';
+import {fetchPatiently} from './named-fetch.js';
 
 const loads=new Map();
 // `limits`: the device profile's traffic bounds (trafficLimits in device-profile.js, REPORT.md sections 21 and 25).
@@ -30,7 +31,7 @@ export async function loadTrafficState(scene,base,limits={},{pause}={}){
   if(!loads.has(key)){
     // Start independent downloads together. On touch devices the worker
     // parses the network once and sends back only projected lane geometry.
-    const network=fetch(url).then(async response=>{
+    const network=fetchPatiently(url).then(async response=>{
       if(!response.ok)throw Error('Could not load traffic network ('+response.status+').');
       return response.arrayBuffer();
     });
@@ -144,7 +145,7 @@ async function shippedJunctions(scene,base,limits={}){
   const ref=scene.transitJunctions;
   if(!ref || (ref.version===2 ? !limits.carBubble || !limits.transitFollow : !transitLanesWanted(limits)))return null;
   try{
-    const response=await fetch(new URL(ref.file,new URL(base,location.href)).href);
+    const response=await fetchPatiently(new URL(ref.file,new URL(base,location.href)).href);
     if(!response.ok){console.warn('Transit junctions: the file could not be loaded ('+response.status+').');return null;}
     const bytes=await response.arrayBuffer();
     if(ref.version===2 && (!ref.sha256 || await networkHash(bytes)!==ref.sha256))return null;
@@ -167,7 +168,7 @@ async function shippedSetbacks(scene,base){
   const early=setbackMismatch(scene,ref,null);
   if(early)return stale(early);
   try{
-    const response=await fetch(new URL(ref.file,new URL(base,location.href)).href);
+    const response=await fetchPatiently(new URL(ref.file,new URL(base,location.href)).href);
     if(!response.ok)return stale('the file could not be loaded ('+response.status+')');
     const file=await response.json();
     const reason=setbackMismatch(scene,ref,file);
