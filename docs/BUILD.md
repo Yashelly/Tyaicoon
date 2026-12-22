@@ -551,7 +551,20 @@ The optional `clock` object takes an ISO `date` and an IANA `timeZone`. The cent
 
 Signal heads are drawn where a city has a register of them (`traffic_controls_file`). Without one, set `"osm_signals": true` to [estimate them](../harness/osm_signals.py) from the signal-controlled junctions, stop lines and crossings mapped in OpenStreetMap. Every approach that has to stop gets a head at its right-hand kerb, and a signalled crossing gets a pair. The control is observed; the pole, its position and its direction are marked as estimates. Heads show the lane network's synthetic signal phases (`traffic`), and they are lit only while the lane simulation runs (a scene with lane sequences, or `?laneTraffic=1`). The estimated flow has no phases: it slows at a signal, and the heads stay dark. The build reports the counts as `signalInventory`. The two options exclude each other.
 
-Set `access_sites` to `true` to estimate how many cars each minor road gets from what it leads to. It needs `traffic`. The [parking stage](../harness/parking.py) reads mapped car parks and garage entrances. The [site stage](../harness/access_sites.py) groups connected access lanes, attaches the car parks and buildings they serve, and adds `accessSites` to the lane network with a `site` on each access lane. Each site has its arrivals on an average day, split by use, the rule that gave them, a status and the assumptions behind it. The build prints a summary by rule. The game does not read these values yet.
+Set `access_sites` to `true` to estimate how many cars each minor road gets from what it leads to. It needs `traffic`. The [parking stage](../harness/parking.py) reads mapped car parks and garage entrances. The [site stage](../harness/access_sites.py) groups connected access lanes, attaches the car parks and buildings they serve, and adds `accessSites` to the lane network with a `site` on each access lane. Each site has its arrivals on an average day, split by use, the rule that gave them, a status and the assumptions behind it. The build prints a summary by rule.
+
+The lane simulation of the game [reads the sites](../game/src/traffic-access.js) and turns the hourly numbers into times, the same ones after every seek or camera jump:
+
+- A departure enters at the inner end of its site. It waits up to two minutes for room.
+- An arrival is taken by the next car on the street that can legally turn in. It drives to the inner end, stops and is removed there. If no car can take it within five minutes, it is dropped, so a site on a quiet street can get fewer cars than its number.
+- No other car turns into an access road, unless the street leads nowhere else.
+- A site mapped with only an entrance or only an exit gets only arrivals or only departures, and one that no road connects to a street gets none.
+
+The device's limit on cars stays as it is. Without `access_sites`, minor roads keep one rate per road class. The estimated flow and the city traffic table do not read the sites yet. To compare a place with and without them, run:
+
+```sh
+node game/scripts/check-access-sites.mjs generated/linden-row-tiles LON,LAT --from 08:00 [--sites off]
+```
 
 Run `./city minor-roads <area>` to review them. Sites where nothing is known come first, then capped ones, then those that rest on a guess, with the busiest first in each group. Narrow the list with `--rule fallback`, `--assumption noParkingFactor` or `--way 1234`, or print every field with `--json`. Add `--hours` to `--way` to see the arrivals and departures of a working day, a Saturday and a Sunday. [Linden Row](../tests/fixtures/linden-row/area.json) is an invented district with a hotel forecourt, an office car park, a courtyard, an empty dead end, a shared garage and a supermarket to try it on:
 
