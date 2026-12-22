@@ -328,7 +328,8 @@ export function approachConflict(car,time,advance,horizon,intents,heads,escape=t
   return Infinity;
 }
 
-export function crossingClaimBlocked(path,claims,occupiedBodies=false) {
+// `by`: a list that receives the id of the vehicle whose claim blocks the path (diagnostics).
+export function crossingClaimBlocked(path,claims,occupiedBodies=false,by=null) {
   const hits=claims.hits;
   for(const {body} of path){
     for(let i=0,n=claims.query(body);i<n;i++){
@@ -338,7 +339,7 @@ export function crossingClaimBlocked(path,claims,occupiedBodies=false) {
       if(body.lane===other.lane && body.dx*other.dx+body.dz*other.dz>.86)continue;
       const depth=bodyOverlap(body,other,.02);
       const initial=occupiedBodies || other.occupied?bodyOverlap(path[0].body,other,.02):0;
-      if(depth>initial+.001)return true;
+      if(depth>initial+.001){by?.push(other.id);return true;}
     }
   }
   return false;
@@ -436,8 +437,9 @@ export function sweptBusIndex(before,after,forecast=[]) {
 
 // Keep the physical test separate from the braking forecast. A future
 // envelope spanning several lanes can prevent both drivers from leaving.
+// `by`: a list that receives the ids of the cars that shorten the step (diagnostics).
 const privateEnd=scratchBody(), privateMiddle=scratchBody(), privateTrial=scratchBody();
-export function privateAdvance(car,d,time,bodies){
+export function privateAdvance(car,d,time,bodies,by=null){
   const remaining=car.lane.length-car.m;
   // The next turn is only known after admission. Stay on the first
   // half of a short link until its outgoing connector can be evaluated.
@@ -451,6 +453,7 @@ export function privateAdvance(car,d,time,bodies){
     if(other.lane===car.lane.id)continue;
     const midHit=half && bodyOverlap(half,other,0);
     if(!midHit && !bodyOverlap(end,other,0))continue;
+    by?.push(other.id);
     let lo=0,hi=midHit?d/2:d;
     for(let j=0;j<7;j++){
       const mid=(lo+hi)/2;
