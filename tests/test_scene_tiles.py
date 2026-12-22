@@ -443,10 +443,13 @@ class VariantLook(unittest.TestCase):
 
     def test_entrances_render_independently_of_their_evidence_and_roof_plan(self):
         sources = dict(entrance_reference=dict(name="Test survey", url="https://example.org/entrances"),
+                       entrance_walk_basis="Estimated from entrance positions and nearby street edges",
+                       entrance_walk_sources=["road-1"],
                        entrance_basis=["Surveyed", "Estimated from paths and a driveway"])
         for family, field in (("panel-relief", "panel_entrances"), ("brick", "apartment_entrances")):
             with self.subTest(family=family):
-                fabric = {"family": family, "roof": "flat", field: [[-8, -6], [8, -6]]}
+                fabric = {"family": family, "roof": "flat", field: [[-8, -6], [8, -6]],
+                          "entrance_walks": [[1, 0, -4.5, 1.8, .13, "road"]]}
                 properties = dict(fabric=dict(fabric, **sources), roof_plan={"evidence": "Separate review"})
                 feature = dict(id="way/8", properties=properties)
                 render, rest = tiles.split_feature("buildings", feature)

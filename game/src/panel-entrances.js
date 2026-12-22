@@ -51,7 +51,7 @@ function obstructed(outline, sides, index, middle, dir, out, half, depth) {
 // the seams of the felt, tile and metal maps, including on vertical surfaces.
 export function panelEntrances(doors, {family, levels, seed, entranceColor, detailed, vertex, elevation,
                                       sign, sill, storey, top, outline, sides, headLimit = sill + storey * .81,
-                                      walkEndAt, ordinary = false}) {
+                                      walkEndAt, estimatedWalkAt, ordinary = false}) {
   if (!doors.length) return;
   const type = panelEntranceType(family, levels);
   const glazed = type === 'glazed', tower = type === 'tower', open = type === 'open';
@@ -66,11 +66,11 @@ export function panelEntrances(doors, {family, levels, seed, entranceColor, deta
   function paint(p, y, color) {
     vertex(p, y, 44/128, 56/128, color);
   }
-  for (const [a, b, out, index] of doors) {
+  for (const [order, [a, b, out, index, doorIndex]] of doors.entries()) {
     const middle = a.clone().lerp(b, .5);
     const dir = b.clone().sub(a).normalize();
     const terrain = elevation(middle.x, -middle.y);
-    const end = walkEndAt?.(middle.x, -middle.y, out.x, -out.y);
+    const end = walkEndAt?.(middle.x, -middle.y, out.x, -out.y) ?? estimatedWalkAt?.(doorIndex, middle, out, order);
     // A mapped footway can end above the terrain. Use its actual surface if
     // the frame and canopy still fit below the next window or balcony.
     let limit = end && ordinary ? compactApartmentHead(family, sill, storey) : headLimit;
@@ -119,13 +119,14 @@ export function panelEntrances(doors, {family, levels, seed, entranceColor, deta
     }
     if (!detailed) {
       front(0, 1.57, .09, base, head - .12, door);
+      if (paved) end.draw?.(0);
       continue;
     }
 
     const w = Math.min(half - .045, tower ? 1.42 : 1.22);
     const ground = (x, z) => {
       const p = at(x, z);
-      return elevation(p.x, -p.y);
+      return elevation(p.x, -p.y) + (paved && end.draw ? base - terrain : 0);
     };
     // Only the raised pattern has a flight. Fit it to the ground at its foot;
     // a steep crossfall or a nearby return falls back to the shorter landing.
@@ -134,8 +135,9 @@ export function panelEntrances(doors, {family, levels, seed, entranceColor, deta
     const foot = depth + .82;
     const corners = space ? [ground(-w, 0), ground(w, 0), ground(-w, depth), ground(w, depth)] : [];
     const highest = Math.max(paved ? end.peak + depth * end.slope : base, ...corners);
-    const low = space && type === 'raised' && !paved ? ground(0, foot) : base;
-    const raised = space && type === 'raised' && !paved && head - low >= 2.46 && low >= base - .22
+    const flight = space && type === 'raised' && (!paved || end.run > foot + .1);
+    const low = flight ? ground(0, foot) : base;
+    const raised = flight && head - low >= 2.46 && low >= base - .22
       && highest < low + .32 && clear(foot) && [-w, w].every(x => Math.abs(ground(x, foot) - low) <= .075
         && ground(x, depth) < low + .20 && ground(x, depth + .41) < low + .095);
     // Keep a low doorstep above the higher corner on modest longitudinal grades.
@@ -145,6 +147,9 @@ export function panelEntrances(doors, {family, levels, seed, entranceColor, deta
     // The riser extends to the original ground on either side of the path.
     const hasStep = raised || space && stepTop < head - 2.08 && stepTop - lower <= .45 + (base - terrain);
     const landing = raised ? low + .36 : hasStep ? stepTop : base;
+    // Keep the steps against the landing. Omit an estimate that would leave
+    // too little headroom under the first window or balcony.
+    if (paved) end.draw?.(raised ? foot : hasStep ? depth : 0);
 
     // The frame keeps the same centre at both detail levels. Fill the space
     // between the side walls so stair glazing cannot show through the jambs.

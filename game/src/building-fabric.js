@@ -96,7 +96,7 @@ function broadRoof(rings) {
 // entrance and balcony bands, which are under 1 m tall (REPORT.md section 21). `roofDetail` (leaf tiles, info.roofDetail,
 // fabric-roofs.js ROOF_DETAILS): a cheaper roof surface only, the walls, bands and doors stay as in the full leaf; parents ignore it.
 export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {positions: [], uvs: [], colors: []}, uvOrigin = [0, 0],
-                                       {dropBelow = 0, entranceDropBelow = dropBelow, roofGrid = 0, roofDetail = '', walkEndAt} = {}) {
+                                       {dropBelow = 0, entranceDropBelow = dropBelow, roofGrid = 0, roofDetail = '', walkEndAt, estimatedWalkAt} = {}) {
   const {positions, uvs, colors} = out;
   const start = positions.length / 3;
   const {fabric, height_m: height, floors} = feature.properties;
@@ -230,8 +230,8 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
   }
   // The generic panel balconies and the single-door fallback use the longest wall.
   const entrance = spans.filter(span => span[3]).sort((a, b) => b[2] - a[2])[0];
-  if (panels) panels.fittings(quad, elevation, spans, walkEndAt);
-  else if (apartments) apartments.fittings(walkEndAt);
+  if (panels) panels.fittings(quad, elevation, spans, walkEndAt, estimatedWalkAt);
+  else if (apartments) apartments.fittings(walkEndAt, estimatedWalkAt);
   else if (!roofGrid && entrance && entrance[2] > 4 && !['canopy', 'service'].includes(family)) {
     const [a, b, length] = entrance;
     const direction = b.clone().sub(a).normalize();

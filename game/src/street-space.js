@@ -3,6 +3,7 @@ import {curbFrame, drawStop, stopGeometry, stopMaterial} from './transport-stops
 import {surface, streetTexture} from './terrain-palette.js';
 import {entryIndexAt} from './feature-ranges.js';
 import {clearedStreet} from './snow.js';
+import {courtyardGround, entranceWalksFor} from './entrance-walks.js';
 
 import overlays from '../../configs/terrain/overlays.json' with {type: 'json'};
 
@@ -268,7 +269,7 @@ function unpavedSurface(parts) {
 // points that stay (thinKeep); a kerb run is then one strip from one gap to the next instead of 4 m pieces. Ignored
 // where dropBelow is set (parents).
 export function computeStreetSpace(features, project, elevation, roadDecks = new Map(),
-  {uvOrigin = [0, 0], dropBelow = 0, stripTolerance = 0, mergeUnpaved = false, collectWalkEnds = false} = {}) {
+  {uvOrigin = [0, 0], dropBelow = 0, stripTolerance = 0, mergeUnpaved = false, collectWalkEnds = false, vergeVertices = null} = {}) {
   const tolerance = !dropBelow && stripTolerance > 0 ? stripTolerance : 0;
   const stats = {};
   const batches = new Map(),
@@ -876,18 +877,37 @@ export function computeStreetSpace(features, project, elevation, roadDecks = new
     }
   }
   const surfaces = [];
+  // Hold just the pavement batch until the actual doors and steps have been
+  // placed. These local connections never enter the street or paving indices.
+  const courtyards = [];
+  let pavement;
+  function packSurface(kind, batch) {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(batch.pos, 3));
+    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(batch.uv, 2));
+    geometry.computeVertexNormals();
+    geometry.computeBoundingSphere();
+    return {kind, geometry, features: batch.features, ends: batch.ends};
+  }
+  function finishWalks() {
+    for (const profiles of courtyards) courtyardGround(profiles, elevation, vergeVertices);
+    const batch = batches.get('pavement');
+    if (!batch) return false;
+    const complete = packSurface('pavement', batch);
+    if (pavement) Object.assign(pavement, complete);
+    else surfaces.push(complete);
+    return !pavement;
+  }
   const unpaved = mergeUnpaved ? [...batches].filter(([kind]) => unpavedKinds.has(kind)) : [];
   for (const [kind, batch] of batches) {
     if (unpaved.length > 1 && unpavedKinds.has(kind)) {
       if (kind === unpaved[0][0]) surfaces.push(unpavedSurface(unpaved));
       continue;
     }
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(batch.pos, 3));
-    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(batch.uv, 2));
-    geometry.computeVertexNormals();
-    geometry.computeBoundingSphere();
-    surfaces.push({kind, geometry, features: batch.features, ends: batch.ends});
+    if (vergeVertices && kind === 'pavement') {
+      pavement = {kind};
+      surfaces.push(pavement);
+    } else surfaces.push(packSurface(kind, batch));
   }
   const furniture = [];
   for (const [kind, batch] of instances) {
@@ -898,7 +918,12 @@ export function computeStreetSpace(features, project, elevation, roadDecks = new
   const pavingAt = (x, z, margin = 0.15) => nearby(paving, x, z).find(
     ({from, to, radius}) => distanceTo(from, to, x, z) < radius - margin,
   );
-  return {surfaces, furniture, stats, stopFrames, pavingAt, walkEndAt: walkEnds ? walkEndAt : undefined};
+  const result = {surfaces, furniture, stats, stopFrames, pavingAt, walkEndAt: walkEnds ? walkEndAt : undefined};
+  if (vergeVertices) {
+    result.walkFor = feature => entranceWalksFor(feature, elevation, base, face, courtyards);
+    result.finishWalks = finishWalks;
+  }
+  return result;
 }
 
 // Make part: one mesh per surface kind and one instanced mesh per furniture kind, in compute order.
