@@ -481,6 +481,15 @@ export async function loadMassing({manifest, baseUrl, override, frame: sceneFram
   }
 
   let lastCovered = false, leafSignature = '', dirtySelection = true, drawnSet = new Set(), lastSelection = null;
+  // During movement every selection retires expired resources. Once the view
+  // settles, wake just once at the last remaining deadline to batch the rest.
+  let releaseBy = 0;
+  function expired(slot, now) {
+    const deadline = slot.lastUsed + RELEASE_MS;
+    if (now >= deadline) return true;
+    releaseBy = Math.max(releaseBy, deadline);
+    return false;
+  }
   const eye = new THREE.Vector3();
   let scanning = false;
   function updateLeaves() {
@@ -545,7 +554,8 @@ export async function loadMassing({manifest, baseUrl, override, frame: sceneFram
     if (!backdrop) setBackdrop(lastCovered);  // the backdrop may arrive after the last selection
     findGround();
     if (arrival) arrivalFrame(now);
-    if (!leavesChanged && !dirtySelection && signature === lastSelection) return;
+    if (!leavesChanged && !dirtySelection && signature === lastSelection && (!releaseBy || now < releaseBy)) return;
+    releaseBy = 0;
     lastSelection = signature;
     dirtySelection = false;
     let covered = true;
@@ -583,7 +593,7 @@ export async function loadMassing({manifest, baseUrl, override, frame: sceneFram
         if (visible) slot.gpuFreed = false;  // three.js uploads it again when drawn
         const wanted = layer === level || (layer === 'landmarks' && landmarks) || (layer === 'canopy' && canopyOn);
         if (visible || wanted) slot.lastUsed = now;
-        if (!keep || (!visible && !wanted && now - (slot.lastUsed ?? now) > RELEASE_MS)) release(chunk, layer);
+        if (!keep || (!visible && !wanted && expired(slot, now))) release(chunk, layer);
       }
     }
     mergeFar(now);
@@ -642,6 +652,13 @@ export async function loadMassing({manifest, baseUrl, override, frame: sceneFram
   }
   // True while a house is arriving, and (c) every ghostFrameMs while ghosts wait, so the drift moves on demand too.
   function animating() {
+    // The viewer may skip drawing the city while another scene is open.
+    // Consume this wake now and let the next city frame recheck visibility.
+    if (releaseBy && performance.now() >= releaseBy) {
+      releaseBy = 0;
+      dirtySelection = true;
+      return true;
+    }
     if (!arrival) return false;
     if (introGate) return true;
     const now = performance.now();
@@ -682,7 +699,7 @@ export async function loadMassing({manifest, baseUrl, override, frame: sceneFram
         if (slot) {
           slot.mesh.visible = use;
           if (use) slot.lastUsed = now;
-          else if (now - slot.lastUsed > RELEASE_MS) dropMerged(block, kind);
+          else if (expired(slot, now)) dropMerged(block, kind);
         }
         // Members drawn by the block keep their arrays (to rebuild it) but free their GPU buffers until shown again,
         // so a chunk's geometry is on the GPU once, in its own mesh or in its block.
@@ -772,6 +789,7 @@ export async function loadMassing({manifest, baseUrl, override, frame: sceneFram
     mergeTimings: () => mergeTimings.slice(),
     chunk: key => byKey.get(key),
     dispose() {
+      releaseBy = 0;
       openingBlocks = null;
       for (const chunk of chunks) for (const layer of Object.keys(chunk.layers)) release(chunk, layer);
       for (const block of blocks.values()) for (const kind of Object.keys(block.kinds)) dropMerged(block, kind);

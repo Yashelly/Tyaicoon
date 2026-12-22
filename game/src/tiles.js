@@ -512,7 +512,7 @@ export function createTileManager(options) {
   // unloadFactor: a tile neither wanted nor drawn farther than this times the load radius is unloaded at once.
   const unloadFactor = options.unloadFactor ?? 1.3;
   // idleUnloadMs: a built tile neither wanted nor drawn for this long is unloaded even under the budget
-  // (device profile; Infinity keeps it until the budget or the distance unloads it). A desktop turn can
+  // (device profile; Infinity leaves it to budget, distance and any idle reserve). A desktop turn can
   // leave a tile behind before its upload finishes. Keep that work for a return turn when there is room.
   const idleUnloadMs = options.idleUnloadMs ?? Infinity;
   let nextReleaseAt = Infinity;
@@ -538,6 +538,12 @@ export function createTileManager(options) {
   // builder.buildParent from their leaves' files. `hlod: false` keeps the flat Phase 2 wanted set.
   const tree = !single && options.hlod !== false && builder.buildParent ? buildQuadtree(manifest.tiles ?? []) : null;
   const cacheTurns = Boolean(tree && keepRecentSelections && ceilingBytes === Infinity && !options.ordered);
+  // Keep the full turn cache while navigating. Once the view has been
+  // stationary for 20 s, retain at most an eighth of the budget off screen.
+  const trimAtRest = tree && ceilingBytes === Infinity && idleUnloadMs === Infinity &&
+    !options.ordered && !options.panRelease && (options.trimAtRest ?? keepRecentSelections);
+  const restMs = 20000;
+  let lastMotion = -Infinity, nextTrim = 0, focusY, lastAspect, lastHeight;
   if (tree) {
     for (const node of tree.values()) {
       if (!node.level) {
@@ -579,6 +585,10 @@ export function createTileManager(options) {
   let tick = 0;
   let waiters = [];
   let pinned = new Set();
+  function pin(keys) {
+    if (trimAtRest && pinned.size) nextReleaseAt = Math.min(nextReleaseAt, clock());
+    pinned = new Set(keys);
+  }
   let lastLoadRadius = Infinity;
   let lastEye = new THREE.Vector3();
   const stats = {fetched: 0, built: 0, rebuilt: 0, rebuiltBytes: 0, preparedReturns: 0, rawHits: 0, rawEvicted: 0, cancelled: 0, evicted: 0, failed: 0, retried: 0, peakBytes: 0,
@@ -1233,6 +1243,7 @@ export function createTileManager(options) {
     // Recheck after pump: it may have used the space just freed.
     nextReleaseAt = fadeDue;
     if (!candidates.length) return;
+    if (trimAtRest) trimHidden(candidates, now);
     const waiting = heldBack(), bytes = totalBytes(), over = bytes > budgetBytes;
     const protect = keepRecentSelections && bytes <= turnBudget();
     for (const record of candidates) {
@@ -1250,6 +1261,39 @@ export function createTileManager(options) {
         over ? Math.max(protection, graceMs + 1) : Infinity);
       if (Number.isFinite(keep)) nextReleaseAt = Math.min(nextReleaseAt, record.lastWantedAt + keep);
     }
+  }
+  // A small pan at street level is more likely to reveal a neighbouring
+  // street than a distant overview. Keep the closest ready alternatives.
+  function trimHidden(candidates, now) {
+    let spare = budgetBytes / 8;
+    const due = Math.max(lastMotion + restMs, nextTrim);
+    let victim, farthest = -1;
+    for (const r of candidates) {
+      if (r.state !== 'built' || !r.prepared || !r.everShown) continue;
+      spare -= r.bytes;
+      if (now < due || r.fadingOn) continue;
+      // Use the far corner so a large parent spanning the target does
+      // not displace its much smaller neighbours just by sharing a centre.
+      const [x0, z0, x1, z1] = r.square;
+      const distance = Math.max(focusX - x0, x1 - focusX) ** 2 + Math.max(focusZ - z0, z1 - focusZ) ** 2;
+      if (distance > farthest || (distance === farthest && r.lastWantedAt < victim.lastWantedAt)) {
+        farthest = distance;
+        victim = r;
+      }
+    }
+    if (spare >= 0) return;
+    if (now < due) {
+      nextReleaseAt = Math.min(nextReleaseAt, due);
+      return;
+    }
+    // Disposing a whole district at once would stall the first input
+    // after a pause. Retry if all the remaining tiles are fading out.
+    if (victim) {
+      spare += victim.bytes;
+      unload(victim);
+    }
+    nextTrim = now + 100;
+    if (spare < 0) nextReleaseAt = Math.min(nextReleaseAt, nextTrim);
   }
   function idleTime(record) {
     if (!tree || record.everShown) return idleUnloadMs;
@@ -1417,6 +1461,14 @@ export function createTileManager(options) {
   function update(camera, target, loadRadius, goal = null) {
     tick++;
     const now = clock();
+    if (trimAtRest && (!lastEye.equals(camera.position) || loadRadius !== lastLoadRadius ||
+        target.x !== focusX || target.y !== focusY || target.z !== focusZ || goal !== lastGoal ||
+        camera.aspect !== lastAspect || camera.userData.viewportHeight !== lastHeight)) {
+      lastMotion = now;
+      focusY = target.y;
+      lastAspect = camera.aspect;
+      lastHeight = camera.userData.viewportHeight;
+    }
     lastLoadRadius = loadRadius;
     lastEye.copy(camera.position);
     const distance = tree ? camera.position.distanceTo(target) : 0;
@@ -1857,8 +1909,8 @@ export function createTileManager(options) {
     nearReady: () => waitFor(nearSettled),
     // null when every record of `keys` is settled now; otherwise a promise for when each is.
     // As with ready(), idle tiles at the memory ceiling cannot hold up an opening terrain snapshot.
-    pin(keys) { pinned = new Set(keys); },
-    unpin() { pinned = new Set(); },
+    pin,
+    unpin: () => pin([]),
     // `any`: one of them built is enough; one that failed is not, since a viewer would then open on nothing.
     whenBuilt(keys, {any = false} = {}) {
       const test = () => {
@@ -2247,7 +2299,7 @@ export function canReuseUpload(record, now, grant, frameTime, lastMove) {
 }
 
 // onLimited (createTileManager), workers (pool size; 0 builds inline).
-export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingBytes, idleUnloadMs, graceMs, unloadFactor, maxParentLevel, maxParentBuilds, maxHeavyBuilds, maxReachLeaves, reachManaged, heavyBuildBytes, startAllowanceBytes, ceilingMode, minShowMs, releaseStandIns, countFirstWave, ownCostParents, parentCost, prefetchHeldParents, keepPostedMerges, keepRecentSelections, panRelease, rawCacheBytes, recycleParentWorkers = false, recycleEvery = 0, onLimited, onEvent, workers, ordered = false}) {
+export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingBytes, idleUnloadMs, graceMs, unloadFactor, maxParentLevel, maxParentBuilds, maxHeavyBuilds, maxReachLeaves, reachManaged, heavyBuildBytes, startAllowanceBytes, ceilingMode, minShowMs, releaseStandIns, countFirstWave, ownCostParents, parentCost, prefetchHeldParents, keepPostedMerges, keepRecentSelections, trimAtRest, panRelease, rawCacheBytes, recycleParentWorkers = false, recycleEvery = 0, onLimited, onEvent, workers, ordered = false}) {
   const frame = sceneFrame(manifest);
   const root = new TileRoot();
   root.name = 'Tiles';
@@ -2352,7 +2404,7 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
     if (!live()) return;
     if (timings) Object.assign(timings, {slices, uploadWait, compileMs: performance.now() - compileStart});
   }
-  const manager = createTileManager({manifest, baseUrl, builder, parent: root, budgetBytes, ceilingBytes, idleUnloadMs, graceMs, unloadFactor, maxParentLevel, maxParentBuilds, maxHeavyBuilds, maxReachLeaves, reachManaged, heavyBuildBytes, startAllowanceBytes, ceilingMode, minShowMs, releaseStandIns, countFirstWave, ownCostParents, parentCost, prefetchHeldParents, keepPostedMerges, keepRecentSelections, panRelease, rawCacheBytes, onLimited, onEvent, frame, ordered,
+  const manager = createTileManager({manifest, baseUrl, builder, parent: root, budgetBytes, ceilingBytes, idleUnloadMs, graceMs, unloadFactor, maxParentLevel, maxParentBuilds, maxHeavyBuilds, maxReachLeaves, reachManaged, heavyBuildBytes, startAllowanceBytes, ceilingMode, minShowMs, releaseStandIns, countFirstWave, ownCostParents, parentCost, prefetchHeldParents, keepPostedMerges, keepRecentSelections, trimAtRest, panRelease, rawCacheBytes, onLimited, onEvent, frame, ordered,
     predictOverview: desktopPacing,
     shared: () => new Set([...shared.owned(), ...advertising.owned(), ...signs.owned()]), prepare,
     instant: unseen,

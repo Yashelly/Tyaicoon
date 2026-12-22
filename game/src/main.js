@@ -3118,6 +3118,8 @@ async function openTiles(data, baseUrl, scene, primeView = () => null, onStreami
     prefetchHeldParents: params.get('prefetchHeld') === '1',
     keepPostedMerges: params.get('keepMerges') !== '0',
     panRelease: profile.leanTiles && params.get('panRelease') !== '0',
+    // Retire idle geometry even in browsers that omit navigator.deviceMemory.
+    trimAtRest: !surveyMode && params.get('keepRecent') !== '0',
     // Keep a longer reversal buffer for prepared nearby tiles on desktops
     // with memory to spare. The cache still yields under pressure.
     keepRecentSelections: params.get('keepRecent') !== '0' && (profile.leanTiles ||

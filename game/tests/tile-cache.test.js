@@ -110,6 +110,133 @@ test('independent desktop GPU and heap budgets protect complementary tiles and r
   manager.dispose();
 });
 
+// Each close-up shows one leaf. Keep the others in range to isolate
+// memory pressure and the idle wake from distance-based eviction.
+function street(t, options = {}) {
+  const tiles = [0,1,2,3].map(column => ({column, row: 0, file: column + '.json'}));
+  const manifest = {version: 3, kind: 'city-tiles', origin: [0,0], bbox: [-.01,-.01,.01,.01], tile_size_m: 500, tiles};
+  let now = 0;
+  const {manager, move} = fixture({manifest, now: () => now, unloadFactor: 100, budgetBytes: 4000,
+    builder: {
+      async build() { return {group: new THREE.Group(), bytes: 900}; },
+      buildParent() { throw new Error('unexpected parent'); },
+    }, ...options});
+  t.after(() => manager.dispose());
+  const view = async (column, ms) => {
+    now = ms;
+    await move(250 + column * 500, ms);
+    manager.tickFades(ms + 500);
+  };
+  const due = ms => { now = ms; return manager.releaseDue(); };
+  const keys = () => manager.loaded().map(r => r.column).sort();
+  return {manager, view, due, keys};
+}
+
+test('a rest starts at the last camera move and releases only one spare tile per wake', async t => {
+  const {manager, view, due, keys} = street(t);
+  await view(0, 0);
+  await view(1, 90000);
+  await view(2, 98000);
+  await view(2, 110000);
+  assert.deepEqual(keys(), [0,1,2]);
+  assert.equal(due(117999), false);
+  assert.equal(due(118000), true);
+  await view(2, 118000);
+  assert.deepEqual(keys(), [1,2]);
+  assert.equal(due(118099), false);
+  assert.equal(due(118100), true);
+  await view(2, 118100);
+  assert.deepEqual(keys(), [2]);
+  assert.equal(due(250000), false);
+  assert.equal(manager.records.get('2,0').displayed, true);
+});
+
+test('pinning a hidden tile postpones trimming until it is released', async t => {
+  const {manager, view, due, keys} = street(t);
+  await view(0, 0);
+  manager.pin(['0,0']);
+  await view(1, 1000);
+  await view(1, 31000);
+  assert.deepEqual(keys(), [0,1]);
+  assert.equal(due(32000), false);
+  manager.unpin();
+  assert.equal(due(32000), true);
+  await view(1, 32000);
+  assert.deepEqual(keys(), [1]);
+});
+
+test('a small spare fits the idle reserve and other cache policies keep their original idle rules', async t => {
+  for (const options of [{budgetBytes: 8000}, {ordered: true}, {ceilingBytes: 5000}, {keepRecentSelections: false},
+    {trimAtRest: false}, {trimAtRest: true, idleUnloadMs: 120000}, {trimAtRest: true, panRelease: true}]) {
+    const {view, due, keys} = street(t, options);
+    await view(0, 0);
+    await view(1, 500);
+    await view(1, 30500);
+    assert.deepEqual(keys(), [0,1]);
+    assert.equal(due(90000), false);
+  }
+});
+
+test('idle trimming works independently of the desktop turn cache on browsers without a RAM signal', async t => {
+  const {view, due, keys} = street(t, {keepRecentSelections: false, trimAtRest: true});
+  await view(0, 0);
+  await view(1, 1000);
+  assert.deepEqual(keys(), [0,1]);
+  assert.equal(due(20999), false);
+  assert.equal(due(21000), true);
+  await view(1, 21000);
+  assert.deepEqual(keys(), [1]);
+});
+
+test('the idle reserve keeps a neighbouring street over a more recent distant one', async t => {
+  const {manager, view, due, keys} = street(t, {budgetBytes: 8000});
+  await view(1, 0);
+  const group = manager.records.get('1,0').result.group;
+  await view(3, 1000);
+  await view(0, 2000);
+  assert.equal(due(22000), true);
+  await view(0, 22000);
+  assert.deepEqual(keys(), [0,1]);
+  assert.equal(due(60000), false);
+  await view(1, 61000);
+  assert.equal(manager.records.get('1,0').result.group, group);
+  assert.equal(manager.stats().rebuilt, 0);
+  assert.equal(manager.stats().preparedReturns, 1);
+});
+
+test('resuming a pan cancels the next idle release and reuses the hidden tile', async t => {
+  const {manager, view, due, keys} = street(t);
+  await view(0, 0);
+  await view(1, 1000);
+  await view(2, 2000);
+  await view(2, 22000);
+  assert.deepEqual(keys(), [1,2]);
+  await view(1, 22050);
+  assert.equal(due(22100), false);
+  assert.equal(manager.stats().preparedReturns, 1);
+  assert.equal(due(42050), true);
+});
+
+test('a late fade cannot swallow the last idle release wake', async t => {
+  const {manager, view, due, keys} = street(t);
+  await view(0, 0);
+  const old = globalThis.__hlodFadeSeconds;
+  t.after(() => {
+    if (old === undefined) delete globalThis.__hlodFadeSeconds;
+    else globalThis.__hlodFadeSeconds = old;
+  });
+  globalThis.__hlodFadeSeconds = 21;
+  await view(1, 1000);
+  assert.equal(manager.records.get('0,0').fadingOn, true);
+  await view(1, 21000);
+  assert.deepEqual(keys(), [0,1]);
+  assert.equal(due(21100), true);
+  manager.tickFades(22000);
+  await view(1, 22100);
+  assert.deepEqual(keys(), [1]);
+  assert.equal(due(22200), false);
+});
+
 test('a long move, a finite ceiling, deterministic captures and disabled retention release distant tiles immediately', async () => {
   for (const options of [{}, {ceilingBytes: 100000}, {ordered: true}, {keepRecentSelections: false}]) {
     const {manager, move, left} = fixture(options);
