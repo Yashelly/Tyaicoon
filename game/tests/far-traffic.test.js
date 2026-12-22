@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {PerspectiveCamera, Scene} from 'three';
+import {AdditiveBlending, LineBasicMaterial, MeshBasicMaterial, PerspectiveCamera, Scene, WebGPUCoordinateSystem} from 'three';
 import {linkModel, vehicleAt, pieceWindow, createFarTraffic} from '../src/far-traffic.js';
 
 // A one-link table: 2 lanes, 50 km/h. hour → [speed ratio 0..1, queue 0..1, density veh/lane-km, class].
@@ -121,7 +121,7 @@ test('far window caps work and revisits a cell with stable identities',()=>{
 
 // Three one-piece links in the same grid cell, including a high bridge. Keep
 // the camera target fixed to exercise the draw window independently of bind().
-async function farScene(t) {
+async function farScene(t, options = {}) {
   const segments = [[235,280], [252,420], [50,75]];
   const count = segments.length;
   const header = JSON.stringify({fields:['speedRatio','queue','density','congestion']});
@@ -155,7 +155,7 @@ async function farScene(t) {
   let radius = 380;
   const traffic = await createFarTraffic({manifest:{table:{file:'table'},lines:{file:'lines'}},
     scene:new Scene(),baseUrl:'/',project:()=>[0,0],lift:0,elevation:x=>x<100?450:0,
-    target:()=>({x:0,z:0}),nearMetres:()=>radius});
+    target:()=>({x:0,z:0}),nearMetres:()=>radius,...options});
   t.after(() => traffic.dispose());
   const frame = (near=380,height=900) => {
     radius = near;
@@ -225,6 +225,116 @@ test('distant segments outside the camera return on a turn, including high decks
   camera.lookAt(0,1,0);
   frame(100);
   assert.deepEqual(slots(),[2]);
+});
+
+test('far draw uploads only active prefixes and keeps pending writes through a suffix removal', async t => {
+  const {camera, frame, slots, dashes, linesMesh} = await farScene(t);
+  const {p0, p1, piece} = dashes.geometry.attributes;
+  const {position, piece: tintPiece, along} = linesMesh.geometry.attributes;
+  const attributes = [p0, p1, piece, position, tintPiece, along];
+  const ranges = () => attributes.map(a => a.updateRanges.map(r => [r.start, r.count]));
+  const versions = () => attributes.map(a => a.version);
+  const texture = dashes.material.uniforms.linkData.value;
+  frame(100);
+  assert.deepEqual(slots(),[0,1,2]);
+  const allRanges = ranges(), before = versions(), initialTexture = texture.version;
+  camera.fov = 30;
+  camera.lookAt(1,0,0);
+  camera.updateProjectionMatrix();
+  assert.ok(frame(100));
+  assert.deepEqual(slots(),[0,1]);
+  assert.deepEqual(versions(),before);
+  assert.deepEqual(ranges(),allRanges);
+  assert.equal(texture.version,initialTexture);
+  camera.lookAt(0,1,0);
+  assert.ok(frame(100));
+  assert.deepEqual(slots(),[2]);
+  assert.deepEqual(ranges(),[3,3,3,6,6,2].map(n => [[0,n]]));
+  assert.deepEqual(versions(),before.map(n => n+1));
+  camera.lookAt(-1,-1,0);
+  frame(100);
+  assert.deepEqual(slots(),[]);
+  assert.deepEqual(versions(),before.map(n => n+1));
+  camera.lookAt(0,1,0);
+  frame(100);
+  assert.deepEqual(slots(),[2]);
+  assert.deepEqual(versions(),before.map(n => n+2));
+});
+
+test('custom materials receive the same traffic state with CPU selection', async t => {
+  const dash = new MeshBasicMaterial(), tint = new LineBasicMaterial();
+  let state;
+  const {camera, traffic, frame, slots, dashes, linesMesh} = await farScene(t, {
+    depthTest: false,
+    createMaterials(uniforms, inputs) {
+      state = uniforms;
+      assert.equal(inputs, undefined);
+      return {dash,tint};
+    },
+  });
+  assert.equal(dashes.material, dash);
+  assert.equal(linesMesh.material, tint);
+  assert.equal(dash.depthTest, false);
+  assert.equal(tint.depthTest, false);
+  frame();
+  assert.deepEqual(slots(), [1,2]);
+  assert.equal(state.nearStart.value, 380);
+  assert.equal(state.night.value, 0);
+  traffic.frame(camera,3600.125,{y:-1},900,200);
+  assert.equal(state.dt.value, 0.125);
+  assert.equal(state.night.value, 1);
+  assert.equal(dash.blending, AdditiveBlending);
+});
+
+test('device selection reuses the camera margin and keeps the bounded window ready without readback', async t => {
+  let state;
+  const centre = {x:0,z:0};
+  const selection = {inputs:{}, bind:t.mock.fn(), update:t.mock.fn(), dispose:t.mock.fn()};
+  const {camera, traffic, frame, dashes, linesMesh} = await farScene(t, {
+    target: () => centre,
+    createSelection({quad,lineGeometry,capacity,slots}) {
+      assert.equal(capacity,3);
+      assert.equal(slots,16);
+      quad.instanceCount = capacity;
+      lineGeometry.setDrawRange(0,2*capacity);
+      return selection;
+    },
+    createMaterials(uniforms, inputs) {
+      assert.equal(inputs, selection.inputs);
+      state = uniforms;
+      return {dash:new MeshBasicMaterial(), tint:new LineBasicMaterial()};
+    },
+  });
+  t.after(() => assert.equal(selection.dispose.mock.callCount(),1));
+  camera.coordinateSystem = WebGPUCoordinateSystem;
+  camera.updateProjectionMatrix();
+  assert.ok(frame());
+  const {ids,endpoints,linkSlots} = selection.bind.mock.calls[0].arguments[0];
+  assert.deepEqual(ids, [0,1,2]);
+  assert.deepEqual([...linkSlots], [[0,0],[1,1],[2,2]]);
+  assert.deepEqual([...endpoints.slice(12,18)], [50,450,0,75,450,0]);
+  const {eye,planes,cutoff,margin,turn} = selection.update.mock.calls[0].arguments[0];
+  assert.equal(eye, camera.position);
+  assert.ok(Math.abs(planes[5].constant + camera.near) < 1e-6);
+  assert.equal(cutoff, (380 - 2.5 - 1 - margin) ** 2);
+  assert.equal(traffic.stats().instances, null);
+  assert.equal(traffic.stats().activeLinks, 3);
+  const texture = state.linkData.value, version = texture.version;
+  assert.ok(texture.image.data[1] > 0);
+  camera.rotateY(turn / 2);
+  assert.equal(frame(), false);
+  camera.rotateY(turn);
+  assert.ok(frame());
+  assert.equal(selection.bind.mock.callCount(), 1);
+  assert.equal(selection.update.mock.callCount(), 2);
+  assert.equal(texture.version, version);
+  assert.equal(dashes.geometry.attributes.p0.version, 0);
+  assert.equal(linesMesh.geometry.attributes.position.version, 0);
+  centre.x = 100000;
+  assert.ok(frame());
+  assert.deepEqual(selection.bind.mock.calls[1].arguments[0].ids, []);
+  assert.equal(selection.update.mock.callCount(), 3);
+  assert.equal(traffic.stats().activeLinks, 0);
 });
 
 test('traffic table uses one transfer and yields independent simulator and renderer buffers', async () => {

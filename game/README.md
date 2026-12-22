@@ -153,6 +153,29 @@ On the desktop profile the main thread builds the lane network itself (the traff
 
 At city scale, [estimate trip origins and destinations](../docs/MUNICIPAL.md#where-trips-start-and-end) for the distant traffic layer. For another city, follow [fleet research](../docs/FIELDWORK.md#5-research-the-vehicles) before assigning models. If there are no dependable counts, label the traffic scenario as an estimate. Without schedule data leave scheduled service off.
 
+### Compare distant traffic renderers
+
+The [traffic lab](traffic-lab.html) is a separate development page. The ordinary city viewer still uses its existing WebGL renderer. The lab draws the traffic of a packaged city against the nearest four available level-two districts, using flat colours for depth and occlusion checks. It requires a tile directory containing `scene.json`, its `farTraffic` inputs and any referenced district files. Use the same local build of the viewer and the district data.
+
+Run from the repository root with Node 24 and the game dependencies installed.
+
+```sh
+node game/scripts/serve-traffic-lab.mjs /path/to/generated/city-tiles
+```
+
+Open [the comparison](http://127.0.0.1:5173/traffic-lab.html) in a browser. Use `?at=longitude,latitude` to choose a busy centre or `?bare` to inspect traffic alone. Drag to orbit and use the wheel to zoom. Pause, change lighting or switch renderers with Apply. The page carries the view and time across restarts. It does not write game settings.
+
+| Mode | Shaders | Visible segments |
+| --- | --- | --- |
+| Original WebGL 2 | Existing GLSL | CPU |
+| TSL · WebGL 2 | Shared graph compiled for WebGL 2 | CPU |
+| TSL · WebGPU | Same graph compiled for WebGPU | CPU |
+| TSL · WebGPU + compute | Same graph reading GPU buffers | GPU with indirect draw counts |
+
+Automatic uses the available Three.js backend with CPU selection in this lab. The status shows the running backend. If the device is lost, the page tries the original WebGL renderer once. The compute path keeps the full bounded road window current so newly visible links need no per-frame readback. The extra link updates can outweigh the cost of visibility checks.
+
+With the server running, use `node game/scripts/check-traffic-renderers.mjs` on a machine with WebGPU and Chrome. An optional first argument sets the comparison URL. The check compares traffic alone against the background on each backend, tests empty and reloaded windows and compares ordered GPU results with the CPU selector. It also exercises missing WebGPU and device loss. Only the test reads results back from the GPU. Use a full city run to measure camera performance.
+
 ## Measure performance
 
 Without a `perf` parameter the page runs no instruments and renders exactly as before. All of these are opt-in:
