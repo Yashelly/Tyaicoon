@@ -2,8 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {continuousService} from '../src/transit-service.js';
 import {liveTransit} from '../src/transit-live.js';
-import {createTransitLookup,serviceTimeText} from '../src/hud/transit-lookup.js';
+import {byRoute,createTransitLookup,serviceTimeText} from '../src/hud/transit-lookup.js';
 import {buildDetails} from '../src/hud/details-kinds.js';
+
+test('trip menus and stop boards share numeric route order, including suffixes', () => {
+  const routes = ['10', '2G', 3, '2', '12G', '1G'];
+  assert.deepEqual(routes.sort(byRoute), ['1G', '2', '2G', 3, '10', '12G']);
+  assert.equal(byRoute('02', '2'), 0);
+});
 
 const current=['day','2','bus','Bay',0,[0,0,87000,87000],0];
 const previous=['previous-day:night','2','bus','Bay',0,[-300,-300,900,900],'previous-day:0'];

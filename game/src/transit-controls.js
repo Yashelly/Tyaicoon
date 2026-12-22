@@ -1,4 +1,4 @@
-import {serviceTimeText} from './hud/transit-lookup.js';
+import {byRoute,serviceTimeText} from './hud/transit-lookup.js';
 import {selectBody} from './transit-service.js';
 
 export function transitControls(index, reference, clock, openStreet, stateAt=index.state) {
@@ -33,7 +33,7 @@ export function transitControls(index, reference, clock, openStreet, stateAt=ind
     const options = [new Option('Select a vehicle','')];
     const trips = [...active];
     if (selected && !active.includes(index.byId.get(selected)) && index.byId.has(selected)) trips.push(index.byId.get(selected));
-    trips.sort((a,b)=>a[1].localeCompare(b[1],'en',{numeric:true}) || a[5][0]-b[5][0]);
+    trips.sort((a,b)=>byRoute(a[1],b[1]) || a[5][0]-b[5][0]);
     for (const [id,route,mode,dest,,times] of trips) {
       const start = formatTime(times[0]);
       options.push(new Option(route+' · '+dest+' · '+start+' · '+mode,id));

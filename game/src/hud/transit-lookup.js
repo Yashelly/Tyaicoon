@@ -10,7 +10,9 @@ export const metresBetween = (lon0, lat0, lon1, lat1) => Math.hypot((lon1 - lon0
 export const departureTime = d => d.cancelled ? `${d.time} cancelled` : d.expected == null ? d.time :
   d.expected === d.time ? `${d.time} (live)` : `${d.expected} (live, sched. ${d.time})`;
 export const clockText = seconds => { const s = Math.floor(((seconds % 86400) + 86400) % 86400 / 60); return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
-const byRoute = (a, b) => String(a).localeCompare(String(b), 'en', {numeric: true});
+// Reuse the same numeric order for stop boards and the city-wide trip menu.
+// Constructing a collator for each comparison stalls the first roster update.
+export const byRoute = new Intl.Collator('en', {numeric: true}).compare;
 
 // A dated feed can cross a DST boundary. Convert the actual instant of each
 // departure, including previous-day negative offsets, into local civil time.
