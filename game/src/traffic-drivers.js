@@ -3,7 +3,7 @@ import {clamp,fraction,stopInset,sampleLane} from './traffic-network.js';
 import {trafficBody} from './road-flow.js';
 import {prepareTripRoutes,tripOptions} from './traffic-demand.js';
 import {receivingSpace} from './traffic-queues.js';
-import {approachConflict,bodyOverlap,clearAdvance,privateAdvance,collisionIndex,connectorExit,crossingClaimBlocked,junctionBlocked,junctionBodies,junctionMovement,longitudinalObstacle,movementSweep,privateBody,scheduledBodies,scratchBody,bodyArena,sweptBusIndex} from './traffic-collisions.js';
+import {approachConflict,bodyOverlap,clearAdvance,privateAdvance,clearOfMovements,collisionIndex,connectorExit,crossingClaimBlocked,junctionBlocked,junctionBodies,junctionMovement,longitudinalObstacle,movementSweep,privateBody,scheduledBodies,scratchBody,bodyArena,sweptBusIndex} from './traffic-collisions.js';
 
 const intentStart=scratchBody();
 import {createTransitMotion} from './traffic-transit-motion.js';
@@ -28,6 +28,9 @@ export const CAR_FIELDS=11, TRANSIT_FIELDS=9;
 export const CHECKPOINT_CAR_BYTES=900;
 const standstill=1.6;
 const busYieldSetback=2.6;
+// A committed car that waits inside the junction keeps its way through claimed for this long. After that it claims only
+// the ground it stands on, or a full exit would close the junction to everybody.
+const committedClaimS=20;
 // At 50 km/h transit covers 90 metres in roughly one junction clearance
 // interval. Check the car before it enters the box, through its receiving lane.
 const transitApproachMetres=90;
@@ -356,7 +359,25 @@ export function createDrivers(net,scheduled=()=>[],display=()=>[],options={}) {
   const visible=(x,z)=>view ? view.some(v=>Math.hypot(x-v.x,z-v.z)<v.radius+VIEW_MARGIN_M) : !releaseHeadless;
   const unyieldOn=Boolean(net.limits?.knotUnyield || net.limits?.knotCorrections);
   const tapers=bubbleOn?mergeApproaches(net.lanes.values()):new Map();
+  // At a junction without a mapped stop line a car waits clear of the turns of the others (clearOfMovements). It used to
+  // stop at the node itself, across everybody's way.
+  const intoNode=new Map(),insets=new Map();
+  if(bubbleOn)for(const l of net.lanes.values()){if(!intoNode.has(l.to))intoNode.set(l.to,[]);intoNode.get(l.to).push(l);}
+  function clearInset(lane){
+    let v=insets.get(lane);
+    if(v===undefined){
+      const from=(intoNode.get(lane.to)??[]).filter(l=>l.privateTraffic);
+      v=lane.next.length && lane.length>8 ? clearOfMovements(lane,from.flatMap(l=>l.next.map(m=>[l,m.lane]))) : 0;
+      insets.set(lane,v);
+    }
+    return v;
+  }
   function driverStopInset(lane,length){
+    const base=mappedStopInset(lane,length);
+    if(!bubbleOn || lane.junctionInset!=null)return base;
+    return Math.max(base,Math.min(lane.length-length/2-.5,length/2+clearInset(lane)));
+  }
+  function mappedStopInset(lane,length){
     // A short turning approach can end inside the through vehicle's
     // swept envelope even when its centre is behind the stop line.
     if(bubbleOn && lane.length>length+4 && lane.length<18 && lane.next.some(m=>m.lane.incoming.some(other=>other!==lane && other.way!==lane.way)))
@@ -660,7 +681,7 @@ export function createDrivers(net,scheduled=()=>[],display=()=>[],options={}) {
       let distance=active?connectorExit(old,car.lane)+rear-car.m:0;
       if(car.next && (car.committed || remaining<driverStopInset(car.lane,car.length)+3)){
         const pocket=protectedPocket(car);
-        if(pocket || junctionMovement(car) || car.next.lane.incoming.length>1)
+        if(bubbleOn || pocket || junctionMovement(car) || car.next.lane.incoming.length>1)
           distance=remaining+(pocket?pocket.length:connectorExit(car.lane,car.next.lane))+rear;
       }
       const path=distance>0?[...movementSweep(car,t,advancePlanned,Math.min(distance,25),null,tickBodies)]:[];
@@ -669,10 +690,10 @@ export function createDrivers(net,scheduled=()=>[],display=()=>[],options={}) {
     }
     for(const c of cars){
       const inPocket=c.connector && c.m<connectorExit(c.connector.old,c.lane)+c.length/2;
-      if(!inPocket && !(c.committed && (junctionMovement(c) || protectedPocket(c))))continue;
+      if(!inPocket && !(c.committed && (bubbleOn || junctionMovement(c) || protectedPocket(c))))continue;
       // Waiting releases the claim on empty road, but never releases the
       // rectangle occupied by the vehicle at a distinct adjacent OSM node.
-      if(c.wait>=3){const body=privateBody(c,c.m,t-step,tickBodies.take());body.occupied=true;claims.add(body);}
+      if(c.wait>=(bubbleOn && c.committed?committedClaimS:3)){const body=privateBody(c,c.m,t-step,tickBodies.take());body.occupied=true;claims.add(body);}
       else for(const {body} of clearancePath(c))claims.add(body);
     }
     // B2 (transit-sweep.js sweepArrival): not admitted while a moving vehicle sweeps the car's clearance path first.
@@ -766,16 +787,12 @@ export function createDrivers(net,scheduled=()=>[],display=()=>[],options={}) {
           if(taper){
             if([...taper.peers].some(lane=>merging.has(lane))){waits?.refuse(c.id,'another car is merging');continue;}
             if(!receivingSpace(c.next.lane,c.length+standstill+6,lane=>laneTail(lane,c.width))){waits?.refuse(c.id,'no room to merge',tailOf(c.next.lane,c.width),'room');continue;}
-            merging.add(l);
           }
-          if((l.length<18 && l.next.some(m=>m.lane.incoming.length>1)) || shortTurnMerge(c.lane,c.length) || (c.lane.junction!=='roundabout' && c.next?.lane.junction==='roundabout')){
-            // Hold an entry until its physical merge corridor is clear.
-            // Circulating cars retain priority and need no future-path claim.
-            const path=clearancePath(c);
-            const by=waits?[]:null;
-            if(crossingClaimBlocked(path,claims,false,by) || crossingClaimBlocked(path,bodies,true,by)){waits?.refuse(c.id,'path claimed by another movement',by);continue;}
-            for(const {body} of path)claims.add(body);
-          }
+          // Not into the way of a car already committed to the junction, nor through one standing in it.
+          const path=clearancePath(c),by=waits?[]:null;
+          if(crossingClaimBlocked(path,claims,false,by) || crossingClaimBlocked(path,bodies,true,by)){waits?.refuse(c.id,'path claimed by another movement',by);continue;}
+          for(const {body} of path)claims.add(body);
+          if(taper)merging.add(l);
           grants.add(c);
           reserved.push(c);
         }
