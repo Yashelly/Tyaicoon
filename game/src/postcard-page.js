@@ -65,11 +65,6 @@ export function paintPostcard(settings, page, profiles, travel=false) {
   const index = selectPostcard(settings,params,{travel,survey:!page.game, reduced:matchMedia('(prefers-reduced-motion: reduce)').matches,
     last:previous?.last,index:previous?.index,now:Date.now()});
   if (index < 0) return;
-  // Fetch the same manifest the viewer will consume while its modules load.
-  const link=document.createElement('link');
-  link.rel='preload'; link.as='fetch'; link.crossOrigin='anonymous';
-  link.href=settings.scene;
-  document.head.append(link);
   const {hour}=buildingTime(page.instant,clockFormatter(profiles[0]?.timeZone));
   const {title,greeting,ink,accent}=openingCopy(settings,hour);
   const {study,landmark}=settings.shots[index];
