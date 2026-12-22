@@ -1177,6 +1177,13 @@ async function loadViewer(data, baseUrl) {
   if (!surveyMode) followSnowReports({settings: snowSettings(data.experience, sceneCentre(data)), params, clock});
   // The shared weather report (experience.weather.report): only its snow is drawn for now, unless the snow block gives it.
   if (!surveyMode) followWeatherReports({settings: reportSettings(data.experience, sceneCentre(data)), params, clock});
+  let rail = null;
+  const stationProfiles = data.rail_stations ?? (data.rail_station ? [data.rail_station] : []);
+  if (clock && stationProfiles.length) {
+    const {createRailLayer} = await import('./rail-station.js');
+    rail = createRailLayer({profiles:stationProfiles, scene, model, clock, controls, phone:profile.leanTiles,
+      showBoard:params.get('hud') !== '0', reducedMotion});
+  }
   let fleetPreview, scheduled, displayBodies=[];
   // Aircraft and paint are optional. A scene without a timetable requests no flight modules.
   let flights=null,flightError=null,journey=null;
@@ -1212,6 +1219,7 @@ async function loadViewer(data, baseUrl) {
     discarded = true;
     visitEffect?.(controls.target, true, performance.now());
     visitEffect = null;
+    rail?.dispose();
     journey?.dispose();
     flights?.dispose();
     operatingTraffic?.dispose?.();
@@ -1376,6 +1384,7 @@ async function loadViewer(data, baseUrl) {
     if (scenery) lastScenery = time;
     if (scenery && aquatic.water?.tick(time, camera, 0)) render();
     if (scenery && aquatic.fountains?.tick(time, camera, 0)) render();
+    if (beat && rail?.tick(camera)) render();
     const yard=fleetPreview?.tick(time);
     let moved=false, trafficChanged=false;
     // Commit both fleets together; a newly available bus pose also invalidates
@@ -2156,6 +2165,11 @@ async function loadViewer(data, baseUrl) {
     const revision = ++pickRevision;
     if (!refined) pickStats.clicks++;
     let chosen = gameCandidate(position, true, false, refined);
+    if (!refined && rail?.pick(ray, chosen?.hit?.distance, chosen?.feature?.id)) {
+      if (selectedFeature) selectMesh(null);
+      goalsApi?.complete('select');
+      return;
+    }
     if (!refined && flights?.pick(position,camera,renderer.domElement,padding,chosen?.hit?.distance)) {
       if (selectedFeature) selectMesh(null);
       return;
@@ -2792,6 +2806,7 @@ async function loadViewer(data, baseUrl) {
   // Camera hooks for scripted input tests and camera-path captures (game/scripts/check-camera.mjs,
   // camera-path.mjs). Coordinates are CSS pixels of the page and scene metres.
   window.__viewer.camera = {
+    railway: () => rail?.stats() ?? null,
     stand: photo => standAt(photo),
     standing: () => photoOf(controls.held(), model),
     mode: surveyMode ? 'survey' : 'game',

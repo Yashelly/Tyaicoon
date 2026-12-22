@@ -19,6 +19,10 @@ Open [the harbor](http://127.0.0.1:8000/?time=13:30&speed=1). The clock is local
 
 [`play`](../harness/engine.py) compiles the profile, exports tiles, stages a site in a temporary directory, builds the browser application with the chosen manifest URL and serves that site on loopback. Keep a permanent copy with `./city package harbor-tiles --engine --out ../harbor-release`. Keep the whole release together. The game expects HTTP and paths rooted at the host.
 
+## Railway stations
+
+Near a [configured platform](../docs/RAIL.md), open the train board, pick **Watch** for a dated call and use **Follow train** during the approach or departure. **View platform** returns to the station without changing time. The board distinguishes a saved service day from the current clock.
+
 ## Flights in motion
 
 [Fly to another city](../docs/CITY-CARD.md) in opted-in builds. Click a runway or parking stand, check the destination address and select an airport. Escape cancels a departure. Skip flight goes straight to the other site. After touchdown the camera pulls back and returns control to you.

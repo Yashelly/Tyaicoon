@@ -1,0 +1,29 @@
+.rail-board {
+  position: fixed; left: max(16px, env(safe-area-inset-left)); bottom: calc(130px + env(safe-area-inset-bottom));
+  z-index: 8; max-width: calc(100vw - 32px); border-radius: 13px;
+  color: #fffaf0; background: #192f37f5; box-shadow: 0 4px 20px #13242e36;
+  font: 14px/1.35 system-ui, sans-serif; font-variant-numeric: tabular-nums;
+}
+.rail-board button { background: none; border: 0; color: inherit; font: inherit; cursor: pointer; }
+.rail-board button:focus-visible { outline: 2px solid #ffc981; outline-offset: -3px; }
+.rail-board button:hover, .rail-list .is-current { background: #ffffff19; }
+.rail-toggle { display: flex; padding: 11px 14px; align-items: center; gap: 9px; width: 100%; border-radius: 13px; }
+.rail-toggle span, .rail-list span:first-child { color: #ffd090; }
+.rail-toggle span { margin-left: auto; font-size: 13px; }
+.rail-sheet { width: min(354px, calc(100vw - 32px)); padding: 0 12px 12px; box-sizing: border-box; }
+.rail-date, .rail-board small { display: block; color: #c4d2d3; font-size: 11px; }
+.rail-date { margin: 0 3px 8px; }
+.rail-list { max-height: min(30dvh, 216px); overflow: auto; overscroll-behavior: contain; }
+.rail-list button { width: 100%; height: 36px; display: grid; grid-template-columns: 48px 38px 1fr auto; text-align: left; align-items: center; border-top: 1px solid #ffffff24; font-size: 13px; }
+.rail-list span:last-child { color: #a7dfd8; font-size: 12px; }
+.rail-board .rail-follow, .rail-board .rail-focus { border: 1px solid #ffffff54; border-radius: 6px; width: 100%; margin: 10px 0; padding: 8px; }
+body.postcard-active .rail-board { display: none; }
+
+.rail-board { max-height: calc(100dvh - 156px); overflow: auto; }
+.rail-list { position: relative; }
+.rail-list button span:nth-child(3) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-height: 490px) {
+  .rail-board { bottom: 76px; max-height: calc(100dvh - 90px); }
+  .rail-list { max-height: 27dvh; }
+}
+.rail-board .rail-follow { background: #315d60; margin-bottom: 0; }
