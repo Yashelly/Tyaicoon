@@ -11,6 +11,7 @@ import {EDGE_SKIRT_COLOR, edgeSkirtMesh, tileEdgeSkirt, wetNear} from './edge-sk
 import {startClock, startLight} from './city-clock.js';
 import {hexColor} from './start-time.js';
 import {surveyRequested} from './start-page.js';
+import {takeSceneRequest} from './scene-request.js';
 import {applyNightLook, nightStructures} from './night-look.js';
 import {skyLook, sunDirection} from './sun.js';
 import {setBuildingTime} from './building-light.js';
@@ -3095,7 +3096,8 @@ try {
   // The manifest selects content-hashed tile files and the current set of
   // baked parents. Revalidate it even when an older release is still cached.
   const readManifest = async url => {
-    const response = await fetch(url, {cache: 'no-cache'});
+    // The page asked for it before this script had arrived (scene-request.js).
+    const response = await takeSceneRequest(window, url)?.catch(() => null) ?? await fetch(url, {cache: 'no-cache'});
     if (!response.ok) throw new Error(`Scene request failed (${response.status}).`);
     return readScene(response);
   };
