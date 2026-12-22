@@ -38,6 +38,7 @@ Growth: one row per served stand and kind (five at most), one bridge record per 
 about 350 bytes a stand and well under 0.5 kB a stand of the city's airport apron.
 """
 
+import json
 import math
 from collections import Counter
 
@@ -194,9 +195,12 @@ def _summary(rows, bridges, dropped, light):
                 dropped=[list(d) for d in sorted(dropped)])
 
 
-def _table(rows, bridges, dropped, light):
-    return dict(version=VERSION, kinds=list(STAND_KINDS), columns=list(COLUMNS), rows=rows,
-                bridges=dict(columns=list(BRIDGE_COLUMNS), rows=bridges), summary=_summary(rows, bridges, dropped, light))
+def _table(rows, bridges, dropped, light, roads=None):
+    table = dict(version=VERSION, kinds=list(STAND_KINDS), columns=list(COLUMNS), rows=rows,
+                 bridges=dict(columns=list(BRIDGE_COLUMNS), rows=bridges), summary=_summary(rows, bridges, dropped, light))
+    if roads:
+        table["roads"] = roads                        # additive, after everything else: absent without roads (airfield_roads.py)
+    return table
 
 
 def encode_service(records, wgs84):
@@ -209,11 +213,27 @@ def encode_service(records, wgs84):
     for r in sorted(records["rows"], key=lambda r: (r["stand"], STAND_KINDS.index(r["kind"]))):
         rows.append([r["stand"], STAND_KINDS.index(r["kind"]), *lonlat(r["x"], r["y"]), r["heading"], r["carts"]])
     bridges = [[b["stand"], b["object"], *lonlat(*b["rotunda"]), *lonlat(*b["cab"])] for b in sorted(records["bridges"], key=lambda b: b["stand"])]
-    return _table(rows, bridges, records["dropped"], records["light"])
+    roads = None
+    if records.get("roads"):
+        from .airfield_roads import encode_roads
+
+        roads = encode_roads(records["roads"], wgs84)
+    return _table(rows, bridges, records["dropped"], records["light"], roads)
 
 
 def _sortable(row):
     return [-1 if v is None else v for v in row]
+
+
+def _merge_roads(tables):
+    """The `roads` block of the merged table: the whole block of one table, the one with the most road edges, then the one whose
+    compact JSON encoding sorts first. The nodes are numbered by position within each window's own block, so the blocks of
+    two windows cannot be mixed edge by edge; the windows must see the same road features for the roads to be the same (a
+    window that sees more of the road network wins). None when no table has roads."""
+    blocks = [t["roads"] for t in tables if t.get("roads")]
+    if not blocks:
+        return None
+    return min(blocks, key=lambda b: (-len(b["edges"]["rows"]), json.dumps(b, sort_keys=True, separators=(",", ":"))))
 
 
 def merge_service(tables):
@@ -252,4 +272,4 @@ def merge_service(tables):
         rows += stand_rows
         bridges += stand_bridge[:1]
         drops += stand_drops
-    return _table(rows, bridges, drops, light - set(seen))
+    return _table(rows, bridges, drops, light - set(seen), _merge_roads(tables))

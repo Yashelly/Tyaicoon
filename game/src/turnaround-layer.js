@@ -16,9 +16,12 @@
 //   - the jet bridges are structures, not vehicles: every bridge of the service table is drawn, at its mapped pose, from one
 //     pool of its own whatever the distance and the instance caps (they are few: one per contact stand); only their
 //     docking animation is limited to the stands that are in range and working;
-//   - ten draw calls and an eleventh for the far level, whatever the number of stands: one InstancedMesh per part (stairs,
-//     belt loader, ground power unit, baggage tug, cart, pushback tractor, follow-me car, chock/cone markers, beacons, jet
-//     bridges, far boxes); the stairs flight, the belt, the bridge tunnel and cab move in the vertex shader;
+//   - eight draw calls at most, whatever the number of stands or vehicle kinds: the vehicles are three groups of parts that share
+//     one InstancedMesh each (`lift`: stairs, belt loader, catering truck; `plain`: ground power unit, baggage tug, cart; `rare`:
+//     pushback tractor, follow-me car, bus, bowser; each instance names its part and the vertex shader collapses the others), and
+//     one each for the far boxes, the chock/cone markers, the beacons, the stand wash and the jet bridges; the stairs flight, the
+//     belt, the catering box, the bridge tunnel and cab and the tow bar move in the vertex shader (the parts of the vehicles'
+//     groups are chosen so that no instance drags many more vertices than it draws: see TURNAROUND_GROUPS);
 //   - between NEAR_M (GSE_NEAR_M) and RANGE_M a vehicle is one flat box of its footprint (as the static layer's far level),
 //     in a pool of its own, so that its triangles are not drawn; the instances are compacted, not zero-scaled;
 //   - a plan is built lazily (2 to 15 ms), for the occupancy that is current at the clock time of a stand that is selected,
@@ -30,15 +33,28 @@
 //     allocated in steady state.
 // The static vehicles of the object layer that this layer replaces (stairs, belt loaders, baggage trains, ground power
 // units and the jet bridges of the served stands) are hidden through `objects.setHide` (airfield-objects.js).
+//
+// ROADS AND DEPOTS. With a `roads` block in the service table (docs/AIRPORTS.md "Apron service roads") the planner also sends a bus,
+// a fuel bowser and a catering truck from a depot along the apron roads to the stand and back (they are depot vehicles: their sampled
+// pose has `visible` false while they are parked in the depot, `flash` for the amber beacon, `raise` for the catering box). This
+// layer decodes the roads once (decodeRoads), builds one road router for the airfield, and gives every plan the router and a `clearance`
+// callback (clearanceOf) that asks the flight service's ground paths whether an aircraft is near a taxiway crossing. Each depot is a
+// pseudo-stand of its own in the selection (weight: its parked places, DEPOT_PARKED of its kind), drawn at its places and
+// emptied place by place while the vehicle of that place is away on a trip: the first free place, from the first, which is where a
+// vehicle leaves from and returns to. A stand with roads keeps ROAD_RESERVE instances in the caps for the three depot vehicles that
+// work at it; a depot vehicle is detailed or a far box by its own distance, not its stand's. Without roads nothing of this exists, and
+// the static bus and bowser rows of the object layer stay; with them, only the rows of stands that have an access node are hidden.
 import * as THREE from 'three';
 import * as planner from './flight-turnaround.js';
+import {createApronRoads} from './apron-roads.js';
 import {CART_GAP_M, GSE_FAR_M, GSE_NEAR_M, NIGHT_ON, VEHICLE, composeMatrix} from './airfield-objects.js';
 import {
-  BEACON_AT, BELT_PIVOT, BELT_TIP_Z, BRIDGE, FAR_BOXES, FLIGHT_BASE_Y, FLIGHT_PLATFORM_Y, PALETTE, PUSH_TUG_FRONT_Z, TURNAROUND_FAR, buildTurnaroundPart,
+  BEACON_AT, BELT_PIVOT, BELT_TIP_Z, BRIDGE, CATERING, FAR_BOXES, FLIGHT_BASE_Y, FLIGHT_PLATFORM_Y, GROUP_OF, PALETTE, PUSH_TUG_FRONT_Z, TURNAROUND_FAR,
+  TURNAROUND_GROUPS, buildTurnaroundGroup, buildTurnaroundPart,
 } from './airfield-object-shapes.js';
 
 export const RANGE_M = GSE_FAR_M, NEAR_M = GSE_NEAR_M;
-export const MAX_DRAW_CALLS = 12;
+export const MAX_DRAW_CALLS = 8;
 export const LEVEL_NEAR = 0, LEVEL_FAR = 1;
 const HYSTERESIS_M = 25;
 // Instances in all (vehicles, bridges, beacons, chocks and cones, the follow-me car) and the stands sampled each frame.
@@ -55,6 +71,13 @@ export const STAND_RADIUS_M = 95;            // what one stand's equipment and b
 export const MAX_CARTS = 4, MARKERS_PER_STAND = 12;
 export const FOLLOW_LEAD_M = 60;
 const HOME_KINDS = ['stairs', 'beltloader', 'baggage', 'gpu', 'tug'];
+// The vehicles that come from a depot along the apron service roads (apron-roads.js) and the parked ones the layer draws at each depot.
+// Depot vehicles of a stand are drawn from its plan (sampleTurnaround `visible`, `flash`, `raise`): bus, bowser, catering truck.
+export const DEPOT_KINDS = ['bus', 'bowser', 'catering'];
+export const DEPOT_PARKED = {bus: 3, bowser: 2, catering: 2};   // vehicles a depot shows parked, the one on a trip leaving the first place
+export const ROAD_RESERVE = 3;                                    // instances a stand keeps free in the caps for its depot vehicles
+const DEPOT_GAP_M = 3.5;
+const STATIC_ROAD_KINDS = ['bus', 'bowser'];                      // static object rows the roads replace (`<kind>-<stand>`)
 const STATIC_KINDS = ['stairs', 'beltloader', 'baggage', 'gpu'];       // the kinds of the object layer this layer replaces
 const STAIRS_LOW_SCALE = 0.5, BELT_STOW_RAD = -0.1, BELT_REACH_M = 2.1 - BELT_TIP_Z, BELT_MIN_RAD = 0.07, BELT_MAX_RAD = 0.5;
 const FOLLOW_LEAD_BEFORE_S = 5;
@@ -92,6 +115,7 @@ export function decodeService(table, project) {
     if (!Number.isFinite(x) || !Number.isFinite(z)) continue;
     standOf(String(row[c.stand])).home[kind] = {x, z, heading: Number.isFinite(row[c.heading]) ? row[c.heading] : 0, carts: row[c.carts] ?? null};
   }
+  const roads = decodeRoads(table.roads, project);
   const b = table.bridges;
   if (b?.rows?.length) {
     const k = Object.fromEntries(b.columns.map((name, i) => [name, i]));
@@ -104,7 +128,34 @@ export function decodeService(table, project) {
       objects.get(object).push(stand.id);
     }
   }
-  return {stands, objects};
+  return {stands, objects, roads};
+}
+
+// The apron service roads of a service table (`table.roads`, docs/SCENES.md) in scene metres, in the form createApronRoads reads:
+// {nodes: [[x, z]], edges: [{a, b, kind, oneway, crossing, place}], access: Map stand -> node, depots: {bus|bowser|catering: [{node, x, z,
+// heading}]}}. Null when there are no roads (or no edge or depot at all).
+export function decodeRoads(roads, project) {
+  if (!roads?.nodes?.length || !roads.edges?.rows?.length) return null;
+  const nodes = roads.nodes.map(p => project([p[0], p[1]]));
+  const ec = Object.fromEntries(roads.edges.columns.map((name, i) => [name, i]));
+  const edges = roads.edges.rows.map(r => ({a: r[ec.a], b: r[ec.b], kind: roads.kinds?.[r[ec.kind]] ?? 'mapped', oneway: r[ec.oneway] ? 1 : 0, crossing: r[ec.crossing] ? 1 : 0,
+    place: r[ec.place] ? 1 : 0}));
+  const access = new Map();
+  if (roads.stands?.rows) {
+    const sc = Object.fromEntries(roads.stands.columns.map((name, i) => [name, i]));
+    for (const r of roads.stands.rows) access.set(String(r[sc.stand]), r[sc.node]);
+  }
+  const depots = {bus: [], bowser: [], catering: []};
+  if (roads.depots?.rows) {
+    const dc = Object.fromEntries(roads.depots.columns.map((name, i) => [name, i]));
+    for (const r of roads.depots.rows) {
+      const kind = roads.depotKinds?.[r[dc.kind]];
+      if (!depots[kind]) continue;
+      const [x, z] = project([r[dc.lon], r[dc.lat]]);
+      if (Number.isFinite(x) && Number.isFinite(z)) depots[kind].push({node: r[dc.node], x, z, heading: Number.isFinite(r[dc.heading]) ? r[dc.heading] : 0});
+    }
+  }
+  return {nodes, edges, access, depots};
 }
 
 // The served stands: those of the decoded table that the flight network also has (`fieldStands`: the network's stands, with
@@ -118,7 +169,7 @@ export function bindStands(decoded, fieldStands) {
       const record = decoded.stands.get(String(f.id));
       if (!record || !Array.isArray(f.stop) || !Number.isFinite(f.stop[0]) || !Number.isFinite(f.stop[1]) || !Number.isFinite(f.heading_deg)) continue;
       if (f.size_class === 'A') continue;                          // light aircraft taxi under their own power: no table rows, no turnaround
-      stands.push(makeStand(String(f.id), f, record));
+      stands.push(makeStand(String(f.id), f, record, !!decoded.roads?.access.has(String(f.id))));
     }
     stands.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     stands.forEach((s, i) => { s.index = i; });
@@ -127,19 +178,50 @@ export function bindStands(decoded, fieldStands) {
   for (const s of stands) {
     for (const kind of STATIC_KINDS) if (s.home[kind]) hide.add(`${kind}-${s.id}`);
     if (s.bridge) hide.add(s.bridge.object);
+    if (s.roaded) for (const kind of STATIC_ROAD_KINDS) hide.add(`${kind}-${s.id}`);        // the road-driven bus and bowser replace the static ones
   }
   const byId = new Map(stands.map(s => [s.id, s]));
-  return {stands, byId, hide, hidden: id => hide.has(id), bridges: bridgeEntries(stands, byId)};
+  const depots = [], depotByKey = new Map();
+  if (decoded?.roads) {
+    for (const kind of DEPOT_KINDS) {
+      decoded.roads.depots[kind].forEach((d, index) => {
+        const depot = makeDepot(kind, index, d);
+        depot.index = stands.length + depots.length;
+        depots.push(depot);
+        depotByKey.set(`${kind}|${d.node}`, depot);
+      });
+    }
+  }
+  return {stands, byId, hide, hidden: id => hide.has(id), bridges: bridgeEntries(stands, byId), depots, depotByKey};
 }
 
-function makeStand(id, f, record) {
+// A depot as a selectable pseudo-stand: `DEPOT_PARKED[kind]` places in a row along the road (tandem, nose to tail, the first on the depot's
+// own pose where a vehicle on a trip starts and ends), each a one-vehicle slot `<kind>#<i>` of `homePose`. `away` is a bit mask of the
+// places whose vehicle is on a trip (the first free place, from the first: the one that leaves from the depot's pose leaves its own).
+function makeDepot(kind, index, d) {
+  const h = d.heading * radians, fx = Math.sin(h), fz = -Math.cos(h), count = DEPOT_PARKED[kind];
+  const pitch = TURNAROUND_FAR[kind]?.size[2] ?? FAR_BOXES[kind].size[2];
+  const homePose = {};
+  for (let i = 0; i < count; i++) {
+    homePose[`${kind}#${i}`] = {kind, x: d.x - fx * i * (pitch + DEPOT_GAP_M), z: d.z - fz * i * (pitch + DEPOT_GAP_M), heading: h, carts: 0, raise: 0, moving: false, beacon: false, visible: true};
+  }
+  return {
+    isDepot: true, depotKind: kind, depot: d, id: `depot:${kind}:${d.node}`, index: -1, x: d.x, z: d.z, headingDeg: d.heading, home: {}, bridge: null, bridgeFlag: false,
+    homePose, weight: count, sphere: new THREE.Sphere(new THREE.Vector3(d.x, 0, d.z), 2 * pitch + 15),
+    away: 0, shownAway: -1, slotted: false, level: -1, want: -1, levelFreed: false, mark: 0, ground: NaN, handles: {}, occupancies: [], active: null, plan: null, out: [],
+    entry: null, groundTry: 0, sills: null, trip: [], followHandle: {pool: null, index: -1},
+  };
+}
+function makeStand(id, f, record, roaded = false) {
   const homePose = {};
   for (const kind of HOME_KINDS) {
     const h = record.home[kind];
     if (h) homePose[kind] = {kind, x: h.x, z: h.z, heading: h.heading * radians, carts: Math.max(1, Math.min(MAX_CARTS, Math.round(h.carts ?? 2))), raise: 0, moving: false, beacon: false};
   }
-  const weight = HOME_KINDS.reduce((n, kind) => n + (homePose[kind] ? vehicleElements(kind, homePose[kind].carts).length : 0), 0);   // vehicles; bridges are not capped
+  const weight = HOME_KINDS.reduce((n, kind) => n + (homePose[kind] ? vehicleElements(kind, homePose[kind].carts).length : 0), 0)   // vehicles; bridges are not capped
+    + (roaded ? ROAD_RESERVE : 0);                                // and the place its bus, bowser and catering truck take while they work
   return {
+    isDepot: false, roaded, trip: [], followHandle: {pool: null, index: -1}, away: 0, tripDepot: null, tripSlot: null, tripPos: null,
     index: -1, id, x: f.stop[0], z: f.stop[1], headingDeg: f.heading_deg, sizeClass: f.size_class ?? 'C', bridgeFlag: f.bridge, field: f,
     home: record.home, bridge: record.bridge, homePose, weight, sphere: new THREE.Sphere(new THREE.Vector3(f.stop[0], 0, f.stop[1]), STAND_RADIUS_M),
     // runtime
@@ -269,12 +351,64 @@ export function occupanciesOf(compiled, standId) {
   return list.sort((a, b) => a.start - b.start);
 }
 
-// The occupancy current at `t`: the latest that has started and whose tail (pushback and the tug's way home) has not ended.
-export function occupancyAt(list, t) {
+// The occupancy current at `t`: the latest that has started (`lead` seconds early: a depot vehicle leaves before the aircraft stops) and
+// whose tail (pushback and the tug's way home) has not ended.
+export function occupancyAt(list, t, lead = 0) {
   for (let i = list.length - 1; i >= 0; i--) {
-    if (list[i].start <= t) return t < list[i].tailEnd ? list[i] : null;
+    if (list[i].start - lead <= t) return t < list[i].tailEnd ? list[i] : null;
   }
   return null;
+}
+
+// ------------------------------------------------------------------------------------------------------------ clearance
+// Whether no aircraft on the ground (parked or moving) is within `radius` of a point during [t0, t1]: what the planner asks a service
+// vehicle's trip before it crosses a taxi lane (planTurnaround input `clearance`). Found from the flight service's own paths: the
+// minute buckets name the trips that are active in each minute (their padded spheres reject the far ones), a trip's ground poses of
+// a minute are boxed once (sampled every CLEAR_STEP_S, padded by CLEAR_PAD_M), and only a trip whose box reaches the point is sampled
+// again, second by second of the interval, for the distance. `ignore` is a trip target not to count: the aircraft of the stand the
+// vehicle works for. It is asked only while a plan is built (a few dozen times), never per frame; deterministic.
+export const CLEAR_STEP_S = 2, CLEAR_PAD_M = 10;
+const clearCache = new WeakMap();
+export function clearanceOf(compiled) {
+  if (clearCache.has(compiled)) return clearCache.get(compiled);
+  const boxes = new WeakMap(), pose = {}, buckets = compiled?.buckets ?? [], bucketS = 60;
+  const boxOf = (target, minute) => {
+    let byMinute = boxes.get(target);
+    if (!byMinute) boxes.set(target, byMinute = new Map());
+    if (byMinute.has(minute)) return byMinute.get(minute);
+    const {trip, offset} = target, t0 = Math.max(minute * bucketS, trip.start + offset), t1 = Math.min((minute + 1) * bucketS, trip.end + offset);
+    let box = null;
+    for (let t = t0; t <= t1 + 1e-6; t += CLEAR_STEP_S) {
+      trip.sample(Math.min(t, t1) - offset, pose);
+      if (!isGround(pose.phase)) continue;
+      if (!box) box = [pose.x, pose.x, pose.z, pose.z];
+      else { box[0] = Math.min(box[0], pose.x); box[1] = Math.max(box[1], pose.x); box[2] = Math.min(box[2], pose.z); box[3] = Math.max(box[3], pose.z); }
+    }
+    if (box) { box[0] -= CLEAR_PAD_M; box[1] += CLEAR_PAD_M; box[2] -= CLEAR_PAD_M; box[3] += CLEAR_PAD_M; }
+    byMinute.set(minute, box);
+    return box;
+  };
+  const clear = (x, z, radius, t0, t1, ignore = null) => {
+    if (!buckets.length || !(t1 >= t0)) return true;
+    const first = Math.max(0, Math.floor(t0 / bucketS)), last = Math.min(buckets.length - 1, Math.floor(t1 / bucketS));
+    for (let minute = first; minute <= last; minute++) {
+      for (const c of buckets[minute]) {
+        const target = c.target;
+        if (target === ignore || c.end < t0 || c.start > t1) continue;
+        if (Math.hypot(c.x - x, c.z - z) > c.radius + radius) continue;
+        const box = boxOf(target, minute);
+        if (!box || x < box[0] - radius || x > box[1] + radius || z < box[2] - radius || z > box[3] + radius) continue;
+        const a = Math.max(t0, c.start), b = Math.min(t1, c.end), {trip, offset} = target;
+        for (let t = a; t <= b + 1e-6; t += CLEAR_STEP_S) {
+          trip.sample(Math.min(t, b) - offset, pose);
+          if (isGround(pose.phase) && Math.hypot(pose.x - x, pose.z - z) < radius) return false;
+        }
+      }
+    }
+    return true;
+  };
+  clearCache.set(compiled, clear);
+  return clear;
 }
 
 // ----------------------------------------------------------------------------------------------------------- selection
@@ -440,6 +574,7 @@ export function createPlanCache(limit) {
 // The pool and the far box of each element of a vehicle. A baggage train is its tug and `carts` carts.
 const FAR_OF = {
   stairs: FAR_BOXES.stairs, beltloader: FAR_BOXES.beltloader, gpu: FAR_BOXES.gpu, tug: TURNAROUND_FAR.pushTug, baggageTug: FAR_BOXES.tug, cart: FAR_BOXES.cart,
+  bus: FAR_BOXES.bus, bowser: FAR_BOXES.bowser, catering: TURNAROUND_FAR.catering,
 };
 const ELEMENT_CACHE = new Map();
 export function vehicleElements(kind, carts = 2) {
@@ -451,6 +586,9 @@ export function vehicleElements(kind, carts = 2) {
       case 'beltloader': list = [{pool: 'belt', far: FAR_OF.beltloader}]; break;
       case 'gpu': list = [{pool: 'gpu', far: FAR_OF.gpu}]; break;
       case 'tug': list = [{pool: 'pushTug', far: FAR_OF.tug}]; break;
+      case 'bus': list = [{pool: 'bus', far: FAR_OF.bus}]; break;
+      case 'bowser': list = [{pool: 'bowser', far: FAR_OF.bowser}]; break;
+      case 'catering': list = [{pool: 'catering', far: FAR_OF.catering}]; break;
       case 'baggage': list = [{pool: 'tug', far: FAR_OF.baggageTug}, ...Array.from({length: carts}, () => ({pool: 'cart', far: FAR_OF.cart}))]; break;
       default: throw new Error(`turnaround: unknown vehicle ${kind}`);
     }
@@ -464,45 +602,51 @@ export const trainOffset = i => VEHICLE.tug[0] / 2 + CART_GAP_M + VEHICLE.cart[0
 // ------------------------------------------------------------------------------------------------------------ shaders
 const FLOOR = BRIDGE.floor.toFixed(3), CAB_LEN = BRIDGE.cabLength.toFixed(3);
 const GLSL = {
-  stairs: {
-    declare: 'attribute float aSeg;\nattribute vec2 aRaise;',
-    normal: '',
-    begin: `if (aSeg > 0.5) transformed.y = ${FLIGHT_BASE_Y.toFixed(3)} + (transformed.y - ${FLIGHT_BASE_Y.toFixed(3)}) * aRaise.x;`,
-  },
-  belt: {
-    declare: 'attribute float aSeg;\nattribute vec2 aRaise;',
-    normal: `if (aSeg > 0.5) { float bc = cos(aRaise.x), bs = sin(aRaise.x); vec3 bn = objectNormal;
-      objectNormal.z = bn.z * bc - bn.y * bs; objectNormal.y = -bn.z * bs + bn.y * bc; }`,
-    begin: `if (aSeg > 0.5) { float bc = cos(aRaise.x), bs = sin(aRaise.x); vec2 bd = vec2(transformed.z - ${BELT_PIVOT[0].toFixed(3)}, transformed.y - ${BELT_PIVOT[1].toFixed(3)});
-      transformed.z = ${BELT_PIVOT[0].toFixed(3)} + bd.x * bc - bd.y * bs; transformed.y = ${BELT_PIVOT[1].toFixed(3)} - bd.x * bs + bd.y * bc; }`,
-  },
   bridge: {
     declare: 'attribute float aSeg;\nattribute vec4 aBridge;',
     normal: '',
     begin: `if (aSeg > 0.5 && aSeg < 1.5) { transformed.y += -position.z * aBridge.y; transformed.z *= (aBridge.x - ${CAB_LEN}); }
       else if (aSeg > 1.5) { transformed.z -= aBridge.x - ${CAB_LEN} * 0.5; transformed.y += mix(aBridge.z, aBridge.y, smoothstep(0.9, ${FLOOR} - 0.35, position.y)); }`,
   },
-  // The pushback tractor: its tow bar (`aSeg` 1) grows out of the front (z = PUSH_TUG_FRONT_Z) by `aBar`, 0 (folded in) to 1.
-  tow: {
+  plain: {declare: '', normal: '', begin: ''},
+  // The groups of parts that share one mesh: `aPartV` names the part of each vertex, `aPartI` the part an instance is, and the vertices of
+  // the others are collapsed (`GROUP_COLLAPSE`, in project_vertex). Each part keeps the deformation it has on its own.
+  lift: {
+    declare: 'attribute float aSeg;\nattribute vec2 aRaise;',
+    normal: `if (aPartV > 0.5 && aPartV < 1.5 && aSeg > 0.5) { float bc = cos(aRaise.x), bs = sin(aRaise.x); vec3 bn = objectNormal;
+      objectNormal.z = bn.z * bc - bn.y * bs; objectNormal.y = -bn.z * bs + bn.y * bc; }`,
+    begin: `if (aPartV < 0.5) {
+        if (aSeg > 0.5) transformed.y = ${FLIGHT_BASE_Y.toFixed(3)} + (transformed.y - ${FLIGHT_BASE_Y.toFixed(3)}) * aRaise.x;
+      } else if (aPartV < 1.5) {
+        if (aSeg > 0.5) { float bc = cos(aRaise.x), bs = sin(aRaise.x); vec2 bd = vec2(transformed.z - ${BELT_PIVOT[0].toFixed(3)}, transformed.y - ${BELT_PIVOT[1].toFixed(3)});
+          transformed.z = ${BELT_PIVOT[0].toFixed(3)} + bd.x * bc - bd.y * bs; transformed.y = ${BELT_PIVOT[1].toFixed(3)} - bd.x * bs + bd.y * bc; }
+      } else {
+        if (aSeg > 0.5 && aSeg < 1.5) transformed.y += aRaise.x;
+        else if (aSeg > 1.5) transformed.y = ${CATERING.columnY0.toFixed(3)} + (transformed.y - ${CATERING.columnY0.toFixed(3)}) * (1.0 + aRaise.x / ${(CATERING.floorY - CATERING.columnY0).toFixed(3)});
+      }`,
+  },
+  rare: {
     declare: 'attribute float aSeg;\nattribute float aBar;',
     normal: '',
-    begin: `if (aSeg > 0.5) transformed.z = ${PUSH_TUG_FRONT_Z.toFixed(3)} + (transformed.z - ${PUSH_TUG_FRONT_Z.toFixed(3)}) * aBar;`,
+    begin: `if (aPartV < 0.5 && aSeg > 0.5) transformed.z = ${PUSH_TUG_FRONT_Z.toFixed(3)} + (transformed.z - ${PUSH_TUG_FRONT_Z.toFixed(3)}) * aBar;`,
   },
-  plain: {declare: '', normal: '', begin: ''},
 };
+const GROUP_COLLAPSE = new Set(['lift', 'plain', 'rare']);
+const COLLAPSE_DECLARE = 'attribute float aPartV;\nattribute float aPartI;';
+const COLLAPSE_CODE = 'if (abs(aPartV - aPartI) > 0.5) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);';
 const glowOf = (rgb = 'vColor') => `totalEmissiveRadiance += ${rgb} * vGlow * smoothstep(${NIGHT_ON[0]}, ${NIGHT_ON[1]}, uNight) * 2.6;`;
 
 function vehicleMaterial(kind, lit, uniforms) {
   const material = new THREE.MeshStandardMaterial({vertexColors: true, roughness: 0.66, metalness: 0.12});
   const g = GLSL[kind];
-  material.customProgramCacheKey = () => `turnaround-${kind}-${lit ? 'lit' : 'dull'}-v1`;
+  material.customProgramCacheKey = () => `turnaround-${kind}-${lit ? 'lit' : 'dull'}-v2`;
   material.onBeforeCompile = shader => {
     shader.uniforms.uNight = uniforms.night;
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>\n${lit ? 'attribute float aGlow;\nattribute float aLit;\nvarying float vGlow;' : ''}\n${g.declare}`)
+      .replace('#include <common>', `#include <common>\n${lit ? 'attribute float aGlow;\nattribute float aLit;\nvarying float vGlow;' : ''}\n${g.declare}\n${GROUP_COLLAPSE.has(kind) ? COLLAPSE_DECLARE : ''}`)
       .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>\n${g.normal}`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>\n${g.begin}`)
-      .replace('#include <project_vertex>', `#include <project_vertex>\n${lit ? 'vGlow = aGlow * aLit;' : ''}`);
+      .replace('#include <project_vertex>', `#include <project_vertex>\n${lit ? 'vGlow = aGlow * aLit;' : ''}\n${GROUP_COLLAPSE.has(kind) ? COLLAPSE_CODE : ''}`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\nuniform float uNight;\n${lit ? 'varying float vGlow;' : ''}`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>\n${lit ? glowOf() : ''}`);
@@ -513,11 +657,12 @@ function vehicleMaterial(kind, lit, uniforms) {
 function depthMaterial(kind) {
   const material = new THREE.MeshDepthMaterial({depthPacking: THREE.RGBADepthPacking});
   const g = GLSL[kind];
-  material.customProgramCacheKey = () => `turnaround-depth-${kind}-v1`;
+  material.customProgramCacheKey = () => `turnaround-depth-${kind}-v2`;
   material.onBeforeCompile = shader => {
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>\n${g.declare}`)
-      .replace('#include <begin_vertex>', `#include <begin_vertex>\n${g.begin}`);
+      .replace('#include <common>', `#include <common>\n${g.declare}\n${GROUP_COLLAPSE.has(kind) ? COLLAPSE_DECLARE : ''}`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n${g.begin}`)
+      .replace('#include <project_vertex>', `#include <project_vertex>\n${GROUP_COLLAPSE.has(kind) ? COLLAPSE_CODE : ''}`);
   };
   return material;
 }
@@ -670,7 +815,32 @@ function createPool({name, geometry, material, capacity, attributes = {}, colour
   return pool;
 }
 
+// One part of a shared mesh as a pool of its own: `alloc(handle)` takes an instance of the shared pool and names the part in it, `free`
+// gives it back; `matrix`, `attr` and `dirty` are the shared pool's. A handle's `pool` is its view.
+function partView(shared, id) {
+  const view = {
+    shared, id, count: 0, capacity: shared.capacity, matrix: shared.matrix, attr: shared.attr, triangles: shared.geometry.userData.partTriangles[id],
+    get dirty() { return shared.dirty; }, set dirty(value) { shared.dirty = value; },
+    alloc(handle) {
+      if (!shared.alloc(handle)) return false;
+      handle.pool = view;
+      shared.attr.aPartI.array[handle.index] = id;
+      view.count++;
+      return true;
+    },
+    free(handle) {
+      if (!(handle.index >= 0)) return;
+      shared.free(handle);
+      view.count--;
+    },
+  };
+  return view;
+}
+
 // ----------------------------------------------------------------------------------------------------------- the layer
+// A home pose key is a vehicle kind, a depot's is `<kind>#<place>`.
+const baseKind = key => { const i = key.indexOf('#'); return i < 0 ? key : key.slice(0, i); };
+const slotNumber = key => Number(key.slice(key.indexOf('#') + 1));
 const standardNight = night => (typeof night === 'number' ? night : night ? 1 : 0);
 
 export function createTurnaroundLayer({
@@ -692,14 +862,14 @@ export function createTurnaroundLayer({
   scene.add(bridgeGroup);
   let bridgePool = null, bridgesPending = 0, bridgeTryAt = 0;
 
-  let compiled = null, bound = {stands: [], byId: new Map(), hide: new Set(), hidden: () => false, bridges: new Map()};
-  let pools = null, grid = new Map(), disposed = false, frameNo = 0, nightValue = standardNight(night), visible = true;
+  let compiled = null, bound = {stands: [], byId: new Map(), hide: new Set(), hidden: () => false, bridges: new Map(), depots: [], depotByKey: new Map()};
+  let pools = null, views = null, grid = new Map(), disposed = false, frameNo = 0, nightValue = standardNight(night), visible = true;
   const plans = createPlanCache(budget.plans);
   const candidates = [], candidateD2 = [], selected = [], stale = [];
-  const frustum = new THREE.Frustum(), vp = new THREE.Matrix4(), cam = new THREE.Vector3();
+  const frustum = new THREE.Frustum(), vp = new THREE.Matrix4(), cam = new THREE.Vector3(), tmpPoint = new THREE.Vector3();
   const counters = {planned: 0, derived: 0, sampled: 0, written: 0, planBuilds: 0, followPlans: 0};
   let last = {inRange: 0, selected: 0, active: 0, sampled: 0, planned: 0, derived: 0, staticInstances: 0, dynamicInstances: 0, beacons: 0, markers: 0, washes: 0, dropped: 0, nearInstances: 0, farInstances: 0};
-  let rr = 0, deriveThisFrame = 0, wall = 0, lastPlanAt = -Infinity, planAllowed = false;
+  let followCount = 0, rr = 0, deriveThisFrame = 0, wall = 0, lastPlanAt = -Infinity, planAllowed = false;
   // A plan costs up to 15 ms: at most one per PLAN_INTERVAL_S of wall time, whichever stand asks first (they ask nearest first).
   const takePlan = () => {
     if (!planAllowed) return false;
@@ -720,11 +890,12 @@ export function createTurnaroundLayer({
   function rebind(next) {
     releaseAll();
     compiled = next;
+    clearance = compiled ? clearanceOf(compiled) : () => true;
     plans.clear();
     const field = compiled?.field;
     bound = bindStands(decoded, field?.stands ?? network?.stands ?? []);
     grid = new Map();
-    for (const s of bound.stands) {
+    for (const s of [...bound.stands, ...bound.depots]) {
       const key = cellKey(Math.floor(s.x / RANGE_M), Math.floor(s.z / RANGE_M));
       if (!grid.has(key)) grid.set(key, []);
       grid.get(key).push(s);
@@ -775,29 +946,24 @@ export function createTurnaroundLayer({
   function ensurePools() {
     if (pools) return pools;
     const cap = budget.fixed, dyn = Math.max(1, budget.dynamic);
-    const make = (name, partName, kind, lit, attributes, casts) => {
-      const geometry = buildTurnaroundPart(partName);
-      const lights = lit ? {aLit: 1} : {};
-      return createPool({
-        name, geometry, material: vehicleMaterial(kind, lit, uniforms), capacity: cap, attributes: {...lights, ...attributes}, group,
-        casts: casts && !phone, depth: kind === 'plain' ? null : depthMaterial(kind),
-      });
-    };
+    // The vehicles' groups (TURNAROUND_GROUPS): one mesh each, a view per part that hands out instances of it.
+    const sharedPool = (name, groupName, capacity, attributes) => createPool({
+      name, geometry: buildTurnaroundGroup(groupName), material: vehicleMaterial(groupName, true, uniforms), capacity, attributes: {aLit: 1, aPartI: 1, ...attributes}, group,
+      casts: !phone, depth: depthMaterial(groupName),
+    });
     const farGeometry = new THREE.BoxGeometry(1, 1, 1);
     farGeometry.translate(0, 0.5, 0);
     farGeometry.userData.triangles = 12;
     pools = {
-      stairs: make('stairs', 'stairs', 'stairs', true, {aRaise: 2}, true),
-      belt: make('belt loader', 'belt', 'belt', true, {aRaise: 2}, true),
-      gpu: make('ground power unit', 'gpu', 'plain', true, {}, true),
-      tug: make('baggage tug', 'tug', 'plain', true, {}, true),
-      cart: make('baggage cart', 'cart', 'plain', true, {}, true),
-      pushTug: make('pushback tractor', 'pushTug', 'tow', true, {aBar: 1}, true),
+      lift: sharedPool('stairs, belt loaders and catering trucks', 'lift', cap, {aRaise: 2}),
+      plain: sharedPool('power units, baggage tugs and carts', 'plain', cap, {}),
+      rare: sharedPool('pushback tractors, follow-me cars, buses and bowsers', 'rare', cap + dyn, {aBar: 1}),
       far: createPool({name: 'far boxes', geometry: farGeometry, material: new THREE.MeshStandardMaterial({roughness: 0.8, metalness: 0.1}), capacity: budget.far, colour: true, group}),
-      follow: createPool({name: 'follow-me car', geometry: buildTurnaroundPart('followme'), material: vehicleMaterial('plain', true, uniforms), capacity: dyn, attributes: {aLit: 1}, group}),
       marker: createPool({name: 'chocks and cones', geometry: buildTurnaroundPart('marker'), material: markerMaterial(), capacity: dyn, attributes: {aKind: 1}, group}),
       beacon: createPool({name: 'beacons', geometry: buildTurnaroundPart('beacon'), material: beaconMaterial(uniforms), capacity: dyn, attributes: {aPhase: 1}, group}),
     };
+    views = {};
+    for (const [groupName, names] of Object.entries(TURNAROUND_GROUPS)) names.forEach((name, id) => { views[name] = partView(pools[groupName], id); });
     pools.beacon.mesh.onBeforeRender = renderer => renderer.getDrawingBufferSize(uniforms.res.value);
     if (budget.wash > 0) {
       const flat = new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2);
@@ -817,9 +983,10 @@ export function createTurnaroundLayer({
     pool.dirty = true;
   }
   // One vehicle at pose `o` {x, z, heading (rad), carts, raise, beacon}: every element of it, near or far.
-  function writeVehicle(s, kind, o, sills) {
-    const handles = s.handles[kind];
-    if (!handles) return;
+  function writeVehicle(s, key, o, sills) {
+    const handles = s.handles[key];
+    if (!handles || handles[0].index < 0) return;
+    const kind = baseKind(key);
     const far = s.level === LEVEL_FAR, y = s.ground, elements = vehicleElements(kind, o.carts || handles.length - 1);
     const h0 = handles[0];
     if (far) {
@@ -854,7 +1021,40 @@ export function createTurnaroundLayer({
     }
   }
   function writeIdle(s) {
-    for (const kind of HOME_KINDS) if (s.homePose[kind]) writeVehicle(s, kind, s.homePose[kind], null);
+    for (const key of Object.keys(s.homePose)) if (!(s.isDepot && (s.away >> slotNumber(key)) & 1)) writeVehicle(s, key, s.homePose[key], null);
+  }
+  // The depot vehicles of a stand's plan (bus, bowser, catering truck), one handle each by actor index, drawn while their pose is visible:
+  // a plan can name any number of them, the pool a stand's reserve (ROAD_RESERVE) is meant for takes what it can.
+  // A trip vehicle is near or far by its own distance from the camera, not its stand's: it may drive a long way along the roads.
+  function writeTrip(s, index, o, plan) {
+    const kind = o.kind, trip = s.trip;
+    let h = trip[index];
+    if (!h) h = trip[index] = {pool: null, index: -1, farBox: null};
+    s.tripPos[2 * index] = o.visible ? o.x : NaN; s.tripPos[2 * index + 1] = o.z;
+    if (!o.visible) { if (h.pool) { h.pool.free(h); h.farBox = null; } return; }
+    const dx = o.x - cam.x, dz = o.z - cam.z, dy = s.ground - cam.y, d2 = dx * dx + dz * dz + dy * dy;
+    const far = h.pool ? (h.farBox ? d2 < (NEAR_M - HYSTERESIS_M) ** 2 ? false : true : d2 > (NEAR_M + HYSTERESIS_M) ** 2) : d2 >= NEAR_M * NEAR_M;
+    if (h.pool && far !== !!h.farBox) { h.pool.free(h); h.farBox = null; }
+    if (!h.pool) {
+      const element = vehicleElements(kind)[0];
+      if (far || !views[element.pool].alloc(h)) {
+        if (!pools.far.alloc(h)) return;
+        const rgb = colourOf(element.far.colour);
+        pools.far.colour[3 * h.index] = rgb[0]; pools.far.colour[3 * h.index + 1] = rgb[1]; pools.far.colour[3 * h.index + 2] = rgb[2];
+        h.farBox = element.far;
+      }
+    }
+    if (h.farBox) { putMatrix(h, o.x, s.ground, o.z, o.heading, h.farBox); return; }
+    putMatrix(h, o.x, s.ground, o.z, o.heading, null);
+    h.pool.attr.aLit.array[h.index] = o.flash || o.moving ? 1 : 0;
+    if (kind === 'catering') {
+      const sill = plan.actors[index]?.sill ?? CATERING.floorY;
+      h.pool.attr.aRaise.array[2 * h.index] = Math.max(0, sill - CATERING.floorY) * o.raise;
+    }
+  }
+  function freeTrips(s) {
+    for (const h of s.trip) if (h?.pool) { h.pool.free(h); h.farBox = null; }
+    if (s.followHandle?.pool) { s.followHandle.pool.free(s.followHandle); followCount--; }
   }
 
   // The bridge of an entry at yaw/length and a floor `lift` metres above the mapped one.
@@ -891,27 +1091,34 @@ export function createTurnaroundLayer({
   function allocLevel(s, level) {
     s.level = level;
     s.handles = {};
-    const p = pools;
-    for (const kind of HOME_KINDS) {
-      const home = s.homePose[kind];
-      if (!home) continue;
-      const handles = [];
-      for (const element of vehicleElements(kind, home.carts)) {
-        const pool = level === LEVEL_FAR ? p.far : p[element.pool], h = {pool: null, index: -1};
-        pool.alloc(h);
-        if (level === LEVEL_FAR) {
-          const rgb = colourOf(element.far.colour);
-          pool.colour[3 * h.index] = rgb[0]; pool.colour[3 * h.index + 1] = rgb[1]; pool.colour[3 * h.index + 2] = rgb[2];
-        }
-        handles.push(h);
-      }
-      s.handles[kind] = handles;
+    for (const key of Object.keys(s.homePose)) {
+      if (s.isDepot && (s.away >> slotNumber(key)) & 1) continue;      // the vehicle of this place is on a trip
+      allocSlot(s, key, level);
     }
+    if (s.isDepot) s.shownAway = s.away;
+  }
+  function allocSlot(s, key, level) {
+    const home = s.homePose[key], handles = [];
+    for (const element of vehicleElements(baseKind(key), home.carts)) {
+      const pool = level === LEVEL_FAR ? pools.far : views[element.pool], h = {pool: null, index: -1};
+      pool.alloc(h);
+      if (h.index >= 0 && level === LEVEL_FAR) {
+        const rgb = colourOf(element.far.colour);
+        pool.colour[3 * h.index] = rgb[0]; pool.colour[3 * h.index + 1] = rgb[1]; pool.colour[3 * h.index + 2] = rgb[2];
+      }
+      handles.push(h);
+    }
+    s.handles[key] = handles;
+  }
+  function freeSlot(s, key) {
+    for (const h of s.handles[key] ?? []) h.pool?.free(h);
+    delete s.handles[key];
   }
   function freeLevel(s) {
     for (const handles of Object.values(s.handles)) for (const h of handles) h.pool?.free(h);
     s.handles = {};
     s.level = -1;
+    freeTrips(s);
   }
   function admit(s, level) {
     allocLevel(s, level);
@@ -921,6 +1128,7 @@ export function createTurnaroundLayer({
     if (s.entry) refreshBridge(s.entry, 0);
   }
   function release(s) {
+    clearTrips(s);
     freeLevel(s);
     s.slotted = false; s.active = null; s.plan = null; s.aircraft = null; s.planned = null; s.followOcc = null; s.follow = null;
     s.out.length = 0; s.out.bridge = null;
@@ -928,6 +1136,7 @@ export function createTurnaroundLayer({
   }
   function releaseAll() {
     for (const s of bound.stands) if (s.slotted) release(s);
+    for (const d of bound.depots) { if (d.slotted) release(d); d.away = 0; }
     for (const s of bound.stands) { s.occupancies = null; }
     selected.length = 0;
   }
@@ -946,6 +1155,8 @@ export function createTurnaroundLayer({
     return true;
   }
   const seedOf = (s, o) => `${compiled?.plan?.date ?? ''}|${s.id}|${(o.arrival ?? o.departure)?.sourceIndex ?? ''}`;
+  const apron = decoded.roads ? createApronRoads(decoded.roads) : null;
+  let clearance = () => true;
   function planInput(s, o, withBridge) {
     const m = o.departure ?? o.arrival;
     const home = {};
@@ -956,6 +1167,7 @@ export function createTurnaroundLayer({
       type: m.visualType ?? m.type, airframe: m.aircraftDescriptor?.airframe, sizeClass: m.sizeClass ?? s.sizeClass,
       stand: {id: s.id, stop: [s.x, s.z], heading_deg: s.headingDeg, bridge: s.bridgeFlag},
       service: {home, bridge}, seed: seedOf(s, o),
+      ...(apron && s.roaded ? {roads: apron, clearance: (x, z, radius, t0, t1) => clearance(x, z, radius, t0, t1, o.target)} : null),
     };
   }
   const planKey = (s, o, withBridge) => `${s.id}|${Math.round(o.start * 10)}|${Math.round(o.end * 10)}|${withBridge ? 1 : 0}`;
@@ -979,13 +1191,21 @@ export function createTurnaroundLayer({
   function sill(plan) { return {stairs: plan?.st?.door1?.sill, belt: plan?.st?.holdAft?.sill}; }
 
   function bindPlan(s, o, plan) {
+    clearTrips(s);
     s.active = o; s.plan = plan;
+    if (plan.depotIdle) {                                            // the depot of each of the plan's trip vehicles, from its visits
+      s.tripDepot = plan.actors.map(() => null);
+      for (const v of plan.visits ?? []) s.tripDepot[v.actor] ??= bound.depotByKey.get(`${v.kind}|${v.depot.node}`) ?? null;
+      s.tripSlot = s.tripDepot.map(() => -1);
+      s.tripPos = new Float64Array(2 * plan.actors.length).fill(NaN);
+    } else { s.tripDepot = null; s.tripSlot = null; s.tripPos = null; }
     s.sills = sill(plan);
     s.sampledAt = NaN; s.forceSample = true;
     const target = o.target;
     s.aircraft = (t, pose) => { target.trip.sample(t - target.offset, pose); };
   }
   function toIdle(s) {
+    clearTrips(s);
     s.active = null; s.plan = null; s.aircraft = null; s.out.length = 0; s.out.bridge = null;
     writeIdle(s);
     if (s.entry) refreshBridge(s.entry, 0);
@@ -993,7 +1213,7 @@ export function createTurnaroundLayer({
 
   function updateState(s, t) {
     if (!ensureOccupancies(s)) return;
-    const o = occupancyAt(s.occupancies, t);
+    const o = occupancyAt(s.occupancies, t, s.roaded ? planner.EARLY_START_S : 0);
     if (!o) {
       if (s.active || s.planned) { toIdle(s); s.planned = null; }
       // Nothing is on the stand: plan the next occupancy shortly before it starts, so that no plan is built when it begins.
@@ -1021,9 +1241,43 @@ export function createTurnaroundLayer({
     counters.sampled++;
     for (let i = 0; i < s.out.length; i++) {
       const o = s.out[i];
-      writeVehicle(s, o.kind, o, s.sills);
+      if (s.tripDepot && s.plan.actors[i].depot) { writeTrip(s, i, o, s.plan); awayOf(s, i, o.visible); }
+      else writeVehicle(s, o.kind, o, s.sills);
     }
     if (s.entry) refreshBridge(s.entry, t);
+  }
+  // A depot vehicle on the road may be in view when its stand is not: its last known place counts.
+  function tripInView(s) {
+    const p = s.tripPos;
+    if (!p) return false;
+    for (let i = 0; i < p.length; i += 2) if (p[i] === p[i] && frustum.containsPoint(tmpPoint.set(p[i], s.ground + 2, p[i + 1]))) return true;
+    return false;
+  }
+  // The depot place of trip vehicle `i` of a stand: taken while it is on the road or at the stand, free again when it is parked.
+  function awayOf(s, i, visible) {
+    const d = s.tripDepot[i];
+    if (!d) return;
+    const slot = s.tripSlot[i];
+    if (visible && slot < 0) {
+      for (let k = 0; k < d.weight; k++) if (!((d.away >> k) & 1)) { d.away |= 1 << k; s.tripSlot[i] = k; break; }
+    } else if (!visible && slot >= 0) { d.away &= ~(1 << slot); s.tripSlot[i] = -1; }
+  }
+  // A stand that stops working (or leaves the range) gives its depot places back.
+  function clearTrips(s) {
+    if (s.tripSlot) for (let i = 0; i < s.tripSlot.length; i++) if (s.tripSlot[i] >= 0) { s.tripDepot[i].away &= ~(1 << s.tripSlot[i]); s.tripSlot[i] = -1; }
+    freeTrips(s);
+  }
+  // The vehicles shown parked at a depot follow its `away` mask.
+  function syncDepot(d) {
+    if (d.away === d.shownAway) return;
+    for (let k = 0; k < d.weight; k++) {
+      const was = (d.shownAway >> k) & 1, now = (d.away >> k) & 1;
+      if (was === now) continue;
+      const key = `${d.depotKind}#${k}`;
+      if (now) freeSlot(d, key);
+      else { allocSlot(d, key, d.level); writeVehicle(d, key, d.homePose[key], null); }
+    }
+    d.shownAway = d.away;
   }
 
   // ---------------------------------------------------------------------------------------------- dynamic instances
@@ -1050,7 +1304,7 @@ export function createTurnaroundLayer({
     let slot = 0;
     for (let i = 0; i < s.out.length; i++) {
       const o = s.out[i];
-      if (o.beacon && !pushBeacon(s, o.kind, o, slot++)) break;
+      if ((o.beacon || (o.flash && o.visible)) && !pushBeacon(s, o.kind, o, slot++)) break;
     }
   }
   function emitMarkers(s, t) {
@@ -1106,20 +1360,30 @@ export function createTurnaroundLayer({
     counters.followPlans++;
     return plan;
   }
+  // The car is one instance of the `followme` part while it shows (visible), freed otherwise; at most `budget.dynamic` of them.
   function emitFollow(s, t) {
     const o = followFor(s, t);
-    if (!o) return;
-    let plan = plans.get(`f|${planKey(s, o, true)}`);
-    if (plan === undefined) {
-      if (!takePlan()) return;
-      plan = followPlan(s, o);
+    let plan = null;
+    if (o) {
+      plan = plans.get(`f|${planKey(s, o, true)}`);
+      if (plan === undefined) {
+        if (!takePlan()) return;
+        plan = followPlan(s, o);
+      }
     }
-    if (!plan.active) return;
-    followMe.sampleFollowMe(plan, t, followScratch);
-    if (!followScratch.visible || pools.follow.count >= pools.follow.capacity) return;
-    const p = pools.follow, i = p.count++;
-    composeMatrix(p.matrix, i * 16, followScratch.x, s.ground, followScratch.z, followScratch.heading, 0, 1, 1, 1);
-    p.attr.aLit.array[i] = followScratch.beacon ? 1 : 0;
+    let visibleNow = false;
+    if (plan?.active) {
+      followMe.sampleFollowMe(plan, t, followScratch);
+      visibleNow = followScratch.visible;
+    }
+    let h = s.followHandle;
+    if (!visibleNow) { if (h.pool) { h.pool.free(h); followCount--; } return; }
+    if (!h.pool) {
+      if (followCount >= budget.dynamic || !views.followme.alloc(h)) return;
+      followCount++;
+    }
+    putMatrix(h, followScratch.x, s.ground, followScratch.z, followScratch.heading, null);
+    h.pool.attr.aLit.array[h.index] = followScratch.beacon ? 1 : 0;
     if (followScratch.beacon) pushBeacon(s, 'followme', followScratch, 7);
   }
 
@@ -1220,6 +1484,7 @@ export function createTurnaroundLayer({
     stale.length = 0;
     for (let i = 0; i < selected.length; i++) {
       const s = selected[i];
+      if (s.isDepot) continue;
       if (!s.occupancies) { if (deriveThisFrame >= DERIVE_PER_FRAME) continue; deriveThisFrame++; }
       updateState(s, seconds);
       if (s.active && s.plan) actives++;
@@ -1231,7 +1496,7 @@ export function createTurnaroundLayer({
     for (let i = 0; i < selected.length; i++) {
       const s = selected[i];
       if (!s.active || !s.plan) continue;
-      const inView = frustum.intersectsSphere(s.sphere);
+      const inView = frustum.intersectsSphere(s.sphere) || tripInView(s);
       if (inView && sampled < budget.active) {
         if (s.forceSample || s.sampledAt !== seconds) { sampleStand(s, seconds); sampled++; }
       } else if (s.forceSample || s.sampledAt !== seconds) stale.push(s);
@@ -1242,17 +1507,18 @@ export function createTurnaroundLayer({
       sampled++;
     }
     last.sampled = sampled; last.active = actives;
+    for (let i = 0; i < selected.length; i++) if (selected[i].isDepot) syncDepot(selected[i]);
     resolveBridges();
     // Beacons, chocks and cones and the follow-me car are rebuilt every frame from the stands that are working.
     const washPool = pools.wash ?? null, hadWash = washPool ? washPool.count : 0;
-    const had = pools.beacon.count + pools.marker.count + pools.follow.count;
-    pools.beacon.count = 0; pools.marker.count = 0; pools.follow.count = 0;
+    const had = pools.beacon.count + pools.marker.count;
+    pools.beacon.count = 0; pools.marker.count = 0;
     if (washPool) washPool.count = 0;
     // Beacons and the follow-me car first, so that chocks and cones never crowd them out of the budget.
     for (let i = 0; i < selected.length; i++) {
       const s = selected[i];
       if (s.active && s.plan) emitBeacons(s);
-      if (followMe) emitFollow(s, seconds);
+      if (followMe && !s.isDepot) emitFollow(s, seconds);
     }
     for (let i = 0; i < selected.length; i++) {
       const s = selected[i];
@@ -1263,12 +1529,10 @@ export function createTurnaroundLayer({
     if (washPool && (hadWash > 0 || washPool.count > 0)) washPool.dirty = true;
     last.washes = washPool ? washPool.count : 0;
     last.beacons = pools.beacon.count; last.markers = pools.marker.count;
-    const dynamicNow = pools.beacon.count + pools.marker.count + pools.follow.count;
-    if (had > 0 || dynamicNow > 0) pools.beacon.dirty = pools.marker.dirty = pools.follow.dirty = true;
-    let statics = 0;
-    for (const p of Object.values(pools)) { if (p === pools.beacon || p === pools.marker || p === pools.follow || p === pools.far || p === pools.wash) continue; statics += p.count; }
-    last.staticInstances = statics;
-    last.dynamicInstances = pools.beacon.count + pools.marker.count + pools.follow.count;
+    const dynamicNow = pools.beacon.count + pools.marker.count;
+    if (had > 0 || dynamicNow > 0) pools.beacon.dirty = pools.marker.dirty = true;
+    last.staticInstances = pools.lift.count + pools.plain.count + pools.rare.count;
+    last.dynamicInstances = dynamicNow;
     last.selected = selected.length;
     last.planned = counters.planBuilds;
     last.derived = counters.derived;
@@ -1304,12 +1568,13 @@ export function createTurnaroundLayer({
     setVisible(value) { visible = value; group.visible = value && !!pools && selected.length > 0; bridgeGroup.visible = value; },
     hide: id => bound.hidden(id),
     // For tests and the debug overlay: the stands drawn now, nearest first, and one stand's state.
-    selectedIds: () => selected.map(s => s.id),
+    selectedIds: () => selected.filter(s => !s.isDepot).map(s => s.id),
+    selectedDepots: () => selected.filter(s => s.isDepot).map(s => ({id: s.id, kind: s.depotKind, level: s.level, away: s.away, handles: Object.keys(s.handles)})),
     inspect(id) {
       const s = bound.byId.get(String(id));
       if (!s) return null;
       return {id: s.id, slotted: s.slotted, level: s.level, ground: s.ground, active: s.active, plan: s.plan, out: s.out, occupancies: s.occupancies,
-        handles: s.handles, bridgeController: s.entry?.controller?.id ?? null, bridgeHandle: s.entry?.handle ?? null, weight: s.weight};
+        handles: s.handles, trip: s.trip, sampledAt: s.sampledAt, bridgeController: s.entry?.controller?.id ?? null, bridgeHandle: s.entry?.handle ?? null, weight: s.weight};
     },
     pools: () => pools,
     bridgePool: () => bridgePool,
@@ -1318,12 +1583,17 @@ export function createTurnaroundLayer({
       const meshes = Object.values(p);
       const bridges = bridgePool?.count ?? 0;
       const drawCalls = (group.visible ? meshes.filter(x => x.mesh.visible && x.count > 0).length : 0) + (bridgeGroup.visible && bridges > 0 ? 1 : 0);
-      const triangles = meshes.reduce((sum, x) => sum + x.count * x.triangles, 0) + bridges * (bridgePool?.triangles ?? 0);
+      const parts = Object.values(views ?? {}), shared = ['lift', 'plain', 'rare'].map(key => p[key]).filter(Boolean);
+      const own = meshes.filter(x => !shared.includes(x)).reduce((sum, x) => sum + x.count * x.triangles, 0) + bridges * (bridgePool?.triangles ?? 0);
+      const triangles = parts.reduce((sum, x) => sum + x.count * x.triangles, 0) + own;                       // what is drawn
+      const processed = shared.reduce((sum, x) => sum + x.count * x.triangles, 0) + own;                       // what the vertex shader runs over
       return {
         enabled: true, stands: bound.stands.length, ...last, plans: plans.size, planBuilds: counters.planBuilds, followPlans: counters.followPlans,
         sampledTotal: counters.sampled, instances: last.staticInstances + last.dynamicInstances, cap: budget.instances, fixedCap: budget.fixed, dynamicCap: budget.dynamic,
-        bridges, farCap: budget.far, sampleLimit: budget.active, drawCalls, maxDrawCalls: MAX_DRAW_CALLS, triangles, hiddenRows: bound.hide.size, night: nightValue,
-        pools: {...Object.fromEntries(Object.entries(p).map(([key, x]) => [key, x.count])), bridge: bridges},
+        bridges, farCap: budget.far, sampleLimit: budget.active, drawCalls, maxDrawCalls: MAX_DRAW_CALLS, triangles, processedTriangles: processed,
+        hiddenRows: bound.hide.size, night: nightValue, depots: bound.depots.length, roads: !!decoded.roads,
+        meshes: Object.fromEntries(Object.entries(p).map(([key, x]) => [key, x.count])),
+        pools: {...Object.fromEntries(parts.map((x, i) => [Object.keys(views)[i], x.count])), ...Object.fromEntries(Object.entries(p).filter(([key]) => !['lift', 'plain', 'rare'].includes(key)).map(([key, x]) => [key, x.count])), follow: followCount, bridge: bridges},
       };
     },
     dispose() {

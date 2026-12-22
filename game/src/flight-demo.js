@@ -3,7 +3,7 @@ import * as T from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {createFlightLayer} from './flight-entry.js';
 import {occupanciesOf} from './turnaround-layer.js';
-import {createPracticeField,createPracticePoolDecals,practiceCarryOn,practiceMastPools,practiceObjects,practiceRouter,practiceService,practiceTaxiGraph} from './flight-apron.js';
+import {createPracticeField,createPracticePoolDecals,createPracticeRoadMarks,practiceCarryOn,practiceMastPools,practiceObjects,practiceRouter,practiceService,practiceTaxiGraph} from './flight-apron.js';
 import {createAirfieldObjects} from './airfield-objects.js';
 import {chooseProfile,readSignals} from './device-profile.js';
 import schedule from '../tests/fixtures/flights.json';
@@ -53,9 +53,11 @@ const network=practiceRouter(airport);
 // paints into the ground. This page has no tile lighting, so a stand-in draws them (flight-apron.js).
 const objectsLegend=practiceObjects(airport.stands);
 const objects=createAirfieldObjects({scene,manifest:{airfield_objects:objectsLegend},project:p=>p,profile,search:location.search});
+const service=practiceService(airport.stands);
+const roadMarks=createPracticeRoadMarks(scene,service.roads);
 const poolDecals=createPracticePoolDecals(scene,practiceMastPools(objectsLegend,profile.airfieldMastPools));
 const layer=createFlightLayer({scene,block:{schedule,options:{runway:'18',followMe:'always'}},airfields,profile,network,
-  serviceTable:practiceService(airport.stands),project:p=>p,objects,carryOn:practiceCarryOn(practiceTaxiGraph(airport))});
+  serviceTable:service,project:p=>p,objects,carryOn:practiceCarryOn(practiceTaxiGraph(airport))});
 scene.getObjectByName('Scheduled aircraft').castShadow=true;
 const shotsAt={lamps:43198.04,final:43193.08,touchdown:43200.08,takeoff:44139.08,above:43500.08,cockpit:43164.08};
 // Review views of the turnaround. They look at the ground, not at an airborne subject: the camera stays where it is put.
@@ -66,7 +68,9 @@ const spots={
   stand:{stand:'S4',eye:[283,9,-158],look:[237,3,-105],fov:38},
   standright:{stand:'S4',eye:[205,9,-52],look:[238,3,-105],fov:38},
   bridge:{stand:'S5',eye:[240,7,-78],look:[252,4,-42],fov:36},
-  apron:{at:43500.08,eye:[40,240,-470],look:[270,0,-60],fov:46}
+  apron:{at:43500.08,eye:[40,240,-470],look:[270,0,-60],fov:46},
+  // The crossing of the practice service road over the parallel taxiway: a bus of S3 waits for an aircraft that taxis along it.
+  road:{at:41916.08,eye:[40,9,236],look:[98,1,208],fov:44}
 };
 for(const spot of Object.values(spots)) if(spot.stand) spot.occupancy=occupanciesOf(layer.service,spot.stand)[0];
 // The default moment of a stand view: the service in full swing, 4 minutes after the aircraft stopped.

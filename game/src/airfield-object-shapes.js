@@ -430,8 +430,32 @@ const beacon = () => {
   geometry.userData.triangles = position.length / 9;
   return geometry;
 };
+// The catering truck (a box lift truck, an estimate of a typical one: 7.5 m by 2.5 m): a cab at the front (-z), a box behind it whose
+// floor rises on two columns to the door sill, its rear (+z) towards the aircraft with a dark opening and a steel platform plate.
+// `aSeg` 0 truck, 1 box (lifted by `aRaise` metres), 2 the columns (stretched in y from CATERING_COLUMN_Y0 to the floor).
+export const CATERING = {floorY: 1.45, columnY0: 0.95, boxTop: 3.85};
+const cateringTruck = s => {
+  s.box([-1.0, 0.5, -3.75], [1.0, CATERING.columnY0, 3.75], 'dark');                         // chassis
+  s.box([-1.15, CATERING.columnY0, -3.75], [1.15, 2.75, -2.15], 'white', 0, {front: 'white'});   // cab
+  s.box([-1.1, 1.65, -3.78], [1.1, 2.6, -3.72], 'glass');                                    // windscreen
+  for (const x of [-1.15, 1.15]) s.box([x - (x < 0 ? 0.04 : 0), 1.65, -3.5], [x + (x < 0 ? 0 : 0.04), 2.6, -2.45], 'glass');   // side windows
+  s.box([-1.18, CATERING.columnY0, -3.78], [1.18, 1.25, -2.15], 'blue');                      // bumper band
+  s.wheels([-2.7, 2.6], 0.5, 0.3, 1.15, 'tyre');
+};
+const cateringBox = s => {
+  s.box([-1.2, CATERING.floorY, -1.9], [1.2, CATERING.floorY + 0.25, 3.75], 'grey');            // floor frame
+  s.box([-1.2, CATERING.floorY + 0.25, -1.9], [1.2, CATERING.boxTop, 3.7], 'white', 0, {back: 'dark'});   // the box
+  s.box([-1.22, 2.35, -1.9], [1.22, 2.75, 3.7], 'blue');                                      // stripe
+  s.box([-1.1, CATERING.floorY + 0.25, 3.7], [1.1, CATERING.floorY + 0.35, 3.75], 'steel');     // platform plate at the opening
+};
+const cateringColumns = s => {
+  for (const z of [-0.6, 2.4]) for (const x of [-0.85, 0.85]) s.box([x - 0.09, CATERING.columnY0, z - 0.09], [x + 0.09, CATERING.floorY, z + 0.09], 'steel');
+};
 // Lamps: a pair at each end, [x, y, z] of the lamp centres of a part.
 const LAMPS = {
+  bus: {front: [[-0.85, 0.95, -6.0]], back: [[-0.85, 1.0, 6.0]]},
+  bowser: {front: [[-0.8, 0.9, -4.5]], back: [[-0.85, 1.2, 4.5]]},
+  catering: {front: [[-0.85, 0.95, -3.78]], back: [[-0.85, 1.1, 3.75]]},
   stairs: {front: [[-0.8, 1.55, -3.4]], back: [[-0.85, 0.95, 1.7]]},
   beltloader: {front: [[-0.75, 0.9, -1.2]], back: [[-0.8, 1.0, 3.3]]},
   tug: {front: [[-0.5, 0.55, -1.4]], back: [[-0.5, 0.6, 1.4]]},
@@ -467,6 +491,9 @@ const TURN_BUILD = {
   cart: () => PARTS.cart.build().geometry(),
   pushTug: () => segmented([[lamps(pushTug(), 'pushTug'), 0], [part(towBar), 1]]),
   followme: () => lit('followme')().geometry(),
+  bus: () => lit('bus')().geometry(),
+  bowser: () => lit('bowser')().geometry(),
+  catering: () => segmented([[lamps(part(cateringTruck), 'catering'), 0], [part(cateringBox), 1], [part(cateringColumns), 2]]),
   marker: () => segmented([[part(chock), 0], [part(cone), 1]]),
   beacon,
   bridge: () => segmented([[PARTS.bridgeRotunda.build(), 0], [PARTS.bridgeTunnel.build(), 1], [PARTS.bridgeCab.build(), 2]]),
@@ -475,14 +502,48 @@ const TURN_BUILD = {
 // one cone of which one is drawn; a stand never shows more than the instances counted in turnaround-layer.js).
 export const TURNAROUND_PARTS = {
   stairs: {tris: 340}, belt: {tris: 240}, gpu: {tris: 160}, tug: {tris: 240}, cart: {tris: 220}, pushTug: {tris: 260},
-  followme: {tris: 220}, marker: {tris: 50}, beacon: {tris: 32}, bridge: {tris: 268},
+  followme: {tris: 220}, marker: {tris: 50}, beacon: {tris: 32}, bridge: {tris: 268}, bus: {tris: 290}, bowser: {tris: 350}, catering: {tris: 300},
 };
 // Vehicle roof positions of the blinking beacon lens, [x, y, z] in the vehicle frame (z positive: back).
 export const BEACON_AT = {
   stairs: [0.8, 1.2, 1.5], beltloader: [0, 2.6, 2.6], gpu: [0, 1.4, 0.7], baggage: [0, 2.05, 0.6], tug: [0, 2.15, 0.9], followme: [0, 2.15, 0.1],
+  bus: [0, 3.35, 1.0], bowser: [0, 3.0, -3.7], catering: [0, 2.75, -2.9],
 };
 // What the far level of the new vehicles looks like (the others use FAR_BOXES): width, height, length, colour.
-export const TURNAROUND_FAR = {pushTug: {size: [2.4, 2.1, 5.0], colour: 'orange'}};
+export const TURNAROUND_FAR = {pushTug: {size: [2.4, 2.1, 5.0], colour: 'orange'}, catering: {size: [2.5, 3.9, 7.5], colour: 'white'}};
+
+// The parts that share one draw call. Each instance names the part it is (`aPartI`) and the vertex shader collapses the vertices of the
+// others (turnaround-layer.js): a group costs the vertices of all its parts for every instance, so the groups put parts together that
+// are about as many as each other and small: `lift` (stairs, belt loader, catering truck: the parts that rise to the door; every
+// stand has about one of each), `plain` (ground power unit, baggage tug, cart), `rare` (pushback tractor, follow-me car, bus, bowser).
+export const TURNAROUND_GROUPS = {
+  lift: ['stairs', 'belt', 'catering'],
+  plain: ['gpu', 'tug', 'cart'],
+  rare: ['pushTug', 'followme', 'bus', 'bowser'],
+};
+export const GROUP_OF = Object.fromEntries(Object.entries(TURNAROUND_GROUPS).flatMap(([group, names]) => names.map((name, id) => [name, {group, id}])));
+// One non-indexed geometry of all the parts of a group, `aPartV` naming the part of each vertex (the index in TURNAROUND_GROUPS), `aSeg` the
+// part's own segment (0 where it has none). userData.partTriangles: the triangles of each part.
+export function buildTurnaroundGroup(group) {
+  const names = TURNAROUND_GROUPS[group], pos = [], nor = [], col = [], glow = [], seg = [], partV = [], partTriangles = [];
+  names.forEach((name, id) => {
+    const g = TURN_BUILD[name](), n = g.getAttribute('position').count, segment = g.getAttribute('aSeg');
+    pos.push(...g.getAttribute('position').array); nor.push(...g.getAttribute('normal').array); col.push(...g.getAttribute('color').array); glow.push(...g.getAttribute('aGlow').array);
+    for (let i = 0; i < n; i++) { seg.push(segment ? segment.array[i] : 0); partV.push(id); }
+    partTriangles.push(n / 3);
+    g.dispose();
+  });
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  geometry.setAttribute('aGlow', new THREE.Float32BufferAttribute(glow, 1));
+  geometry.setAttribute('aSeg', new THREE.Float32BufferAttribute(seg, 1));
+  geometry.setAttribute('aPartV', new THREE.Float32BufferAttribute(partV, 1));
+  geometry.userData.triangles = pos.length / 9;
+  geometry.userData.partTriangles = partTriangles;
+  return geometry;
+}
 // The geometry of a turnaround part (the caller owns and disposes it).
 export function buildTurnaroundPart(name) {
   const geometry = TURN_BUILD[name]();
