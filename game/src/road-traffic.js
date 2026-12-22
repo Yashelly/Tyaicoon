@@ -4,6 +4,7 @@ import {fleetInstances,variation,vehicleTemplate} from './vehicle-fleet.js';
 import {buildTrafficLanes,trafficClock,localTraffic,trafficBody,resolveFlowCrossings} from './road-flow.js';
 import {createTrafficLod, projectedTrafficLength} from './traffic-lod.js';
 import {selectTrafficIndices, TRAFFIC_HYSTERESIS_METRES} from './traffic-presentation.js';
+import {accessRoads} from './traffic-access.js';
 import {registerWarmup} from './warmup.js';
 import {blendTailColor, duskTrafficLighting, trafficLampPoints} from './road-traffic-lighting.js';
 
@@ -60,6 +61,10 @@ export function streetTraffic({profile,date,model,streaming,controls,clock,scene
   }
   const elevation=c=>roadSurface(c.deck)(c.x,c.z);
   let roadsChanged=true, rebuild=true, paths=[], lastTime,lastX,lastZ,lastEnabled,lastNight,density=null;
+  // Minor roads by the site they lead to, where the lane network has sites (#45).
+  let access=null;
+  const setAccess=packed=>{access=accessRoads(packed);roadsChanged=true;rebuild=true;};
+  simulation?.accessFlow?.(setAccess);
   const roadTiles=new Map();  // tile key -> {roads, box}: leaf roads of the estimated flow (see the tick)
   // The lane network's coverage boxes in the model frame, so that a point is tested without a projection.
   const laneBoxes=(simulation?.coverage??[]).map(([w,s,e,n])=>{
@@ -275,7 +280,7 @@ export function streetTraffic({profile,date,model,streaming,controls,clock,scene
       }
       if(roadsChanged){
         const roads=[...roadTiles].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0).flatMap(([,tile])=>tile.roads);
-        const args=[roads,model.project,profile.behaviour?.ambientDemand,density,joins];
+        const args=[roads,model.project,profile.behaviour?.ambientDemand,density,joins,access];
         if(!repeatable && (building || paths.length)){
           // Keep the last complete street set while joining the next one.
           // Finish the active job even on long pans, coalescing newer inputs.
@@ -555,6 +560,7 @@ export function streetTraffic({profile,date,model,streaming,controls,clock,scene
   tick.drawn=()=>drawnLog?.slice()??[];
   tick.drawDistance=()=>effectiveDraw;
   tick.enabled=()=>ui.toggle.checked;
+  tick.setAccess=setAccess;
   tick.setDensity=index=>{density=index;roadsChanged=true;rebuild=true;};
   // Screenshot runs (perf.js show): the last tick ran with the current camera and no road rebuild is pending.
   tick.synced=()=>!building && !rebuild && camera.position.x===lastEyeX && camera.position.y===lastEyeY && camera.position.z===lastEyeZ;

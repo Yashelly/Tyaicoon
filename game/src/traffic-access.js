@@ -26,19 +26,38 @@ export function siteHour(site,patterns,weekday,hour){
   return {arrivals,departures};
 }
 
-// Needs the trip routes of traffic-demand.js. Null for a network without sites: today's rates apply.
-export function createAccessDemand(net){
+// Hourly rates of a site by the clock: `h` counts hours from midnight of `date`.
+function siteRates(date,patterns){
+  const firstDay=(new Date(date+'T00:00:00Z').getUTCDay()+6)%7,hours=new Map();
+  return (site,h)=>{
+    const key=site.id+'/'+((h%168)+168)%168;
+    if(!hours.has(key))hours.set(key,siteHour(site,patterns,((firstDay+Math.floor(h/24))%7+7)%7,((h%24)+24)%24));
+    return hours.get(key);
+  };
+}
+
+// The sites with their lanes and ends, and the part of a site's arrivals and departures that drives along each lane.
+// Needs the trip routes of traffic-demand.js. lane_shares() of harness/access_flow.py does the same for the city table.
+function siteShares(net){
   const data=net.accessSites;
-  if(!data)return null;
   if(data.version!==1)throw Error('Unsupported access sites.');
-  const firstDay=(new Date(net.date+'T00:00:00Z').getUTCDay()+6)%7,patterns=data.defaults.patterns;
   const sites=new Map(data.sites.map(s=>[s.id,{...s,lanes:[],entries:[],origins:[]}]));
   for(const lane of net.lanes.values())if(lane.accessOnly && lane.privateTraffic)sites.get(lane.site)?.lanes.push(lane);
-  const shares=new Map();  // lane -> the part of its site's arrivals and departures that drives along it
+  const shares=new Map(),feeds=new Map();  // feeds: street lane that leads only to sites -> [site, share of its arrivals]
   for(const site of sites.values()){
     const entered=site.lanes.filter(l=>Number.isFinite(l.destinationSteps));
     for(const lane of entered)for(const from of lane.incoming)
       if(from.privateTraffic && !from.accessOnly)site.entries.push({from,lane});
+    const mouths=[...new Set(site.entries.map(e=>e.lane))];
+    // A street lane that leads only here has the arrivals of the entrance, and is an entrance for the lanes before it.
+    for(const {from,lane} of site.entries)if(from.siteOnly){
+      const whole=lane.accessOnly?1/mouths.length:feeds.get(lane).filter(([s])=>s===site).reduce((n,[,share])=>n+share,0);
+      if(!feeds.has(from))feeds.set(from,[]);
+      feeds.get(from).push([site,whole/lane.incoming.filter(l=>l.privateTraffic && !l.accessOnly).length]);
+      for(const before of from.incoming)
+        if(before.privateTraffic && !before.accessOnly && !site.entries.some(e=>e.from===before && e.lane===from))
+          site.entries.push({from:before,lane:from});
+    }
     const out=site.lanes.filter(l=>Number.isFinite(l.outboundSteps)),tips=out.filter(l=>!l.incoming.some(p=>p.privateTraffic));
     const deepest=out.reduce((n,l)=>Math.max(n,l.outboundSteps),0);
     site.origins=tips.length?tips:out.filter(l=>l.outboundSteps===deepest);
@@ -49,23 +68,65 @@ export function createAccessDemand(net){
         for(const n of on)if(n.accessOnly)add(n,key,(shares.get(l)?.[key]??0)/on.length);
       }
     };
-    spread('arrivals','destinationSteps',[...new Set(site.entries.map(e=>e.lane))],entered);
+    spread('arrivals','destinationSteps',mouths,entered);
     spread('departures','outboundSteps',site.origins,out);
   }
   function add(lane,key,share){
     let s=shares.get(lane);if(!s)shares.set(lane,s={arrivals:0,departures:0});
     s[key]+=share;
   }
-  const hours=new Map();
-  function rates(site,h){
-    const key=site.id+'/'+((h%168)+168)%168;
-    if(!hours.has(key))hours.set(key,siteHour(site,patterns,((firstDay+Math.floor(h/24))%7+7)%7,((h%24)+24)%24));
-    return hours.get(key);
+  return {sites,shares,feeds};
+}
+
+// What the estimated flow (road-flow.js) needs of the sites, small enough to send from the worker: a display network
+// has no routes. Per way and direction: the site, its shares averaged over the length, and the speed. Null without sites.
+export function packAccessFlow(net){
+  if(!net.accessSites)return null;
+  const {sites,shares}=siteShares(net),ways=new Map();
+  for(const lane of net.lanes.values()){
+    if(lane.transit)continue;
+    const key=lane.way+'/'+Number(lane.direction==='backward');
+    let w=ways.get(key);if(!w)ways.set(key,w={metres:0,sites:new Map()});
+    w.metres+=lane.length;
+    if(!sites.has(lane.site))continue;
+    let s=w.sites.get(lane.site);if(!s)w.sites.set(lane.site,s={metres:0,first:0,arrivals:0,departures:0,hours:0});
+    const share=shares.get(lane);
+    s.metres+=lane.length;s.hours+=lane.length/lane.speedKph;
+    if(!lane.order)s.first+=lane.length;
+    s.arrivals+=(share?.arrivals??0)*lane.length;s.departures+=(share?.departures??0)*lane.length;
   }
+  const rows=[];
+  for(const [key,w] of ways){
+    // A way that is mostly a street stays one.
+    const [id,s]=[...w.sites].sort((a,b)=>b[1].metres-a[1].metres)[0]??[];
+    if(!s || s.metres*2<=w.metres)continue;
+    // Lanes side by side share the road: the flow is that of the whole direction.
+    const road=s.first||s.metres;
+    rows.push([key,id,s.arrivals/road,s.departures/road,Math.round(s.metres/s.hours*10)/10]);
+  }
+  return {date:net.date,patterns:net.accessSites.defaults.patterns,
+    sites:net.accessSites.sites.map(({id,arrivalsByUse})=>({id,arrivalsByUse})),rows};
+}
+// The roads of packAccessFlow by OSM way: {site, speed in km/h, flow(seconds) in cars an hour}, or null for a street.
+export function accessRoads(packed){
+  const rates=siteRates(packed.date,packed.patterns),sites=new Map(packed.sites.map(s=>[s.id,s]));
+  const roads=new Map(packed.rows.map(([key,id,arrivals,departures,speed])=>[key,{site:id,speed,flow(seconds){
+    const rate=rates(sites.get(id),Math.floor(seconds/HOUR));
+    return rate.arrivals*arrivals+rate.departures*departures;
+  }}]));
+  return (feature,reverse)=>roads.get(/(?:^|-)way-(\d+)(?:-|$)/.exec(feature)?.[1]+'/'+Number(reverse))??null;
+}
+
+// Null for a network without sites: today's rates apply.
+export function createAccessDemand(net){
+  if(!net.accessSites)return null;
+  const {sites,shares,feeds}=siteShares(net),rates=siteRates(net.date,net.accessSites.defaults.patterns);
   function flow(lane,time){
+    const h=Math.floor(time/HOUR);
+    if(lane.siteOnly)return {arrivals:(feeds.get(lane)??[]).reduce((n,[site,share])=>n+rates(site,h).arrivals*share,0),departures:0};
     const share=shares.get(lane),site=sites.get(lane.site);
     if(!share || !site)return {arrivals:0,departures:0};
-    const rate=rates(site,Math.floor(time/HOUR));
+    const rate=rates(site,h);
     return {arrivals:rate.arrivals*share.arrivals,departures:rate.departures*share.departures};
   }
   // Metres between two cars: what an access road holds is its flow divided by its speed.

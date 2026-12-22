@@ -1,5 +1,5 @@
 import {buildingTitle, buildingSummary, lightDescription, movingFeature, outdoorAdNames, readable, visibleObject} from './object-inspection.js';
-import {loadTrafficState} from './traffic-sim.js';
+import {loadAccessFlow,loadTrafficState} from './traffic-sim.js';
 import {streetTraffic} from './road-traffic.js';
 import {streetTransit} from './transit-street.js';
 import {prefetchService} from './transit-service.js';
@@ -1242,6 +1242,12 @@ async function loadViewer(data, baseUrl) {
       profile:data.roadTraffic,date:clockData.clock.date,model,streaming,controls,clock,scene,minPixels:profile.vehicleMinPixels,
       drawMetres:profile.vehicleDrawMetres,nearCapacity:profile.vehicleNearCapacity,farCapacity:profile.vehicleFarCapacity,
       repeatable:perfFlags.shots}) : null;
+    // Without the lane simulation the estimated flow asks for the access sites itself.
+    if (traffic && !operatingTraffic) loadAccessFlow(clockData, baseUrl).then(access => {
+      if (!access || discarded) return;
+      traffic.setAccess(access);
+      render();
+    }).catch(error => console.warn('Minor roads keep the rate of their class:', error));
     // One table for local estimates and distant traffic. Keep the legacy lane comparison
     // isolated, and retain the profile estimate on scenes without the optional files.
     if (traffic && !surveyMode && data.farTraffic && (params.get('farTraffic') === '1' ||

@@ -486,7 +486,7 @@ export function createDrivers(net,scheduled=()=>[],display=()=>[],options={}) {
     bodies.add(pose);cars.push(c);
   }
   function spacing(lane,level,t){
-    if(access && lane.accessOnly)return access.headway(lane,t);
+    if(access && (lane.accessOnly || lane.siteOnly))return access.headway(lane,t);
     return clamp(112.5/(.012+level)/lane.load,18,4500)/lane.demandScale;
   }
   // In the bubble with the far-traffic table (net.farDemand, traffic-far-demand.js): a lane's headway and entry
@@ -495,7 +495,7 @@ export function createDrivers(net,scheduled=()=>[],display=()=>[],options={}) {
   // A shared link needs room for a moving start and a clear junction
   // at both ends. Existing cars can use shorter links to continue a trip.
   function bubbleHeadway(lane,t){
-    if(access && lane.accessOnly)return access.headway(lane,t);
+    if(access && (lane.accessOnly || lane.siteOnly))return access.headway(lane,t);
     const r=farDemand()?.read(lane,t);
     if(net.standQueue?.has(lane) || lane.shared && lane.length<65)return Infinity;
     return r?clamp(1/Math.max(r.perMetre,1/4500),6.5,4500):spacing(lane,net.laneDemand(lane,t),t);
@@ -534,7 +534,7 @@ export function createDrivers(net,scheduled=()=>[],display=()=>[],options={}) {
       // Signal queues are already part of the link mean. A moving start
       // uses the flowing fraction. Form a stopped queue only on the entry
       // of a closed controller, never on a short internal crossing link.
-      const table=access && l.accessOnly?null:farDemand()?.read(l,at);
+      const table=access && (l.accessOnly || l.siteOnly)?null:farDemand()?.read(l,at);
       const signal=table && net.lamp(l,at);
       const queued=signal && signal!=='green' && !l.signalRoots && table.movingPerMetre<table.perMetre;
       const motion=queued ? undefined : table?.movingPerMetre;

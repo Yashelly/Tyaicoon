@@ -72,7 +72,8 @@ export function trafficLanes(...args) {
   do {result=job.next();} while(!result.done);
   return result.value;
 }
-export function* buildTrafficLanes(features,project,settings,bindDensity,joins) {
+// bindAccess(feature id, reverse): the site a minor road belongs to (accessRoads of traffic-access.js), or null.
+export function* buildTrafficLanes(features,project,settings,bindDensity,joins,bindAccess) {
   let batch=0;
   const sections=[], seen=new Set(), starts=new Map(), startsAt=new Map(), endsAt=new Map(), signals=new Map();
   const cell=(x,z)=>Math.floor(x/25)+','+Math.floor(z/25);
@@ -111,14 +112,18 @@ export function* buildTrafficLanes(features,project,settings,bindDensity,joins) 
         const offset=both && count===1 ? .85 : ((i+.5)/count-.5)*Math.max(3, (p.width||count*3.1)
           -1.45*Object.values(p.cycleway??{}).filter(v=>v==='lane').length)*(reverse?-1:1);
         const speed=parseFloat(p[reverse?'maxspeed:backward':'maxspeed:forward']??p.maxspeed);
-        const edge={key,kind,speed:Math.min(roads[kind][0],speed>0?speed:Infinity)/3.6,
-          load:roads[kind][1],demand,parts:[],start:path[0],end:path.at(-1)};
+        const site=bindAccess?.(f.id,reverse);
+        // The lanes of one direction share the flow of the road.
+        const access=site && {...site,lanes:directions.length===2 || !both ? count : reverse ? Math.ceil(count/2) : Math.floor(count/2)};
+        const edge={key,kind,speed:access ? access.speed/3.6 : Math.min(roads[kind][0],speed>0?speed:Infinity)/3.6,
+          load:access ? 0 : roads[kind][1],demand,access,parts:[],start:path[0],end:path.at(-1)};
         for(let j=1;j<path.length;j++){
           const [x,z]=path[j-1], dx=path[j][0]-x,dz=path[j][1]-z,len=Math.hypot(dx,dz);
           if(len>.1)edge.parts.push({x,z,dx:dx/len,dz:dz/len,len,offset,way:f.id,deck:p.deck_outline_id??f.id});
         }
         if(!edge.parts.length)continue;
-        const joint=xy=>[kind,role,p.layer||0,i,count,...xy].join('/'), point=xy=>[kind,role,p.layer||0,...xy].join('/');
+        const use=access ? access.site : role;
+        const joint=xy=>[kind,use,p.layer||0,i,count,...xy].join('/'), point=xy=>[kind,use,p.layer||0,...xy].join('/');
         edge.from=joint(raw[reverse?raw.length-1:0]);edge.to=joint(raw[reverse?0:raw.length-1]);
         edge.toPoint=point(raw[reverse?0:raw.length-1]);
         const list=starts.get(edge.from)??[];list.push(edge);starts.set(edge.from,list);
@@ -180,9 +185,10 @@ export function* buildTrafficLanes(features,project,settings,bindDensity,joins) 
     if(++batch%64===0)yield;
     if(processed.has(s))continue;
     let edge=s,tail=s,length=0,x0=Infinity,z0=Infinity,x1=-Infinity,z1=-Infinity;
-    const parts=[],stopLines=[];
+    const parts=[],stopLines=[],access=s.access ? [] : null;
     while(edge && !processed.has(edge)){
       processed.add(edge);tail=edge;owner.set(edge,paths.length);
+      access?.push([edge.access,edge.parts.reduce((sum,p)=>sum+p.len,0)]);
       for(const segment of edge.parts){
         segment.start=length;length+=segment.len;parts.push(segment);
         const x=segment.x+segment.dx*segment.len,z=segment.z+segment.dz*segment.len;
@@ -193,7 +199,7 @@ export function* buildTrafficLanes(features,project,settings,bindDensity,joins) 
       edge=successors.get(edge);if(predecessors.get(edge)>1)break;
     }
     tails.push(tail);
-    paths.push({parts,maxOffset:Math.max(...parts.map(p=>Math.abs(p.offset))),length,signal:signalAt(tail.end),stopLines,merge:null,hosts:false,speed:s.speed,load:s.load,demand:s.demand,key:s.key,phase:hash(s.key)*23,x0,z0,x1,z1});
+    paths.push({parts,maxOffset:Math.max(...parts.map(p=>Math.abs(p.offset))),length,signal:signalAt(tail.end),stopLines,merge:null,hosts:false,speed:s.speed,load:s.load,demand:s.demand,flow:access && meanFlow(access,length),key:s.key,phase:hash(s.key)*23,x0,z0,x1,z1});
   }
   // A dropped lane's path ends at the join; its cars go on in the neighbour lane's path from where that section
   // starts (`at`, metres along the host path), in that path's queue (mergeCar).
@@ -206,13 +212,18 @@ export function* buildTrafficLanes(features,project,settings,bindDensity,joins) 
   }
   if(bindDensity)for(const path of paths){
     if(++batch%64===0)yield;
-    path.density=bindDensity(path.parts,path.speed);
+    if(!path.flow)path.density=bindDensity(path.parts,path.speed);
   }
   if(joins){
     joins.clear();
     for(const [from,to] of nextJoins)joins.set(from,to);
   }
   return paths;
+}
+
+// Cars an hour in a lane of an access road, averaged over the ways of the path.
+function meanFlow(access,length){
+  return seconds=>access.reduce((sum,[road,metres])=>sum+road.flow(seconds)/road.lanes*metres,0)/length;
 }
 
 // The share of a full lane's demand on a lane that is dropped at a join and merges into its neighbour.
@@ -353,7 +364,8 @@ export function localTraffic(paths,time,x,z,radius,limit,options={}) {
     // Allow the slowest pace and latest departure. The entire previous queue,
     // including cars still held at a signal, is merged in separately below.
     if(prior)oldest=Math.max(oldest,Math.floor((travelled-speedLimit*dt-1/minimumFactor)/spacing-jitter/2));
-    const crowd=lane.density
+    // An access road holds its hourly flow divided by its speed: that part of the passing slots has a car.
+    const crowd=lane.flow ? Math.min(1,lane.flow(time.seconds)*spacing/(3600*speedLimit)) : lane.density
       ? Math.min(1,hourlyDensity(lane.density.hourly,time.seconds)*spacing/1000)*(lane.merge?droppedShare:1)
       : Math.min(1,(lane.demand??1)*lane.load*(.035+.75*time.level)/(1-lane.load*time.delay));
     // Test transit footprints only once a car or a merging guest needs this lane.
