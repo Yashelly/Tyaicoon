@@ -13,7 +13,7 @@ export function createLevelCrossings({scene,model,profiles,gaugeMm,trips,clock,c
     panel.hidden=true;
     button=document.createElement('button');
     button.className='rail-toggle';
-    button.onclick=()=>{ if (replay) clock.playAt(replay.date, Math.max(0,replay.start-6),1); };
+    button.onclick=()=>{ if (replay) clock.playAt(replay.repeatDaily ? clock.serviceDate() : replay.date, Math.max(0,replay.start-6),1); };
     panel.append(button);
     document.body.append(panel);
   }
@@ -58,7 +58,7 @@ export function createLevelCrossings({scene,model,profiles,gaugeMm,trips,clock,c
         const stamp=new Date(Math.round(replay.firstAt)*1000).toISOString().slice(11,16);
         const label=(state.closed?'Replay':'Watch')+' train '+replay.numbers.join(' + ')+' · '+stamp;
         if (button.textContent!==label) button.textContent=label;
-        button.title=site.name+' · '+replay.date;
+        button.title=site.name+' · '+(replay.repeatDaily ? date+' · Simulated daily repeat' : replay.date);
       }
     }
     if (panel) panel.hidden=!replay;

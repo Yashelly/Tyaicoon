@@ -50,3 +50,10 @@ test('reviewed crossing vertices override schematic track spacing locally',()=>{
   assert.deepEqual(line[0],[-1000,9]);
   assert.deepEqual(line.at(-1),[1000,9]);
 });
+
+test('daily simulated trains reserve crossings on the selected weekend', () => {
+  const site=prepareCrossing(profile,[{...train('A',100,40),repeatDaily:true}],model);
+  assert.equal(crossingState(site,'2026-03-07',200).closed,true);
+  assert.equal(crossingState(site,'2026-03-08',200).closed,true);
+  assert.equal(crossingState(site,'2026-03-08',250).closed,false);
+});

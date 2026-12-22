@@ -23,6 +23,19 @@ class RailNetworkTest(unittest.TestCase):
                                            stations=[a["id"], b["id"]][::call["direction"]])
                                       for call in a["calls"]])
 
+    def test_daily_repeat_requires_one_source_day_and_boolean(self):
+        spec = {**self.network, "repeatDaily": True}
+        network = compile_network(spec)["rail_network"]
+        self.assertIs(network["repeatDaily"], True)
+        self.assertEqual(network["journeys"][0]["date"], self.network["stations"][0]["date"])
+        self.assertNotIn("repeatDaily", compile_network(self.network)["rail_network"])
+        with self.assertRaises(ValueError):
+            compile_network({**spec, "repeatDaily": "true"})
+        spec = deepcopy(spec)
+        spec["stations"][1]["date"] = "2026-03-04"
+        with self.assertRaises(ValueError):
+            compile_network(spec)
+
     def test_both_directions(self):
         scene = attach({"bbox": [-.01, -.01, .02, .01]}, self.network)
         trips = scene["rail_network"]["journeys"]

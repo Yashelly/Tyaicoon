@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import {stationState, stationTrack, platformTrack, timetable} from './rail-service.js';
+import {stationState, stationTrack, platformTrack, timetable, serviceMatches} from './rail-service.js';
 import {prepareJourneys, journeyState, rideCamera} from './rail-journey.js';
 export {createLevelCrossings} from './level-layer.js';
 export {expandRailNetwork, railGrade} from './rail-journey.js';
@@ -94,7 +94,7 @@ function board(watch, focus, follow, rideJourney, findJourney, demos, playDemo) 
       search.value = '';
       empty.hidden = true;
       button.querySelector('strong').textContent = profile.name;
-      panel.querySelector('.rail-date').textContent = profile.date + ' · ' + calls.length + ' scheduled trains';
+      panel.querySelector('.rail-date').textContent = profile.date + (station.repeatDaily ? ' · Simulated daily repeat' : '') + ' · ' + calls.length + ' scheduled trains';
       panel.querySelector('.rail-source').textContent = profile.source + '. ' + (profile.evidence ?? 'Modeled passengers and train movements.');
       list.replaceChildren(...calls.map(call => {
         const row = document.createElement('div');
@@ -175,9 +175,9 @@ export function nearbyJourneys(candidates, target, limit, radius, followed, watc
 export function createRailLayer({profiles, network, journeys = [], scene, model, clock, controls, phone, showBoard, reducedMotion, night}) {
   const stations = profiles.map(profile => {
     const track = stationTrack(profile, model);
-    return {profile, track, centre:track.pose(0), calls:timetable(profile)};
+    return {profile, track, centre:track.pose(0), calls:timetable(profile), repeatDaily:network?.repeatDaily === true};
   });
-  const trips = prepareJourneys(journeys, stations, model);
+  const trips = prepareJourneys(journeys, stations, model, network?.repeatDaily);
   const findJourney = (station, call) => trips.find(j => j.date === station.profile.date &&
     j.number === String(call.number) && j.stops.some(s => s.station === station));
   for (const station of stations) {
@@ -190,11 +190,12 @@ export function createRailLayer({profiles, network, journeys = [], scene, model,
   }
   let current, resources = [], snapshot, lastSecond, lastDate, primaryTrip;
   const liveTrips = new Map();
-  let followedTrip, watchedTrip, watchedLocal, followTime, following = false;
+  let followedTrip, watchedTrip, watchedLocal, followTime, followedDate, following = false;
   function cancelFollow() {
     following = false;
     watchedTrip = followedTrip = watchedLocal = null;
     followTime = null;
+    followedDate = null;
     lastSecond = null;
   }
   controls.addEventListener('input', cancelFollow);
@@ -216,13 +217,14 @@ export function createRailLayer({profiles, network, journeys = [], scene, model,
     watchedLocal = watchedTrip ? null : call.number;
     const first = watchedTrip?.stops[0].call;
     const start = call.kind === 'origin' ? Math.max(call.arrival, call.departure - 60) : call.arrival - 12;
-    clock.playAt(current.profile.date, Math.max(first?.arrival ?? 0, start));
+    clock.playAt(current.repeatDaily ? clock.serviceDate() : current.profile.date, Math.max(first?.arrival ?? 0, start));
   }
   function follow() {
     if (following) { cancelFollow(); return; }
     if (snapshot?.journey) {
       followedTrip = primaryTrip;
       followTime = clock.localSeconds();
+      followedDate = clock.serviceDate();
     } else if (!snapshot?.visible) return;
     following = true;
     lastSecond = null;
@@ -233,7 +235,8 @@ export function createRailLayer({profiles, network, journeys = [], scene, model,
     following = true;
     const first = journey.stops[0].call;
     const start = first.kind === 'origin' ? Math.max(first.arrival, first.departure - 60) : first.arrival;
-    clock.playAt(journey.date, start, 8);
+    followedDate = journey.repeatDaily ? clock.serviceDate() : journey.date;
+    clock.playAt(followedDate, start, 8);
     followTime = start;
     lastSecond = null;
   }
@@ -275,7 +278,7 @@ export function createRailLayer({profiles, network, journeys = [], scene, model,
     for (const r of liveTrips.values()) r.train.dispose();
     liveTrips.clear();
   }
-  function journeyStats({number,date,distance,total,x,y,z,phase}) {
+  function journeyStats({number,distance,total,x,y,z,phase},date) {
     return {number,date,distance,total,x,y,z,phase};
   }
   function makePlatform(track) {
@@ -287,7 +290,7 @@ export function createRailLayer({profiles, network, journeys = [], scene, model,
     let changed = Boolean(demoChanged);
     const candidates = [];
     for (const trip of trips) {
-      if (trip.date !== date) continue;
+      if (!serviceMatches(date, trip.date, trip.repeatDaily)) continue;
       const state = journeyState(trip, time);
       if (state) candidates.push({trip,state});
     }
@@ -295,7 +298,7 @@ export function createRailLayer({profiles, network, journeys = [], scene, model,
       phone ? 650 : 1000, followedTrip, watchedTrip);
     if (following && followedTrip && !selected.some(c => c.trip === followedTrip)) {
       const end = followedTrip.stops.at(-1), departure = end.call.departure;
-      const naturalEnd = date === followedTrip.date && followTime !== null &&
+      const naturalEnd = date === followedDate && followTime !== null &&
         followTime <= departure && time >= departure && time-followTime <= 20;
       if (naturalEnd) {
         clock.playAt(date, departure, 1);
@@ -365,13 +368,13 @@ export function createRailLayer({profiles, network, journeys = [], scene, model,
       const primary = followingState ?? selected[0];
       primaryTrip = primary?.trip;
       snapshot = {time,date,following,visible:!!primary,trains,
-        journey:primary ? journeyStats(primary.state) : null};
+        journey:primary ? journeyStats(primary.state,date) : null};
       return Boolean(changed || selected.length);
     }
     const {centre, profile, calls} = current;
     const detail = Math.hypot(centre.x-camera.position.x, centre.z-camera.position.z, centre.y-camera.position.y) < (phone ? (profile.tracks ? 255 : 180) : 260);
     const localStates = resources.map((r,i) => {
-      const local = stationState(current.localTrackCalls[i], time, date === profile.date, profile);
+      const local = stationState(current.localTrackCalls[i], time, serviceMatches(date, profile.date, current.repeatDaily), profile);
       const half = (profile.consist?.length_m ?? 40) / 2;
       const visible = !!local && local.offset > r.track.start-half && local.offset < r.track.end+half;
       if (visible && !r.train) {
@@ -395,7 +398,7 @@ export function createRailLayer({profiles, network, journeys = [], scene, model,
       const stop = selected.find(c => c.state.stop?.station === current && trackIndex(c.state.stop.call) === i);
       const state = stop ? {...stop.state.stop.call,time,offset:0,doorOpen:stop.state.doorOpen,phase:stop.state.phase} : localStates[i].local;
       if (state) states.push(state);
-      const peopleState = state ?? (detail && date === profile.date ?
+      const peopleState = state ?? (detail && serviceMatches(date, profile.date, current.repeatDaily) ?
         stationState(current.trackCalls[i], time, true, profile) : null);
       if (detail && peopleState && !r.people) {
         r.people = createRailPeople({scene,profile,phone});
@@ -427,12 +430,12 @@ export function createRailLayer({profiles, network, journeys = [], scene, model,
       controls.flyTo({target:{x:p.x,y:p.y+1.6,z:p.z},distance:phone ? 46 : 36}, {instant:true});
     }
     if (lastSecond !== Math.floor(time) || lastDate !== date || changed || snapshot?.following !== following) {
-      if (!demos?.active) ui?.paint(current, status, time, date === profile.date, trains.length > 0, following, states);
+      if (!demos?.active) ui?.paint(current, status, time, serviceMatches(date, profile.date, current.repeatDaily), trains.length > 0, following, states);
       lastSecond = Math.floor(time);
     }
     lastDate = date;
     snapshot = {id:profile.id,time,date,detail,visible:trains.length > 0,following,state,people,trains,
-      calls:calls.length,journey:primary ? journeyStats(primary.state) : null};
+      calls:calls.length,journey:primary ? journeyStats(primary.state,date) : null};
     return Boolean(changed || trains.length || (detail && states.length));
   }
   return {trips, tick, pick, get tracking() { return following || demos?.tracking; }, ride(number) {

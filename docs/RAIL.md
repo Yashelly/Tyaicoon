@@ -70,6 +70,17 @@ under GPL-3.0-or-later. The [train body](https://github.com/zahhar/Tyaicoon/blob
 informed the consist fields. Acceleration of 0.45 m/s², braking of 0.55 m/s²
 and a 16 m/s cap are illustrative.
 
+## Repeat a reviewed day
+
+Set `repeatDaily` to true in the network input to simulate the same reviewed
+passenger timetable on every local calendar date, including weekends. All
+stations must share one source date. The board identifies the source day and
+the simulated daily repeat. This option does not assert that real services run
+on weekends or that their times are unchanged. Keep the original evidence and
+record this assumption in the city profile. Watch, Ride and crossing replay
+keep the clock on the selected date. Demonstrations remain explicitly dated.
+Omit the option or set it to false to retain dated service only.
+
 ## Ride across a tiled city
 
 Start with a connected sequence of railway ways. Check junctions, bridges,

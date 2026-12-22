@@ -44,7 +44,7 @@ export function journeyMotion(distance, duration, elapsed, passingStart = false,
   return clamp(v*(t-.5*up), 0, distance);
 }
 
-export function prepareJourneys(journeys, stations, model) {
+export function prepareJourneys(journeys, stations, model, repeatDaily = false) {
   const paths = new Map();
   const byId = new Map(stations.map(s => [s.profile.id,s]));
   return journeys.flatMap(input => {
@@ -60,7 +60,7 @@ export function prepareJourneys(journeys, stations, model) {
       return {station,call,at,side};
     });
     if (stops.length < 2 || stops.some((s,i) => !s || (i && (s.at <= stops[i-1].at || s.call.arrival < stops[i-1].call.departure)))) return [];
-    return [{number:String(input.number),date:input.date,line:input.line,consist:input.consist,path,stops}];
+    return [{number:String(input.number),date:input.date,repeatDaily:repeatDaily === true,line:input.line,consist:input.consist,path,stops}];
   });
 }
 

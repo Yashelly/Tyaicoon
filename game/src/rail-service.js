@@ -3,6 +3,10 @@
 const seconds = text => text.split(':').reduce((n, part) => n * 60 + Number(part), 0);
 const clamp = t => Math.max(0, Math.min(1, t));
 
+// Repetition is an explicitly simulated timetable, including weekends.
+export const serviceMatches = (date, sourceDate, repeatDaily = false) =>
+  Boolean(sourceDate && date && (repeatDaily === true || date === sourceDate));
+
 export function timetable(profile) {
   return profile.calls.map(call => ({...call, arrival: seconds(call.arrival), departure: seconds(call.departure)}))
     .sort((a, b) => a.arrival - b.arrival);

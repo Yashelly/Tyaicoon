@@ -22,3 +22,13 @@ test('track projects stop, ignores repeated vertices and preserves local heading
   assert.equal(track.pose(60).yaw,Math.PI/2);
   assert.throws(()=>stationTrack({track:[[0,0],[0,80]],stop:[0,40]}, {project:p=>p}));
 });
+
+test('daily repetition is explicit and includes weekends without changing source dates', async () => {
+  const {serviceMatches} = await import('../src/rail-service.js');
+  const source = '2026-03-03';
+  assert.equal(serviceMatches('2026-03-07', source), false);
+  assert.equal(serviceMatches(source, source), true);
+  assert.equal(serviceMatches('2026-03-07', source, true), true);
+  assert.equal(serviceMatches('2026-03-08', source, true), true);
+  assert.equal(serviceMatches('', source, true), false);
+});

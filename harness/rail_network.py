@@ -91,6 +91,11 @@ def compile_network(spec):
         if station["id"] in stations:
             raise ValueError("Duplicate rail station")
         stations[station["id"]] = station
+    repeat = spec.get("repeatDaily", False)
+    if type(repeat) is not bool:
+        raise ValueError("repeatDaily must be a boolean")
+    if repeat and len({station["date"] for station in stations.values()}) != 1:
+        raise ValueError("Daily repetition requires one shared source date")
     by_call = {}
     for key, station in stations.items():
         for call in station["calls"]:
@@ -142,6 +147,8 @@ def compile_network(spec):
     if by_call:
         raise ValueError(f"Unpaired station call {next(iter(by_call))}")
     network = {"version": 1, "gaugeMm": spec["gaugeMm"], "tracks": tracks, "journeys": journeys}
+    if repeat:
+        network["repeatDaily"] = True
     if "decks" in spec:
         if not isinstance(spec["decks"], list):
             raise ValueError("Invalid rail decks")

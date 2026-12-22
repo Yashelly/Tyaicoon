@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import {serviceMatches} from './rail-service.js';
 import {journeyMotion} from './rail-journey.js';
 
 // Solve against the same directed path as the renderer, including running offsets.
@@ -55,21 +56,23 @@ export function prepareCrossing(profile, trips, model) {
     const clearance=half+(profile.width/2+2)/hit.sine;
     const firstAt=timeAt(trip.stops,hit.at-clearance,false);
     const lastAt=timeAt(trip.stops,hit.at+clearance,true);
-    if (!dates.has(trip.date)) dates.set(trip.date,[]);
-    dates.get(trip.date).push({date:trip.date,start:firstAt-24,end:lastAt+8,firstAt,lastAt,numbers:[trip.number]});
+    const key = JSON.stringify([trip.date, trip.repeatDaily === true]);
+    if (!dates.has(key)) dates.set(key,[]);
+    dates.get(key).push({date:trip.date,repeatDaily:trip.repeatDaily === true,start:firstAt-24,end:lastAt+8,firstAt,lastAt,numbers:[trip.number]});
   }
   const events=[];
   for (const day of dates.values()) {
     day.sort((a,b)=>a.start-b.start);
     for (const event of day) {
       const prev=events.at(-1);
-      if (prev?.date===event.date && prev.end+8>=event.start) {
+      if (prev?.date===event.date && prev.repeatDaily===event.repeatDaily && prev.end+8>=event.start) {
         prev.end=Math.max(prev.end,event.end);
         prev.lastAt=Math.max(prev.lastAt,event.lastAt);
         prev.numbers.push(...event.numbers);
       } else events.push(event);
     }
   }
+  events.sort((a,b)=>a.start-b.start);
   const middle=(min+max)/2;
   const rails=[];
   for (const hit of paths.values()) {
@@ -80,7 +83,7 @@ export function prepareCrossing(profile, trips, model) {
 }
 
 export function crossingState(site,date,time) {
-  const day=site.events.filter(e=>e.date===date);
+  const day=site.events.filter(e=>serviceMatches(date,e.date,e.repeatDaily));
   const next=day.find(e=>e.end>time);
   const closed=Boolean(next && next.start<=time);
   const t=closed ? Math.max(0,Math.min(1,(time-next.start-4)/6,(next.end-time)/5)) : 0;
