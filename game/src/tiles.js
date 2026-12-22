@@ -1430,7 +1430,7 @@ export function createTileManager(options) {
       record.displayed = on;
       if (on) record.shownSince = now;
       // A tile that was never drawn appears at once when nothing else is on screen yet, or while the viewer does
-      // not draw the tiles yet (options.instant: before it takes over, the opening view's near tiles).
+      // not draw the tiles yet (options.instant: before its first frame, the opening view's near tiles).
       const instant = on && (!firstShown || Boolean(options.instant?.()));
       // A prepared leaf replaces the preview once. Parent exchanges
       // retain their complementary fade, including when zooming back in.
@@ -1991,9 +1991,13 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
     };
     requestFrame(step);
   });
+  // Nothing is on the screen yet: no renderer, or a viewer that opens on its first wave has not drawn a frame.
+  const unseen = () => !gpu || Boolean(firstWave) && lastProjection === null;
   async function prepare(record, twinsOn, twinsOff) {
     if (globalThis.__bisect?.has('noDraw')) return;
-    if (!gpu) return;
+    // Before the first frame there is no frame to protect: these tiles are uploaded by that frame, and their programs
+    // compiled with the viewer's other ones (main.js firstCompile).
+    if (unseen()) return;
     const {renderer, camera} = gpu;
     const {group, timings} = record.result;
     if (!ordered && !manifest.wrapped) installStaticRanges(group);
@@ -2017,7 +2021,7 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
       grant = performance.now();
       const priority = uploads && (ceilingBytes ?? Infinity) === Infinity && !record.entry.parent
         ? manager.uploadPriority(record) : Infinity;
-      extra = priority < 0 || (record.wanted && priority < 8) ? 3 : 0;
+      extra = priority < 0 || (record.wanted && priority < 8) || (record.wanted && opening) ? 3 : 0;
       waitMs += grant - started;
       slices++;
       return live();
@@ -2050,7 +2054,8 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
     if (timings) Object.assign(timings, {slices, uploadWait, compileMs: performance.now() - compileStart});
   }
   const manager = createTileManager({manifest, baseUrl, builder, parent: root, budgetBytes, ceilingBytes, idleUnloadMs, graceMs, unloadFactor, maxParentLevel, maxParentBuilds, maxHeavyBuilds, maxReachLeaves, reachManaged, heavyBuildBytes, startAllowanceBytes, ceilingMode, minShowMs, releaseStandIns, countFirstWave, ownCostParents, parentCost, prefetchHeldParents, keepPostedMerges, keepRecentSelections, panRelease, rawCacheBytes, onLimited, onEvent, frame, ordered,
-    shared: () => new Set([...shared.owned(), ...advertising.owned(), ...signs.owned()]), prepare, instant: () => !gpu,
+    shared: () => new Set([...shared.owned(), ...advertising.owned(), ...signs.owned()]), prepare,
+    instant: unseen,
     onPrepared: () => render(),
     onChange(event) {
       const result = event.record.result;
@@ -2090,7 +2095,10 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
   const loadRadius = radius => typeof radius === 'number' ? Math.min(Math.max(1, radius), legacyFar)
     : radius ? radius.far + 250 : legacyFar;
   const eye = new THREE.Vector3(), aim = new THREE.Vector3();
-  let primeKeys = [];
+  // `opening`: the tiles of the opening view are still arriving. A few short uploads may then share one frame, on phones
+  // too: at one per frame a view of thirty small tiles took another second to fill.
+  // `firstWave`: the tiles the first frame waits for when the viewer is assembled before they are built (prime).
+  let primeKeys = [], opening = false, firstWave = null;
   let lastProjection = null, lastGoal = null, lastUpdate = 0, animating = false, extraFar = null;
 
   function update(camera, target, radius, goal = null) {
@@ -2172,21 +2180,31 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
     fadingBoxes: () => manager.fadingBoxes(),
     // Load the tiles for a provisional camera before the viewer is assembled: the overview, or `view`
     // ({position, target, radius}, scene metres) when the viewer opens somewhere else (the game's home view).
+    // `wave`: keys, for a viewer with nothing to draw under missing tiles that opens on its nearest ones: return once
+    // the first of them is built, so the viewer is assembled while the others build. Its first frame waits for
+    // firstWaveBuilt(), and the remaining tiles appear around them.
     // `near`: return once the wanted leaves are built; the wanted HLOD parents keep loading and fade in as they
     // arrive (docs/MUNICIPAL.md R8). Only for a viewer that draws the base layer under tiles not drawn yet.
-    async prime(aspect, view = null, {near = false, firstTiles = []} = {}) {
+    async prime(aspect, view = null, {near = false, firstTiles = [], wave = null} = {}) {
       const {camera, aimAt} = primeCamera(aspect, view);
       update(camera, aimAt, view?.radius ?? null);
       primeKeys = manager.wanted().map(record => record.key);
       manager.pin(primeKeys);
       // Let the viewer start shader warm-up once the landmark and slope are ready.
       // Other home tiles remain pinned for water and street detail as usual.
-      if (!ordered) builder.holdRecycling?.(manager.whenBuilt(primeKeys));
-      if (near && firstTiles.length) await manager.whenBuilt(firstTiles);
+      const all = Promise.resolve(manager.whenBuilt(primeKeys));
+      opening = !ordered;
+      all.then(() => { opening = false; });
+      builder.holdRecycling?.(all);
+      firstWave = wave?.length ? wave : null;
+      if (firstWave) await manager.whenBuilt(firstWave.slice(0, 1));
+      else if (near && firstTiles.length) await manager.whenBuilt(firstTiles);
       else await (near ? manager.nearReady() : manager.ready());
       manager.forgetShown();
       if (!manifest.wrapped) addWaterProxy();
     },
+    // Resolves once the tiles of prime's `wave` are built; null without one.
+    firstWaveBuilt: () => firstWave && Promise.resolve(manager.whenBuilt(firstWave)),
     // Viewer parts built once from the terrain under them (water banks, fountains) wait for the opening tiles
     // that can load within the memory ceiling. Base elevation covers the rest (docs/MUNICIPAL.md R8).
     openingBuilt() {

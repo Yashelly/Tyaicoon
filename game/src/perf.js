@@ -147,10 +147,11 @@ export function playable() {
 // - `modules-ready`: the viewer's script is downloaded, parsed and evaluated.
 // - `tiles-requested`: the opening view's tiles are chosen and their downloads asked for.
 // - `opening-tiles`: the tiles the viewer waits for before it is assembled are built.
+// - `first-wave`: the nearest tiles, which the first frame waits for in a scene without a base layer, are ready.
 // - `viewer-built`: scene, controls and panels are assembled.
 // - `shaders-submitted`, `shaders-linked`: the programs of the first frame are handed to the driver, and ready.
 // - `water-built`: the final water and fountains are in the scene.
-export const STARTUP_MARKS = ['modules-ready', 'tiles-requested', 'opening-tiles', 'viewer-built',
+export const STARTUP_MARKS = ['modules-ready', 'tiles-requested', 'opening-tiles', 'first-wave', 'viewer-built',
   'shaders-submitted', 'shaders-linked', 'water-built'];
 export const MILESTONES = ['scene-fetched', 'scene-parsed', 'first-frame', 'playable', 'complete-frame', 'scene-ready'];
 

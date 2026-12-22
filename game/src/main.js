@@ -1282,7 +1282,9 @@ async function loadViewer(data, baseUrl) {
   // tiles are not loaded yet (docs/MUNICIPAL.md R8); the early base frame covers the wait.
   const warmed = warmScene();
   mark('shaders-submitted');
-  const firstCompile = Promise.all([warmed.then(() => mark('shaders-linked')), base?.ready.catch(() => {})])
+  // Without a base layer the first frame waits for the nearest tiles instead (openTiles), and for their programs.
+  const wave = streaming.firstWaveBuilt()?.then(() => { mark('first-wave'); return warmScene(); });
+  const firstCompile = Promise.all([warmed.then(() => mark('shaders-linked')), base?.ready.catch(() => {}), wave])
     .then(() => { shadersReady = true; render(); });
   // Playable (perf.js): the first compiled frame with the near tiles and the base layer is drawn and the camera
   // responds. The game view's status goes then, while the far HLOD parents, the timetable, advertising, tree
@@ -3007,6 +3009,9 @@ async function loadViewer(data, baseUrl) {
   }));
 }
 
+// The tiles a viewer without a base layer shows first: the one under the camera's target and those around it.
+const OPENING_TILES = 9;
+
 // Scene format v3 streaming (game/src/tiles.js); tiles are built by tile-build.js in workers.
 // ?workers=0 builds inline, ?tileBudgetMb= overrides the profile's tile memory budget (1 GB on desktop); ?ceilingMode=,
 // ?heavyBuilds=, ?heavyMb=, ?startAllowanceMb= and ?minShow= override the phone's tile loading rules (tuning);
@@ -3067,11 +3072,17 @@ async function openTiles(data, baseUrl, scene, primeView = () => null, onStreami
   if (focusOpening && firstTiles.length && standIn?.base) {
     streaming.manager.holdLeaves(standIn.base.downloaded);
   }
+  // Without a base layer nothing can be drawn before the detailed tiles. Do not wait for all of them: the viewer is
+  // assembled on the tile under the camera's target while the next ones build, its first frame waits for the nearest
+  // OPENING_TILES, and the rest appear around them. ?openingTiles=0 waits for the whole view, to compare.
+  const nearest = params.has('openingTiles') ? Number(params.get('openingTiles')) || 0 : OPENING_TILES;
+  const staged = !standIn && nearest > 0 && view && streaming.manager.hlod && !surveyMode && !perfFlags.shots && !streaming.v1Scene;
+  const wave = staged ? firstTiles.length ? firstTiles : requested.slice(0, nearest) : null;
   mark('tiles-requested');
   loadStep('Loading the tiles of the opening view');
-  await streaming.prime(aspect(), view, {near: Boolean(standIn), firstTiles});
+  await streaming.prime(aspect(), view, {near: Boolean(standIn), firstTiles, wave});
   mark('opening-tiles');
-  if (card) streaming.manager.prioritizeOpening([]);
+  if (card) Promise.resolve(streaming.firstWaveBuilt()).then(() => streaming.manager.prioritizeOpening([]));
   return streaming;
 }
 
