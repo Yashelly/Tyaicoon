@@ -1442,7 +1442,7 @@ async function loadViewer(data, baseUrl) {
       const t0=roadCost?performance.now():0;
       moved=Boolean(scheduled?.tick(time));
       const t1=roadCost?performance.now():0;
-      trafficChanged=traffic?.(time,moved);
+      trafficChanged=traffic?.(time,moved,scheduled?.waiting);
       if(roadCost){roadCost.transitMs+=t1-t0;roadCost.trafficMs+=performance.now()-t1;roadCost.ticks++;}
       if(trafficChanged || moved)render();
     }

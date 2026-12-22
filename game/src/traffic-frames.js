@@ -35,15 +35,16 @@ export function createTrafficFrames(net, {extrapolateSeconds = .1, catchUp = 1, 
     for (const f of frames) for (const array of [f.cars, f.transit]) if (array.buffer.byteLength) buffers.push(array.buffer);
     if (buffers.length) recycle(buffers);
   }
-  let notBefore = -Infinity;  // after a seek, snapshots of earlier times still in flight are dropped
+  let seekId = 0;
   function receive(message, moving = false) {
+    // The worker sends each new name only once, even if its first snapshot
+    // was still in flight when the clock jumped forward or backward.
     for (const [n, id] of message.names) { names.set(n, id); numbers.set(id, n); }
+    if ((message.seekId ?? 0) !== seekId) { drop([message]); return; }
     const carsLength = message.carsLength ?? message.cars.length, transitLength = message.transitLength ?? message.transit.length;
     const frame = {time: message.time, generation: message.generation, street:message.street, cars: message.cars, transit: message.transit,
       carsLength, transitLength, ascending: ascending(message.cars, carsLength), carAt: null,
       tripAt: offsets(message.transit, TRANSIT_FIELDS, transitLength)};
-    if (message.time < notBefore) { drop([frame]); return; }
-    notBefore = -Infinity;
     const last = history.at(-1);
     // A camera refill republishes the worker's leading tick. Surviving
     // cars keep their ids and timeline. Keep the samples bracketing the
@@ -97,8 +98,8 @@ export function createTrafficFrames(net, {extrapolateSeconds = .1, catchUp = 1, 
     return shown;
   }
   // After a seek the snapshots of the old time are no use: show nothing until the worker's new ones arrive.
-  function seek(t) {
-    notBefore = t - 1;
+  function seek() {
+    seekId++;
     drop(history); history = []; cur = prev = null; shown = null; shownFor = NaN; carsRevision = -1; rosterRevision = -1;
     revision++;
   }
@@ -227,6 +228,7 @@ export function createTrafficFrames(net, {extrapolateSeconds = .1, catchUp = 1, 
     return (prev??cur).street;
   }
   return {receive, advance, seek, displayTime, street, peekTime, carsAt, transitPose, transitFrame, inspect,
+    get seekId() { return seekId; },
     get ready() { return history.length > 0; }, get revision() { return revision; }, get time() { return history.at(-1)?.time; },
     get generation() { return history.at(-1)?.generation; }};
 }

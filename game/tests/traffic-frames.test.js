@@ -35,10 +35,58 @@ test('snapshots that are no longer kept go back to the worker', () => {
   for (let i = 0; i < 4; i++) { frames.receive(snapshot(10 + i / 2, [[1, i]])); frames.advance(10 + i / 2); }
   assert.ok(returned.length >= 4, 'the trimmed snapshots return their car and transit buffers');
   const before = returned.length;
-  frames.seek(100);
+  frames.seek();
   assert.ok(returned.length > before, 'a seek returns every kept snapshot');
-  frames.receive(snapshot(50, [[1, 0]]));  // older than the seek: dropped and returned at once
+  frames.receive(snapshot(50, [[1, 0]]));  // sent before the seek: dropped and returned at once
   assert.ok(returned.length > before + 2);
+});
+
+test('a backward seek rejects late snapshots but keeps their one-time vehicle names', () => {
+  const returned = [];
+  const frames = createTrafficFrames(net, {recycle: buffers => returned.push(...buffers)});
+  frames.seek();
+  const late = {...snapshot(101, [[7, 80]]), seekId: frames.seekId};
+  frames.seek();
+  const revision = frames.revision;
+  frames.receive(late);
+  assert.equal(frames.ready, false);
+  assert.equal(frames.revision, revision);
+  assert.equal(frames.displayTime(10), null);
+  assert.deepEqual(returned, [late.cars.buffer, late.transit.buffer]);
+  frames.receive({...snapshot(10, [[7, 5]]), seekId: frames.seekId, names: []});
+  assert.equal(frames.carsAt(10)[0].id, 'car7');
+  frames.receive({...snapshot(102, [[7, 90]]), seekId: late.seekId});
+  assert.equal(frames.time, 10);
+  assert.equal(frames.carsAt(10)[0].x, 5);
+});
+
+test('coalesced seeks republish the previous leading tick under the new request', async () => {
+  const {createTrafficState} = await import('../src/traffic-sim.js');
+  const raw = {bbox: [25, 54, 26, 55], movements: [], turnRestrictions: [], crossings: [], controls: [],
+    lanes: [{id: 'l', way: 1, from: 1, to: 2, coordinates: [[25, 54], [25.001, 54]], speedKph: 50, highway: 'primary'}]};
+  const profile = {weekly: Array.from({length: 7}, () => Array(24).fill(0))}, date = '2026-12-04';
+  const previousSelf = globalThis.self, packets = [];
+  globalThis.self = {postMessage: packet => packets.push(packet)};
+  try {
+    await import('../src/traffic-worker.js?seek-test');
+    const worker = {postMessage: data => globalThis.self.onmessage({data})};
+    const sim = createTrafficState(raw, profile, date, worker);
+    worker.postMessage({type: 'init', raw, profile, date});
+    sim.request(40, 0);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const old = packets.splice(0);
+    assert.equal(old.at(-1).time, 41);
+    sim.request(100, 0);
+    sim.request(41, 0);
+    for (const data of old) worker.onmessage({data});
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(sim.frames.ready, false);
+    assert.equal(packets[0].time, 41);
+    for (const data of packets) worker.onmessage({data});
+    assert.equal(sim.frames.displayTime(41), 41);
+  } finally {
+    globalThis.self = previousSelf;
+  }
 });
 
 test('a moving camera refill replaces the future endpoint without jumping to it',()=>{

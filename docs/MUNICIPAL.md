@@ -151,6 +151,14 @@ Set `"activityGrid": "activity.json"` in the file selected by `far_traffic_file`
 
 Each 500 m cell assigns homes and workplaces to nearby road vertices. Floor area uses the outer footprint and an estimated storey count from eave height. Check `totals_m2` for unknown uses and large courtyards. These weights are estimates. Measured counts and the [local vehicle simulation](../game/README.md#traffic-and-public-transport) serve different purposes.
 
+### Traffic worker protocol
+
+The [lane worker](../game/src/traffic-worker.js) receives the displayed time and camera area. It transfers packed positions and delays to the [viewer](../game/src/traffic-frames.js), which interpolates between ticks and returns old buffers for reuse. Every clock seek has an ID. Replies to a previous seek can still introduce vehicle names, but their positions cannot replace the current frame.
+
+On eligible desktops the lane worker also forwards the timetable and compact lane geometry once through a message channel to the [timetable worker](../game/src/transit-follow-worker.js). The lane simulation accounts for nearby traffic. The timetable simulation follows scheduled trips across the city. Each keeps its own queue history. The viewer requests one pair of consecutive seconds at a time, reuses local route shapes and draws the interpolated vehicles. A camera turn alone sends no timetable request.
+
+To compare the two paths, load the same place and service time with and without `?transitWorker=0`. Pause the clock, rotate the camera, seek forward and back, and compare the vehicle IDs and positions after both simulations settle. Check memory across the page and workers as well as frame times. The additional worker keeps its own route data. No timetable or tile format changes are needed.
+
 ## Street posters
 
 Use the [fictional market](../examples/harbor/posters.json) to try the [poster renderer](../game/scripts/build-ad-creatives.mjs) in Chrome. Run this after staging a [game release](DEPLOY.md) and before uploading it.

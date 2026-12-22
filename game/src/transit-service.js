@@ -617,9 +617,11 @@ export async function readService(reference,base,traffic,options={}){
   const index=serviceIndex(service,localLanes ? null : traffic,reference.models);
   // A bubble must receive initial offsets before its first service seek.
   if (localLanes && options.beforeAttach) await options.beforeAttach(index);
-  traffic?.attachService?.(service,reference.models,undefined,movement);
+  const display=localLanes && !options.repeatable && options.workerSpeed ? {index,speed:options.workerSpeed} : null;
+  const stream=traffic?.attachService?.(service,reference.models,undefined,movement,display);
   if (!scheduled) return index;
-  const followed=followIndex(index,options.repeatable ? {...movement,catchUpMs:0} : movement);
+  const followed=followIndex(index,stream ? {...movement,stream,warmUp:false}
+    : options.repeatable ? {...movement,catchUpMs:0} : movement);
   return options.timetableOnly ? withTimetableReplay(index, followed, options.timetableOnly) : followed;
 }
 

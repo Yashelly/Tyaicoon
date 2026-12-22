@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {once} from 'node:events';
 import {serviceIndex, pointAlong} from '../src/transit-service.js';
 import {createTransitFollow, followIndex, liveShiftedIndex} from '../src/transit-follow.js';
+import {followStream, serveFollowPairs} from '../src/transit-follow-stream.js';
 
 // A fictional line: a straight street east for 3 km with three stops, and the way back. Buses run every 40 s, some
 // of them slower to start, so that later ones catch up and follow; one block runs out and back with a layover.
@@ -79,6 +81,41 @@ function snapshot(follow, time) {
 // Slices of a thousandth of a millisecond: every unit of work ends a slice.
 const sliced = () => create({catchUpMs: .001});
 function catchUp(follow, time) { let calls = 0; while (!follow.ready(time)) calls++; return calls; }
+
+test('streamed lane pairs preserve the roster, interpolation and layovers through seeks', async () => {
+  const options = {laneSequences: {pathFor: () => null}, warmUp: false, replay: 3, fastReplay: 3};
+  const local = create({...options, catchUpMs: 0, sliceMs: 0});
+  const view = serviceIndex(timetable(), null), worker = serviceIndex(timetable(), null);
+  const {port1, port2} = new MessageChannel();
+  const stop = serveFollowPairs(port2, createTransitFollow(worker, {...options, sliceMs: 0}), worker);
+  const stream = followStream(port1, view, () => 1);
+  const display = createTransitFollow(view, {...options, stream});
+  const signal = AbortSignal.timeout(10000);
+  const receive = () => once(port1, 'message', {signal});
+  const between = follow => view.data.trips.filter(trip => follow.betweenTrips(trip)).map(trip => trip[0]);
+  async function compare(time) {
+    while (!display.ready(time)) await receive();
+    assert.deepEqual(snapshot(display, time), snapshot(local, time));
+    assert.deepEqual(between(display), between(local));
+  }
+  try {
+    await compare(36700.1);
+    assert.ok(between(display).length);
+    while (stream.stats.received < 2) await receive();
+    await compare(36700.85);
+    assert.equal(display.ready(36701.2), true, 'the next second was prepared in advance');
+    for (const time of [36701.2, 36810.4, 36700.3]) await compare(time);
+    assert.equal(display.stats.ticks, 0);
+    assert.equal(stream.stats.fallback, null);
+    stream.close('worker failure');
+    catchUp(display, 36810.4);
+    assert.deepEqual(snapshot(display, 36810.4), snapshot(local, 36810.4));
+    assert.ok(display.stats.ticks > 0);
+  } finally {
+    stream.close();
+    stop();
+  }
+});
 
 test('a partially prepared lane tick keeps the old roster visible through every slice and seek', t => {
   let now = 0;

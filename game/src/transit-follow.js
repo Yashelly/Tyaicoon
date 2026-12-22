@@ -1205,6 +1205,13 @@ export function createTransitFollow(index, options = {}) {
     endSeek(r.value);
     return true;
   }
+  // The dedicated timetable worker can run whole steps. The display
+  // thread only needs the adjacent states used by its interpolator.
+  function preparePair(k) {
+    advance(k);
+    jumped = 0;
+    return ticks;
+  }
   // Use one browser task per slice between road ticks. Nested timers add
   // several milliseconds to every slice, delaying the first visible bus.
   let landed = false, previousLag = Infinity;
@@ -1235,7 +1242,17 @@ export function createTransitFollow(index, options = {}) {
   // Finish the original seek first, then slice the seconds the clock moved during replay. Otherwise the first
   // active() call runs all those ticks in one frame. Only chase a shrinking gap so a fast clock cannot starve
   // the first roster. Normal playback and jumps outside the step limit still go through advance().
+  let stream = o.stream;
   function ready(time) {
+    if (stream) {
+      const pair = stream.read(Math.floor(time));
+      if (pair === null) return false;
+      if (pair) { ticks = pair; return true; }
+      // The display snapshots contain no queue history. Restart the local
+      // replay from the timetable on worker failure or accelerated playback.
+      stream = null;
+      ticks = null;
+    }
     if (!(o.catchUpMs > 0)) return true;
     const k = Math.floor(time);
     if (!seek && !landed) {
@@ -1326,7 +1343,8 @@ export function createTransitFollow(index, options = {}) {
   // only sort again after a tick or a seek replaces a snapshot.
   let rosterA, rosterB, roster;
   function active(time) {
-    advance(time);
+    if (!stream) advance(time);
+    else if (!ticks) return [];
     if (ticks.a === rosterA && ticks.b === rosterB) return roster.slice();
     const ids = new Set([...ticks.a.shown.keys(), ...ticks.b.shown.keys()]), list = [];
     for(const entry of ticks.a.shown.values())if(entry.transfer)ids.add(entry.transfer.incoming.trip[0]);
@@ -1340,7 +1358,7 @@ export function createTransitFollow(index, options = {}) {
     const e=ticks?.a.shown.get(trip[0]);
     return Boolean(e?.layover || e?.heldFor || ticks?.a.shown.get(next.get(trip[0])?.[0])?.transfer);
   };
-  return {active, state: stateAt, advance, ready, tick, stats, warm, events, hiddenByHub, options: o, blocks: byBlock.size, hubOf, hubKey, layovers, xz, betweenTrips};
+  return {active, state: stateAt, advance, ready, preparePair, tick, stats, warm, events, hiddenByHub, options: o, blocks: byBlock.size, hubOf, hubKey, layovers, xz, betweenTrips};
 }
 
 // The index with live delays (seconds, late positive, by trip id; transit-live.js): a trip in `delays` runs its plan

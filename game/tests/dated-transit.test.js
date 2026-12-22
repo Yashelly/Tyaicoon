@@ -70,6 +70,31 @@ test('initial delays reach the bubble before it seeds its first service snapshot
   }finally{if(saved)globalThis.location=saved;else delete globalThis.location;}
 });
 
+test('accelerated rail replay bypasses the display worker until normal playback resumes',async t=>{
+  const {readService}=await import('../src/transit-service.js');
+  const reads=[];
+  let speed=1;
+  const traffic={bubbleLanePaths:{},attachService(service,models,setbacks,movement,display){
+    assert.equal(display.speed(),1);
+    return {read(k){reads.push(k);return null;}};
+  }};
+  t.mock.method(globalThis,'fetch',async()=>Response.json({...table,version:1}));
+  const saved=globalThis.location;
+  globalThis.location={href:'https://example.test/'};
+  try{
+    const index=await readService({file:'rail.json',date:table.date,models:[]},'/',traffic,
+      {workerSpeed:()=>speed,timetableOnly:()=>speed>1});
+    assert.equal(index.ready(100),false);
+    speed=20;
+    assert.equal(index.ready(110),true);
+    assert.ok(index.active(110).some(trip=>trip[0]==='day'));
+    assert.ok(index.state(index.byId.get('day'),110)?.xy);
+    speed=1;
+    assert.equal(index.ready(120),false);
+    assert.deepEqual(reads,[100,120]);
+  }finally{if(saved)globalThis.location=saved;else delete globalThis.location;}
+});
+
 test('stopping a live session releases a host-provided push reader', () => {
   let stopped=0;
   const reader=async()=>new Response(null,{status:503});

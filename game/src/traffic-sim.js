@@ -9,6 +9,7 @@ import {followIndex,liveShiftedIndex} from './transit-follow.js';
 import {createFollowTransit} from './transit-follow-traffic.js';
 import {trackCrossings} from './traffic-tracks.js';
 import {createTrafficFrames} from './traffic-frames.js';
+import {followStream} from './transit-follow-stream.js';
 import {SETBACK_VERSION} from './transit-stop-clearance.js';
 import {compileLanePaths} from './transit-lane-path.js';
 import {compileLaneSequences,laneSequenceMismatch} from './transit-lane-path-v2.js';
@@ -307,16 +308,36 @@ export function createTrafficState(raw,profile,date,worker=null,setbacks=null,{r
     if(!worker || timeLapse)return;
     if(seconds===sent && !lagging){frames.advance(seconds);return;}
     const seek=sent===null || seconds<sent || seconds-sent>30 || lagging;
-    if(seek && sent!==null)frames.seek(seconds);
+    if(seek && sent!==null)frames.seek();
     sent=seconds;
-    worker.postMessage({type:'target',seconds,seek});
+    worker.postMessage({type:'target',seconds,seek,seekId:frames.seekId});
     frames.advance(seconds);
   }
   // Trips the lane simulation runs (the timetable part for the lane network): the view draws them only on the
   // simulation's timeline, never on the bare schedule (transit-street.js).
-  let networkTrips=new Set();
-  function attachService(service,models,shipped=setbacks,movement={}){
+  let networkTrips=new Set(), schedule;
+  function attachService(service,models,shipped=setbacks,movement={}, display){
     setbacks=shipped;
+    schedule?.close('service changed');
+    schedule = null;
+    // Both solvers use the same validated network. Pass the input through
+    // the lane worker only once and keep the two simulation clocks separate.
+    if (display && worker && bubbleLanePaths && !limits.mobileLanes && typeof MessageChannel === 'function') {
+      let solver;
+      try {
+        solver = new Worker(new URL('./transit-follow-worker.js',import.meta.url),{type:'module'});
+        const {port1, port2} = new MessageChannel();
+        solver.postMessage(port1,[port1]);
+        bubbleLanePaths.setStops(service.patterns);
+        schedule = followStream(solver, display.index, display.speed, {lanes:bubbleLanePaths});
+        worker.postMessage({type:'service',service,models,setbacks,movement,followPort:port2},[port2]);
+        return schedule;
+      } catch (error) {
+        solver?.terminate();
+        schedule = null;
+        console.warn('Using local transit replay:', error);
+      }
+    }
     const part=networkService(service,net);
     // Keep complete blocks. A trip that leaves the lane network may turn
     // around outside it before returning on the same physical bus.
@@ -534,7 +555,8 @@ export function createTrafficState(raw,profile,date,worker=null,setbacks=null,{r
   }
   return {net,covered,coverage:geometry,accessFlow,transitLeg,lanePaths,attachService,setLiveDelays,setDisplayBodies,carsAt,carsForView,request,displayTime,walkers,transitPose,
     headAspect:displayOnly?(id,t)=>frames.street(t)?.heads[id]??null:net.headAspect,
-    dispose:()=>worker?.terminate(),
+    dispose:()=>{schedule?.close('disposed');worker?.terminate();},
+    get scheduleStats(){return schedule?.stats;},
     get transitFrame(){return transitFrameFor();},
     runsTrip:id=>!bubbleLanePaths && networkTrips.has(id),frames,bubbleLanePaths,
     setBubble:radius ? setBubble : null,inBubble:radius ? xy=>bubbleDistance(xy)<=0 : null,

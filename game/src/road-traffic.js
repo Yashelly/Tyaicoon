@@ -239,7 +239,7 @@ export function streetTraffic({profile,date,model,streaming,controls,clock,scene
   const speckPixels=12;
   // Checks (check-vehicle-identity.mjs): what each drawn vehicle was drawn as in the last tick that drew, while on.
   let drawnLog=null;
-  function tick(now,transitChanged=false){
+  function tick(now,transitChanged=false,transitPending=false){
     if(disposed)return false;
     const time=clock.seconds(), {x,z}=controls.target, enabled=ui.toggle.checked;
     const night=document.getElementById('stop-light').value==='night';
@@ -250,6 +250,9 @@ export function streetTraffic({profile,date,model,streaming,controls,clock,scene
     // Every frame the clock runs: the worker is told the shown time and the cars are interpolated to it.
     simulation?.setBubble?.(model.unproject(x,z));
     const snapshot=simulation && !timeLapse ? simulation.carsAt(time,clock.speed) : null;
+    // Keep feeding the worker during a seek. Never seed the new road
+    // queues against the bus footprints of the previous clock time.
+    if (transitPending) return false;
     const laneCars=simulation?.inBubble && simulation.frames && !simulation.frames.ready ? null : snapshot;
     const shown=simulation && !timeLapse ? simulation.displayTime(null,time) : time;
     const sameView = eye.x === lastEyeX && eye.y === lastEyeY && eye.z === lastEyeZ &&

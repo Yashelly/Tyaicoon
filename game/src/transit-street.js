@@ -48,7 +48,11 @@ export async function streetTransit({data,baseUrl,scene,model,roads,camera,contr
     const time=clock.seconds();
     shareLiveDelays(live.roster([],time) ?? [],time);
   };
-  const index=await readService(ref,baseUrl,traffic,{follow,repeatable,beforeAttach,
+  const paired = !repeatable && !enabled && clock.speed<=1 && traffic?.bubbleLanePaths &&
+    !traffic.net?.limits?.mobileLanes && traffic.frames;
+  const workerSpeed=paired && new URLSearchParams(location.search).get('transitWorker')!=='0'
+    ? ()=>clock.speed : null;
+  const index=await readService(ref,baseUrl,traffic,{follow,repeatable,beforeAttach,workerSpeed,
     timetableOnly:()=>clock.railReplay && clock.speed>1});
   if(index.follow)index.follow.options.laneSequences=traffic?.bubbleLanePaths;
   if(live)live.start(false);
@@ -122,11 +126,20 @@ export async function streetTransit({data,baseUrl,scene,model,roads,camera,contr
     if(key===sharedDelays)return;
     sharedDelays=key;traffic.setLiveDelays(entries);
   }
+  let pending = false, waitingSince;
   function tick(now) {
-
-    const clockTime=clock.seconds(),vehicleTime=trafficDisplayTime?.()??clockTime;
+    const clockTime=clock.seconds();
+    // Drop pre-seek lane frames before reading the displayed time.
+    if (paired && clock.speed<=1) traffic.request(clockTime,clock.speed);
+    const vehicleTime=trafficDisplayTime?.()??clockTime;
     const time=traffic?.bubbleLanePaths?vehicleTime:clockTime;
-    if(!index.ready(time)){panel.pending();return false;}
+    // Both workers can finish first. Seeding the estimated lanes before
+    // either has landed would preserve the wrong queues on a paused clock.
+    // A missing lane worker must not block timetable-only playback forever.
+    if (paired && clock.speed <= 1 && !paired.ready) waitingSince ??= now;
+    else waitingSince = undefined;
+    pending = !index.ready(time) || (waitingSince !== undefined && now - waitingSince < 10000);
+    if(pending){panel.pending();return false;}
     const active=transitRosterWithTraffic(index,time,traffic);
     const current=panel.update(active);
     panel.reportRendered(rendered);
@@ -303,6 +316,9 @@ export async function streetTransit({data,baseUrl,scene,model,roads,camera,contr
   };
   tick.trips=()=>index.active(lastTime??clock.seconds()).map(trip=>({id:trip[0],mode:trip[2],simulated:Boolean(traffic?.runsTrip?.(trip[0]))}));
   // Screenshot runs (perf.js show): the timetable is ready and the last tick ran with the current camera.
-  const synced=()=>index.ready(clock.seconds()) && camera.position.x===lastEyeX && camera.position.y===lastEyeY && camera.position.z===lastEyeZ;
-  return {index,live,tick,readTrip,footprints:tick.footprints,stats:tick.stats,stateOf:tick.stateOf,trips:tick.trips,trafficObstacles,synced,get drawn(){return Number.isFinite(lastVehicleTime);}};
+  const synced=()=> (paired ? !pending && Number.isFinite(lastVehicleTime) : index.ready(clock.seconds())) &&
+    camera.position.x===lastEyeX && camera.position.y===lastEyeY && camera.position.z===lastEyeZ;
+  return {index,live,tick,readTrip,footprints:tick.footprints,stats:tick.stats,stateOf:tick.stateOf,trips:tick.trips,trafficObstacles,synced,
+    get waiting(){return Boolean(paired && clock.speed<=1 && pending && Number.isFinite(lastVehicleTime));},
+    get drawn(){return Number.isFinite(lastVehicleTime);}};
 }
