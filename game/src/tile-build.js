@@ -271,7 +271,8 @@ function unpackGeometry(pack) {
 // Feature reference numbers (geometry.js tileOutput) back to the tile's own feature objects.
 function resolver(tile) {
   const sections = [tile.buildings ?? [], tile.geography ?? [], tile.context ?? [], tile.vegetation ?? tile.geography ?? []];
-  return ref => ref < 0 ? undefined : sections[Math.floor(ref / SECTION)][ref % SECTION];
+  const trees = tile.treeFeatures;
+  return ref => ref < 0 ? undefined : trees?.has(ref) ? trees.get(ref) : sections[Math.floor(ref / SECTION)][ref % SECTION];
 }
 
 function unpackStreet({surfaces, furniture, stats, stopFrames}, resolve, mapFeature = feature => feature) {
@@ -502,7 +503,7 @@ function* makeTileSteps(computed, tile, shared, {info = tile.v1 ? tileInfo(tile.
       group.add(streetSpace);
     } else if (item.type === 'vegetation') {
       if (!globalThis.__bisect?.has('noVegetation')) {
-        vegetation = yield* streamedVegetation(computed.vegetation, resolve, shared.vegetation());
+        vegetation = yield* streamedVegetation(computed.vegetation, resolve, shared.vegetation(), tile.treeFeatures);
       }
       if (vegetation) group.add(vegetation.vegetation);
     } else if (item.type === 'deck') {
@@ -651,26 +652,36 @@ export function packTreeStubs(rows, transfers) {
   return {ids: ids.join(''), leaves: [...leaves.keys()], index};
 }
 
-function unpackTreeStubs({ids, leaves, index}) {
-  const trees = new Array(index.length / 2);
-  let start = 0;
-  for (let i = 0; i < trees.length; i++) {
-    const end = index[2 * i];
-    trees[i] = {id: ids.slice(start, end), inspectionLeaf: leaves[index[2 * i + 1]], properties: {kind: 'tree'}};
-    start = end;
+// Keep the worker's compact table intact. A forest can have over 100,000
+// trees, but only inspected trees need feature objects. Seasonal colours
+// read the ID alone, even after the geometry buffers have been released.
+function treeFeatures({ids, leaves, index}) {
+  const first = 3 * SECTION;
+  const picked = new Map();
+  function id(ref) {
+    const at = 2 * (ref - first);
+    return ids.slice(at ? index[at - 2] : 0, index[at]);
   }
-  return trees;
+  return {
+    has: ref => ref >= first && ref < first + index.length / 2,
+    id,
+    get(ref) {
+      if (!picked.has(ref)) picked.set(ref, {id: id(ref), inspectionLeaf: leaves[index[2 * (ref - first) + 1]], properties: {kind: 'tree'}});
+      return picked.get(ref);
+    },
+  };
 }
 
 export function makeParent(computed, slim, shared, info, timings = {}, maker = makeTile) {
   const stubs = list => list?.map(([id,kind,inspectionLeaf,buildingLight]) => ({
     id, inspectionLeaf, properties: {...(kind && {kind}),...(buildingLight && {buildingLight})},
   })) ?? null;
+  const packed = slim.ids.vegetation?.index ? treeFeatures(slim.ids.vegetation) : null;
   const tile = {
     version: 3, level: slim.level, column: slim.column, row: slim.row, bbox: slim.bbox, parent: true,
     buildings: stubs(slim.ids.buildings) ?? [], geography: stubs(slim.ids.geography) ?? [],
     context: stubs(slim.ids.context) ?? [],
-    vegetation: slim.ids.vegetation?.index ? unpackTreeStubs(slim.ids.vegetation) : stubs(slim.ids.vegetation),
+    vegetation: packed ? [] : stubs(slim.ids.vegetation), treeFeatures: packed,
     architecture: slim.architecture, land_cover: [], terrain: null, terrainMosaic: slim.terrainMosaic,
   };
   const made = maker(computed, tile, shared, {info, timings});

@@ -424,7 +424,7 @@ function instanced(tp, name, castShadow, full = false) {
   mesh.visible = mesh.count > 0;
   _state.set(mesh, state);
   if (!castShadow) mesh.raycast = pickInstances;
-  mesh.userData.featureAt = (hit) => tp.trees[state.order[hit.instanceId]]?.feature;
+  mesh.userData.featureAt = (hit) => treeFeature(tp.trees[state.order[hit.instanceId]]);
   return mesh;
 }
 // Three caches the sphere used for both render sorting and picking. Refit
@@ -823,7 +823,15 @@ export function drawnTrees(mesh) {
 // Test and inspection helper: the trees a part shows at the main pass (level only, before culling).
 export function partTrees(mesh) {
   const tp = _state.get(mesh).part;
-  return tp.trees.filter((t, i) => tp.flags?.[i]).map((t) => t.feature);
+  return tp.trees.filter((t, i) => tp.flags?.[i]).map(treeFeature);
+}
+
+function treeFeature(t) {
+  return t?.table ? t.table.get(t.ref) : t?.feature;
+}
+
+function rankOf(t) {
+  return treeRank(t.table ? t.table.id(t.ref) : t.feature?.id, t.x, t.z);
 }
 
 // Compute part (worker-safe): trees sized and placed, grouped in cells (tileSize), tree pits oriented.
@@ -924,7 +932,7 @@ export function unpackVegetation(packed, resolve) {
   return complete(readCells(packed, resolve, false));
 }
 
-function* readCells(packed, resolve, views) {
+function* readCells(packed, resolve, views, treeFeatures) {
   const cells = [];
   for (const cell of packed) {
     const entries = [];
@@ -935,13 +943,19 @@ function* readCells(packed, resolve, views) {
     for (let i = 0; i < cell.n; i++) {
       const stem = sparseStems && cell.noTrunk[i] ? undefined : stemAt++;
       const pit = cell.hasPit[i] ? (sparsePits ? pitAt++ : i) : undefined;
+      const ref = cell.refs[i];
       const tree = {
-        feature: resolve(cell.refs[i]),
         form: formNames[cell.forms[i]],
         x: cell.position[i * 3], y: cell.position[i * 3 + 1], z: cell.position[i * 3 + 2],
         paving: cell.hasPit[i] ? true : undefined,
         noTrunk: cell.noTrunk?.[i] ? true : undefined,
       };
+      // Some old tiles reference a geography feature instead of the
+      // vegetation section. Keep those and ordinary leaves on the usual path.
+      if (treeFeatures?.has(ref)) {
+        tree.table = treeFeatures;
+        tree.ref = ref;
+      } else tree.feature = resolve(ref);
       if (views) {
         tree.packed = cell;
         tree.index = i;
@@ -1126,8 +1140,8 @@ export function makeVegetation(cellList, resources = vegetationResources()) {
   return complete(vegetationSteps(cellList, resources, false));
 }
 
-export function* streamedVegetation(packed, resolve, resources) {
-  const cells = yield* readCells(packed, resolve, true);
+export function* streamedVegetation(packed, resolve, resources, treeFeatures) {
+  const cells = yield* readCells(packed, resolve, true, treeFeatures);
   yield;
   return yield* vegetationSteps(cells, resources, true);
 }
@@ -1169,7 +1183,7 @@ function* vegetationSteps(cellList, resources, streamed) {
       if (i && !(i & 8191)) yield;
       const t = cell.entries[i];
       if (t.form === 'stump') continue;
-      const rank = stage.bare > 0 && stage.bare < 1 ? treeRank(t.feature?.id, t.x, t.z) : 0;
+      const rank = stage.bare > 0 && stage.bare < 1 ? rankOf(t) : 0;
       const form = stage.bare && isBare(t.form, rank, stage) ? 'dead' : t.form;
       if (!byForm.has(form)) byForm.set(form, []);
       byForm.get(form).push(t);
@@ -1185,7 +1199,7 @@ function* vegetationSteps(cellList, resources, streamed) {
         for (let i = 0; i < trees.length; i++) {
           if (i && !(i & 4095)) yield;
           const t = trees[i];
-          const rank = model.far ? treeRank(t.feature?.id, t.x, t.z) : 0;
+          const rank = model.far ? rankOf(t) : 0;
           paintCrown(colors, i * 3, t.form, rank, matrices[i * 16 + 5], stage);
         }
       }
