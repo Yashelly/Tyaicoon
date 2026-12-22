@@ -541,7 +541,13 @@ def validate(context, s, args):
 
 
 # Both write files beside the scene (traffic-network-<hash>.json, transit files), so they always run.
-@stage("traffic", version=1, reads=("geography",), writes=("roadTraffic", "trafficNetwork"), cache=False)
+@stage(
+    "traffic",
+    version=1,
+    reads=("geography", "buildings"),
+    writes=("roadTraffic", "trafficNetwork"),
+    cache=False,
+)
 def traffic(context, s, args):
     if context.config.get("road_traffic_file"):
         from .road_traffic import compile_traffic
@@ -550,6 +556,11 @@ def traffic(context, s, args):
 
         s["roadTraffic"] = compile_traffic(context)
         network = area_network(context, s["geography"]["features"])
+        if context.config.get("access_sites", False):
+            from .access_sites import area_sites
+            from .parking import area_parking
+
+            network = area_sites(context, s["geography"], s["buildings"], network, area_parking(context))
         reference = store(output_directory(context, args), "traffic-network", network)
         s["trafficNetwork"] = dict(
             **reference, version=1, stats=network["stats"], coverage=network["coverage"]

@@ -1,6 +1,8 @@
 import {shippedTransitSetback} from './transit-stop-clearance.js';
 import {buildNetwork,buildNetworkSliced,displayNetwork,clamp,stopInset} from './traffic-network.js';
 import {createDrivers} from './traffic-drivers.js';
+import {prepareTripRoutes} from './traffic-demand.js';
+import {packAccessFlow} from './traffic-access.js';
 import {laneOccupancy,networkService,scheduledLeaders} from './traffic-transit-occupancy.js';
 import {pointAlong,serviceIndex} from './transit-service.js';
 import {followIndex,liveShiftedIndex} from './transit-follow.js';
@@ -96,6 +98,24 @@ export async function loadTrafficState(scene,base,limits={},{pause}={}){
     loads.set(key,loading);
   }
   return loads.get(key);
+}
+
+// The access roads (packAccessFlow) of a scene that shows the estimated flow without the lane simulation: a worker reads
+// the network for them once and is gone. Null for a scene without sites, which loads nothing.
+export async function loadAccessFlow(scene,base){
+  const ref=scene.trafficNetwork;
+  if(!ref?.stats?.accessSites || !scene.roadTraffic || !scene.clock)return null;
+  const response=await fetch(new URL(ref.file,new URL(base,location.href)).href);
+  if(!response.ok)throw Error('Could not load traffic network ('+response.status+').');
+  const bytes=await response.arrayBuffer(),worker=new Worker(new URL('./traffic-worker.js',import.meta.url),{type:'module'});
+  try{
+    return await new Promise((resolve,reject)=>{
+      worker.onerror=e=>reject(Error(e.message));
+      worker.onmessage=({data})=>{if(data.type==='access')resolve(data.access);};
+      worker.postMessage({type:'init',bytes,profile:scene.roadTraffic,date:scene.clock.date},[bytes]);
+      worker.postMessage({type:'access'});
+    });
+  }finally{worker.terminate();}
 }
 
 // Transit hold setbacks shipped with the scene as derived data (harness/transit_setbacks.py), used only when they were
@@ -213,6 +233,19 @@ export function createTrafficState(raw,profile,date,worker=null,setbacks=null,{r
       }
     }
   }
+  // Calls back with the access roads of the estimated flow (packAccessFlow), unless the network has no sites. A display
+  // network came with them. With a worker the answer comes from there: the routes of a city would hold up a frame.
+  const accessWaiting=[];
+  function accessFlow(ready){
+    if(net.accessFlow)return ready(net.accessFlow);
+    if(!net.accessSites)return;
+    if(worker){
+      if(accessWaiting.push(ready)===1)worker.postMessage({type:'access'});
+      return;
+    }
+    prepareTripRoutes(net);
+    ready(net.accessFlow=packAccessFlow(net));
+  }
   const bubbleStep=limits.mobileLanes?60:25;
   const radius=limits.carBubble ? limits.carBubbleRadiusM??600 : 0;
   const geometry=raw.coverage?.map(c=>c.bbox)??[raw.bbox];
@@ -325,7 +358,10 @@ export function createTrafficState(raw,profile,date,worker=null,setbacks=null,{r
       if(bubbleCenter)local.setBubble(net.unproject(...bubbleCenter),radius);
     }
   }
-  if(worker)worker.onmessage=({data})=>{if(data.type==='snapshot')frames.receive(data,lastSpeed>0);};
+  if(worker)worker.onmessage=({data})=>{
+    if(data.type==='snapshot')frames.receive(data,lastSpeed>0);
+    else if(data.type==='access'){net.accessFlow=data.access;for(const ready of accessWaiting.splice(0))ready(data.access);}
+  };
   function crossingRoute(shape,lo,hi,vehicleLength){
     let routes=models.get(shape);
     if(!routes)models.set(shape,routes=new Map());
@@ -496,7 +532,7 @@ export function createTrafficState(raw,profile,date,worker=null,setbacks=null,{r
     }
     return result;
   }
-  return {net,covered,coverage:geometry,transitLeg,lanePaths,attachService,setLiveDelays,setDisplayBodies,carsAt,carsForView,request,displayTime,walkers,transitPose,
+  return {net,covered,coverage:geometry,accessFlow,transitLeg,lanePaths,attachService,setLiveDelays,setDisplayBodies,carsAt,carsForView,request,displayTime,walkers,transitPose,
     headAspect:displayOnly?(id,t)=>frames.street(t)?.heads[id]??null:net.headAspect,
     dispose:()=>worker?.terminate(),
     get transitFrame(){return transitFrameFor();},
