@@ -1181,6 +1181,12 @@ export function createTransitFollow(index, options = {}) {
     for (let t = k - replay + 1; t <= k; t++) s = yield* tickSteps(t);
     return {a: s, b: yield* tickSteps(k + 1)};
   }
+  // Continue the replay without resetting the follower or exposing half a pair of interpolation ticks.
+  function* catchUpSteps(k) {
+    let {a, b} = ticks;
+    while (b.t <= k) { a = b; b = yield* tickSteps(b.t + 1); }
+    return {a, b};
+  }
   function beginSeek(k) {
     pending = null;
     stats.resets++;
@@ -1201,23 +1207,34 @@ export function createTransitFollow(index, options = {}) {
   }
   // The ready() calls come at the road tick (25 Hz), too rarely to finish in about half a second: a timer runs the
   // slices between them, as the warm-up does.
-  let landed = false;
+  let landed = false, previousLag = Infinity;
   function pump() { if (!seek) return; if (seekSlice()) landed = true; else setTimeout(pump, 0); }
-  // True when the state covers `time`. Otherwise the seek goes on by one slice and callers draw nothing from the
-  // follower until it is true. A seek still running when the clock has moved on is finished first (the state is the
-  // one a seek at its own time gives), then advance() steps on from there.
+  // Finish the original seek first, then slice the seconds the clock moved during replay. Otherwise the first
+  // active() call runs all those ticks in one frame. Only chase a shrinking gap so a fast clock cannot starve
+  // the first roster. Normal playback and jumps outside the step limit still go through advance().
   function ready(time) {
     if (!(o.catchUpMs > 0)) return true;
-    if (!seek) {
-      if (reachable(Math.floor(time)) || landed) { landed = false; return true; }
-      beginSeek(Math.floor(time));
+    const k = Math.floor(time);
+    if (!seek && !landed) {
+      if (reachable(k)) return true;
+      previousLag = Infinity;
+      beginSeek(k);
       setTimeout(pump, 0);
     }
-    return seekSlice();
+    if (!landed && !seekSlice()) return false;
+    const byTimer = landed;
+    landed = false;
+    const lag = k - lastTick;
+    if (!reachable(k) || !lag || lag >= previousLag) return true;
+    previousLag = lag;
+    seek = {k, gen: catchUpSteps(k)};
+    if (byTimer) setTimeout(pump, 0); // Otherwise the previous timer is still queued.
+    return false;
   }
   // Advance to cover time: ticks at whole seconds k <= time < k+1.
   function advance(time) {
     const k = Math.floor(time);
+    landed = false;
     if (seek) { deadline = Infinity; let r; while (!(r = seek.gen.next()).done); endSeek(r.value); }
     if (reachable(k)) {
       while (ticks.b.t <= k) { ticks.a = ticks.b; ticks.b = nextTick(); }

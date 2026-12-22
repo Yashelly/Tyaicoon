@@ -118,6 +118,51 @@ test('catching up in slices gives the state of the one-shot replay, and so do th
   assert.equal(once.stats.resets, 1);
 });
 
+test('the first roster does not synchronously simulate the seconds spent seeking', t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => ++now);
+  const options = {replay: 3, sliceMs: 0};
+  const once = create({...options, catchUpMs: 0}), slices = create({...options, catchUpMs: 1});
+  const start = 36690.4, end = start + 12;
+  assert.equal(slices.ready(start), false);
+  snapshot(once, start);
+  assert.ok(catchUp(slices, end) > 1);
+  const expected = snapshot(once, end);
+  assert.equal(slices.stats.ticks, once.stats.ticks);
+  assert.deepEqual(snapshot(slices, end), expected);
+  assert.equal(slices.stats.syncMs, 0);
+  assert.equal(slices.stats.resets, 1);
+});
+
+test('timer catch-up follows a moving clock and releases a clock that outruns it', t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => ++now);
+  const timers = [];
+  t.mock.method(globalThis, 'setTimeout', fn => timers.push(fn));
+  const drain = () => {
+    let runs = 0;
+    while (timers.length) {
+      assert.ok(++runs < 10000, 'the timer must finish its target');
+      timers.shift()();
+    }
+    assert.ok(runs > 1);
+  };
+  for (const drift of [0, 3]) {
+    const options = {replay: 3, sliceMs: 0};
+    const once = create({...options, catchUpMs: 0}), slices = create({...options, catchUpMs: 1});
+    for (const time of [36690, 36698, 36700]) {
+      assert.equal(slices.ready(time), false);
+      drain();
+      snapshot(once, time);
+    }
+    const time = 36700 + drift;
+    assert.equal(slices.ready(time), true);
+    assert.deepEqual(snapshot(slices, time), snapshot(once, time));
+    assert.equal(slices.stats.resets, 1);
+    if (!drift) assert.equal(slices.stats.syncMs, 0);
+  }
+});
+
 test('a seek after a jump of the clock is caught up the same way, with the shorter replay after a first one', () => {
   const once = create({catchUpMs: 0}), slices = sliced();
   for (const time of [36000 + 300.2, 36000 + 1500.7, 36000 + 200.9]) {
