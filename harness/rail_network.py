@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import math
 from pathlib import Path
 
 from .rail_station import _coordinate, _seconds, validate_rail_station
@@ -54,7 +55,21 @@ def compile_network(spec):
         stops = [dict(station=key, at=abs(at - marks[0])) for key, at in zip(service["stations"], marks)]
         trip = dict(number=number, date=date, line=line, reverse=reverse,
                     start=min(marks), end=max(marks), stops=stops)
-        if service.get("regional"):
+        offset = service.get("runningOffset", 0)
+        if type(offset) not in (int, float) or not math.isfinite(offset):
+            raise ValueError("Invalid running track offset")
+        if offset:
+            trip["runningOffset"] = offset
+        if family := service.get("family"):
+            cars = {"ej575": 2, "ej": 2, "730ml": 3, "flirt": 3, "620m": 1}.get(family)
+            if not cars:
+                raise ValueError("Unknown railway vehicle family")
+            if cars == 1:
+                trip["consist"] = {**stations[service["stations"][0]].get("consist", {}),
+                                   "style": "dmu", "cars": 1, "family": family}
+            else:
+                trip["consist"] = {"style": "regional", "cars": cars, "family": family}
+        elif service.get("regional"):
             trip["consist"] = {"style": "regional", "cars": 2}
         journeys.append(trip)
     if by_call:

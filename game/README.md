@@ -276,3 +276,7 @@ For an optional local celebration, `citySettings.visitEffect({path,model,camera,
 Open the train board to watch a stop or ride a connected service. A scene
 URL with `&ride=NUMBER` starts the dated journey at 8×. See the [rail guide](../docs/RAIL.md#ride-across-a-tiled-city)
 for the data contract and browser checks.
+
+The station board highlights all occupied platforms and supports filtering
+long timetables by number, time, place or vehicle. A selected journey stays
+in view alongside neighboring services. Check saloon lights after dusk.

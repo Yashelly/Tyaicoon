@@ -46,3 +46,27 @@ class RailNetworkTest(unittest.TestCase):
         self.network["services"][0]["stations"].reverse()
         with self.assertRaises(ValueError):
             compile_network(self.network)
+
+    def test_platform_reservations_and_invalid_running_offsets(self):
+        for station in self.network["stations"]:
+            station["tracks"] = [0, -12]
+            other = deepcopy(station["calls"][0])
+            other.update(number="parallel", trackIndex=1)
+            station["calls"].append(other)
+        service = dict(self.network["services"][0], number="parallel", family="730ml", runningOffset=-8)
+        self.network["services"].append(service)
+        journey = compile_network(self.network)["rail_network"]["journeys"][-1]
+        self.assertEqual(journey["consist"]["cars"], 3)
+        self.assertEqual(journey["runningOffset"], -8)
+        station = self.network["stations"][0]
+        for index in (0, -1, 2, True):
+            station["calls"][-1]["trackIndex"] = index
+            with self.assertRaises(ValueError):
+                compile_network(self.network)
+        station["calls"][-1]["trackIndex"] = 1
+        for key, value in (("family", "other"), ("runningOffset", float("nan"))):
+            with self.assertRaises(ValueError):
+                compile_network({**self.network, "services": self.network["services"][:-1] + [dict(service, **{key: value})]})
+        station["tracks"] = [0, 3]
+        with self.assertRaises(ValueError):
+            compile_network(self.network)

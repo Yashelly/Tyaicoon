@@ -89,7 +89,7 @@ function shellSurfaces() {
 }
 
 /** A single double-ended diesel railcar. Coordinates and pose follow createRailTrain. */
-export function createRailDmu({scene, profile = {}}) {
+export function createRailDmu({scene, profile = {}, night = () => 0}) {
   const spec = {...DEFAULTS, ...profile.consist};
   const color = (key, fallback) => /^#[0-9a-f]{6}$/i.test(spec[key]) ? spec[key] : fallback;
   const mat = (c, extras = {}) => new THREE.MeshStandardMaterial({color: c, side: THREE.DoubleSide, roughness: .55, ...extras});
@@ -105,6 +105,10 @@ export function createRailDmu({scene, profile = {}}) {
   for (const key of ['glass','red','lamp','tail','door','dark']) materials[key].defines.SNOW_CLEARED = 1;
   const surfaces = shellSurfaces();
   const geometry = {...surfaces, box: new THREE.BoxGeometry(1, 1, 1), wheel: new THREE.CylinderGeometry(1, 1, 1, 16)};
+  // Only the saloons glow. The driver needs an unlit windscreen at night.
+  materials.cab = materials.glass.clone();
+  materials.glass.emissive.set(0xffdfaa);
+  materials.glass.emissiveIntensity = 0;
   const group = new THREE.Group();
   scene.add(group);
   group.visible = false;
@@ -120,7 +124,7 @@ export function createRailDmu({scene, profile = {}}) {
     batches.get(key).parts.push({local: dummy.matrix.clone(), slide, lamp});
   }
   const B = (m, x, y, z, sx, sy, sz, rot, slide, lamp) => add('box', m, [x, y, z], [sx, sy, sz], rot, slide, lamp);
-  for (const [shape, material] of [['shell', 'body'], ['roof', 'roof'], ['red', 'red'], ['glass', 'glass'], ['skirt', 'skirt']]) {
+  for (const [shape, material] of [['shell', 'body'], ['roof', 'roof'], ['red', 'red'], ['glass', 'cab'], ['skirt', 'skirt']]) {
     add(shape, material, [0, 0, 0], [1, 1, 1]);
   }
   for (const side of [-1, 1]) {
@@ -138,12 +142,31 @@ export function createRailDmu({scene, profile = {}}) {
       }
       B('steel', side * 1.55, 1.18, z, .20, .09, 1.65);
     }
+    // Cab access door, grab rails and mirrors sit behind the raked side glass.
+    for (const z of [-10.65, 10.65]) {
+      B('dark', side * 1.523, 2.45, z, .035, 2.36, .035);
+      B('steel', side * 1.55, 2.08, z - .17, .08, .07, .23);
+      B('red', side * 1.65, 3.43, z + Math.sign(z) * .35, .29, .45, .23);
+      B('dark', side * 1.805, 3.43, z + Math.sign(z) * .35, .035, .34, .17);
+    }
+    // Service hatches and intake louvers below the saloon windows.
+    for (const z of [-4.6, 0, 4.6]) {
+      B('dark', side * 1.514, 1.56, z, .025, .32, 1.45);
+      for (const y of [1.46, 1.55, 1.64]) B('steel', side * 1.532, y, z, .025, .025, 1.31);
+    }
+    for (const z of [-8.7, 8.7]) {
+      B('steel', side * 1.54, 1.89, z, .08, .06, .30);
+    }
   }
   for (const z of [-8.4, 8.4]) {
     B('dark', 0, .66, z, 1.75, .32, 2.95);
     for (const dz of [-.98, .98]) for (const side of [-1, 1]) {
       add('wheel', 'dark', [side * 1.0, .43, z + dz], [.43, .23, .43], [0, 0, Math.PI / 2]);
       add('wheel', 'steel', [side * 1.13, .43, z + dz], [.21, .045, .21], [0, 0, Math.PI / 2]);
+    }
+    for (const side of [-1, 1]) {
+      B('steel', side * 1.12, .70, z, .16, .16, 2.35);
+      for (const dz of [-.65, .65]) B('dark', side * 1.17, .76, z + dz, .17, .21, .27);
     }
   }
   B('skirt', 0, .86, 0, 1.8, .38, 12);
@@ -182,6 +205,7 @@ export function createRailDmu({scene, profile = {}}) {
   const tiny = new THREE.Vector3(1e-8, 1e-8, 1e-8);
   let previousOpen = NaN, previousDirection = 0;
   function update(pose, doorOpen = 0, visible = true, direction = 1) {
+    materials.glass.emissiveIntensity = .54 * night() ** 2;
     group.visible = !!visible;
     if (!visible) return;
     const length = Number.isFinite(spec.length_m) && spec.length_m > 0 ? spec.length_m : DEFAULTS.length_m;

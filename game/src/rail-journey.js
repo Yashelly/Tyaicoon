@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import {stationState} from './rail-service.js';
+import {stationState, stationTrack} from './rail-service.js';
 
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
@@ -45,9 +45,11 @@ export function journeyMotion(distance, duration, elapsed, passingStart = false,
 }
 
 export function prepareJourneys(journeys, stations, model) {
+  const paths = new Map();
   const byId = new Map(stations.map(s => [s.profile.id,s]));
   return journeys.flatMap(input => {
-    const path = journeyPath(input.track, model);
+    if (!paths.has(input.track)) paths.set(input.track,journeyPath(input.track,model));
+    const path = paths.get(input.track);
     const stops = input.stops.map(stop => {
       const station = byId.get(stop.station);
       const call = station?.calls.find(c => String(c.number) === String(input.number) && station.profile.date === input.date);
@@ -92,7 +94,95 @@ export function rideCamera(trip, state, portrait, reducedMotion) {
   const t = clamp(nearest / 150, 0, 1);
   const open = t*t*(3-2*t);
   const regional = trip.consist?.style === 'regional';
-  const distance = (portrait ? (regional ? 128 : 72) : (regional ? 43 : 31)) + 7 * open;
+  const long = trip.consist?.cars === 3;
+  const distance = (portrait ? (long ? 184 : regional ? 128 : 72) : (long ? 65 : regional ? 45 : 31)) + 7 * open;
   return {target:{x:state.x,y:state.y+1.6,z:state.z},distance,
     ...(!reducedMotion && {azimuth:yaw + trip.stops[0].side * (2.12 + .25*open), polar:1.16 - .43*open})};
+}
+
+// Generate one shared centreline per used platform alignment. The renderer and
+// the train consume the very same vertices, including the modeled turnouts.
+export function expandRailNetwork(network, profiles, model) {
+  if (!network?.journeys?.length) return {tracks:[], journeys:[]};
+  const variants = new Map(), platforms = new Map();
+  for (const profile of profiles) {
+    if (!profile.tracks?.length) continue;
+    const track = stationTrack(profile, model);
+    const calls = new Map(profile.calls.map(call => [call.number,call.trackIndex ?? 0]));
+    platforms.set(profile.id,{track,profile,calls});
+  }
+  function alignment(trip) {
+    const running = trip.runningOffset ?? 0;
+    const offsets = [];
+    for (const stop of trip.stops) {
+      const station = platforms.get(stop.station);
+      if (!station) continue;
+      const offset = station.profile.tracks[station.calls.get(trip.number)];
+      if (offset || running) offsets.push({station,offset,index:trip.reverse ? trip.end-stop.at : trip.start+stop.at});
+    }
+    // Express and stopping trains must share exactly one alignment through
+    // unserved platforms on the same line.
+    if (running) for (const station of platforms.values()) {
+      if (!station.profile.tracks.includes(running) || offsets.some(o => o.station === station)) continue;
+      const [x,y] = station.profile.stop;
+      const index = network.tracks[trip.line].findIndex(p => p[0] === x && p[1] === y);
+      if (index >= 0) offsets.push({station,offset:running,index});
+    }
+    offsets.sort((a,b) => a.index-b.index);
+    const key = JSON.stringify([trip.line,running,offsets.map(s => [s.index,s.offset])]);
+    if (variants.has(key)) return variants.get(key);
+    const line = network.tracks[trip.line], indices = [], points = [];
+    const marks = journeyPath(line,model).marks;
+    const projected = line.map(p => model.project(p));
+    const normals = projected.map((_,i) => {
+      const a = projected[Math.max(0,i-1)], b = projected[Math.min(projected.length-1,i+1)];
+      const dx = b[0]-a[0], dz = b[1]-a[1], length = Math.hypot(dx,dz) || 1;
+      return [dz/length, -dx/length];
+    });
+    // The running offset is relative to the line's fixed order. Platform
+    // offsets are always relative to the station's own orientation.
+    function sample(p, normal, d) {
+      const dx = normal[0]*running, dz = normal[1]*running;
+      for (const {station,offset,index} of offsets) {
+        const delta = Math.abs(d - marks[index]);
+        const length = Math.max(240,Math.abs(offset)*9);
+        if (delta >= length + 65) continue;
+        const t = clamp((delta-65)/length,0,1);
+        const yaw = station.track.pose(0).yaw;
+        const blend = 1 - t*t*(3-2*t);
+        return model.unproject(p[0]+dx+(offset*Math.cos(yaw)-dx)*blend,
+          p[1]+dz+(-offset*Math.sin(yaw)-dz)*blend);
+      }
+      return running ? model.unproject(p[0]+dx,p[1]+dz) : null;
+    }
+    for (let i=0; i<line.length; i++) {
+      const p = projected[i];
+      if (i && offsets.some(o => marks[i] > marks[o.index]-650 && marks[i-1] < marks[o.index]+650)) {
+        const steps = Math.ceil((marks[i]-marks[i-1])/12);
+        for (let k=1; k<steps; k++) {
+          const t = k/steps;
+          const interpolate = values => values[i].map((v,j) => values[i-1][j]*(1-t)+v*t);
+          const extra = sample(interpolate(projected),interpolate(normals),marks[i-1]+t*(marks[i]-marks[i-1]));
+          if (extra) points.push(extra);
+        }
+      }
+      indices.push(points.length);
+      points.push(sample(p,normals[i],marks[i]) ?? line[i]);
+    }
+    const value = {indices,points,sections:new Map()};
+    variants.set(key,value);
+    return value;
+  }
+  const journeys = network.journeys.map(trip => {
+    const {indices,points,sections} = alignment(trip);
+    const key = [trip.start,trip.end,trip.reverse].join('/');
+    if (!sections.has(key)) {
+      const section = points.slice(indices[trip.start],indices[trip.end]+1);
+      sections.set(key,trip.reverse ? section.reverse() : section);
+    }
+    const start = trip.reverse ? trip.end : trip.start;
+    const stops = trip.stops.map(stop => ({...stop,at:Math.abs(indices[start+(trip.reverse ? -1 : 1)*stop.at]-indices[start])}));
+    return {...trip,stops,track:sections.get(key)};
+  });
+  return {journeys,tracks:[...variants.values()].map(v => v.points)};
 }

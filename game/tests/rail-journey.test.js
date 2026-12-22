@@ -87,3 +87,24 @@ test('ride camera frames the whole train in portrait and softens switches', asyn
   assert.equal(portrait.target.x, state.x);
   assert.equal(portrait.target.z, state.z);
 });
+
+test('opposing trains follow distinct rails and reach their assigned platforms', async () => {
+  const {expandRailNetwork} = await import('../src/rail-journey.js');
+  const sites = profiles.map(p => ({...p,tracks:[0,-9],calls:p.calls.map((c,i) => ({...c,trackIndex:i}))}));
+  const network = {tracks:{north:inputs[0].track},journeys:inputs.map((input,i) => ({
+    ...input, line:'north', start:0, end:2, reverse:!!i, runningOffset:i ? -9 : 0
+  }))};
+  const frame = {...model, unproject:(x,z) => [x,z]};
+  const {journeys,tracks} = expandRailNetwork(network,sites,frame);
+  assert.equal(tracks.length,2);
+  assert.deepEqual(expandRailNetwork(null,sites,frame),{tracks:[],journeys:[]});
+  for (const [i,j] of journeys.entries()) {
+    assert.equal(j.track[0][1], i ? 2000 : 0);
+    for (const [k,s] of j.stops.entries()) assert.deepEqual(j.track[s.at],[i ? -9 : 0,(i ? 2-k : k)*1000]);
+    assert.ok(j.track.every(p => p[0] === (i ? -9 : 0)));
+  }
+  sites[0].calls[1].trackIndex = 0;
+  const turned = expandRailNetwork(network,sites,frame).journeys[1];
+  assert.equal(turned.track.at(-1)[0],0);
+  assert.ok(turned.track.some(([x]) => x < 0 && x > -9));
+});

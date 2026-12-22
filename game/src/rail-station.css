@@ -10,7 +10,7 @@
 .rail-toggle { display: flex; padding: 11px 14px; align-items: center; gap: 9px; width: 100%; border-radius: 13px; }
 .rail-toggle span, .rail-list span:first-child { color: #ffd090; }
 .rail-toggle span { margin-left: auto; font-size: 13px; }
-.rail-sheet { width: min(354px, calc(100vw - 32px)); padding: 0 12px 12px; box-sizing: border-box; }
+.rail-sheet { width: min(413px, calc(100vw - 32px)); padding: 0 12px 12px; box-sizing: border-box; }
 .rail-date, .rail-board small { display: block; color: #c4d2d3; font-size: 11px; }
 .rail-date { margin: 0 3px 8px; }
 .rail-list { max-height: min(30dvh, 216px); overflow: auto; overscroll-behavior: contain; }
@@ -35,5 +35,22 @@ body.postcard-active .rail-board { display: none; }
 .rail-list .rail-ride { display: block; min-width: 46px; }
 .rail-list .rail-watch:has(small), .rail-row:has(small) .rail-ride { height: 49px; }
 .rail-list .rail-watch small { padding: 1px 0 0; font-size: 10px; text-overflow: ellipsis; overflow: hidden; }
-.rail-list .rail-watch { grid-template-columns: 41px 50px minmax(0, 1fr) 39px; padding: 0 2px; }
+
 .rail-list .rail-watch span:nth-child(2) { font-size: 11px; }
+.rail-list .rail-watch { grid-template-columns: 40px 49px 23px minmax(0, 1fr) 39px; padding: 0 2px; }
+.rail-list .rail-watch span:nth-child(3) { color: #a7dfd8; font-size: 11px; }
+.rail-list .rail-watch span:nth-child(4) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rail-list .is-active { background: #315d604d; }
+.rail-list .is-current { background: #ffffff19; }
+
+.rail-search {
+  width: 100%; box-sizing: border-box; margin: 0 0 9px; padding: 7px 9px;
+  color: #fffaf0; background: #0f252d; border: 1px solid #87b7b877;
+  border-radius: 6px; font: inherit; font-size: 16px;
+}
+.rail-search::placeholder { color: #adc1c5; font-size: 13px; }
+.rail-search:focus-visible { outline: 2px solid #ffc981; }
+.rail-empty { padding: 10px 0; color: #c4d2d3; }
+.rail-row[hidden] { display: none; }
+.rail-row.is-active { box-shadow: inset 2px 0 #83d6be; background: #315d6080; }
+.rail-row.is-active .rail-watch { padding-left: 5px; }

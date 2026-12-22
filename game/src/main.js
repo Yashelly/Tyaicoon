@@ -1180,17 +1180,15 @@ async function loadViewer(data, baseUrl) {
   let rail = null, railCorridor = null;
   const stationProfiles = data.rail_stations ?? (data.rail_station ? [data.rail_station] : []);
   if (clock && stationProfiles.length) {
-    const {createRailLayer} = await import('./rail-station.js');
+    const {createRailLayer, expandRailNetwork} = await import('./rail-station.js');
     const network = data.rail_network;
-    const journeys = (network?.journeys ?? []).map(trip => {
-      const track = network.tracks[trip.line].slice(trip.start, trip.end + 1);
-      return {...trip, track:trip.reverse ? track.reverse() : track};
-    });
+    const {journeys, tracks} = expandRailNetwork(network, stationProfiles, model);
     if (journeys.length) {
       const {createJourneyRails} = await import('./rail-corridor.js');
-      railCorridor = createJourneyRails({scene, model, tracks:Object.values(network.tracks), gaugeMm:network.gaugeMm});
+      railCorridor = createJourneyRails({scene, model, tracks, gaugeMm:network.gaugeMm});
     }
     rail = createRailLayer({profiles:stationProfiles, journeys, scene, model, clock, controls, phone:profile.leanTiles,
+      night:() => THREE.MathUtils.clamp(1 - hemisphere.intensity / 2.12, 0, 1),
       showBoard:params.get('hud') !== '0', reducedMotion});
   }
   let fleetPreview, scheduled, displayBodies=[];

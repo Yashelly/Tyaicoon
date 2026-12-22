@@ -112,6 +112,13 @@ def validate_rail_station(station, *, connected=False):
     calls = station.get("calls")
     if not isinstance(calls, list):
         raise ValueError("Rail station calls must be an array")
+    offsets = station.get("tracks", [0])
+    if (not isinstance(offsets, list) or not offsets or offsets[0] != 0
+            or any(type(v) not in (int, float) or not math.isfinite(v) for v in offsets)
+            or any(b - a < station["platformWidth"] + 3.3
+                   for a, b in zip(sorted(offsets), sorted(offsets)[1:]))):
+        raise ValueError("Station tracks need distinct lateral positions with platform clearance")
+    assigned = [[] for _ in offsets]
     intervals = []
     for call in calls:
         if not isinstance(call, dict) or not all(_text(call.get(k)) for k in ("number", "destination")):
@@ -125,6 +132,10 @@ def validate_rail_station(station, *, connected=False):
         if call.get("kind") == "terminal" and not _text(call.get("origin")):
             raise ValueError("Rail station terminal calls need an origin for the board")
         start, end = _seconds(call.get("arrival")), _seconds(call.get("departure"))
+        index = call.get("trackIndex", 0)
+        if type(index) is not int or not 0 <= index < len(offsets):
+            raise ValueError("Rail call references a missing track")
+        assigned[index].append((start, end))
         if connected and call.get("pass") and start == end:
             continue
         if end - start < 60:
@@ -133,8 +144,10 @@ def validate_rail_station(station, *, connected=False):
     intervals.sort()
     if connected:
         # A connected train leaves the platform along the measured path.
-        if any(b[0] < a[1] for a, b in zip(intervals, intervals[1:])):
-            raise ValueError("Connected rail services overlap on a platform")
+        for track_calls in assigned:
+            track_calls.sort()
+            if any(b[0] <= a[1] for a, b in zip(track_calls, track_calls[1:])):
+                raise ValueError("Connected rail services overlap on a platform")
         return station
     # The train occupies the track from arrival - 90 to departure + 40.
     if any(b[0] - a[1] < 130 for a, b in zip(intervals, intervals[1:])) or (

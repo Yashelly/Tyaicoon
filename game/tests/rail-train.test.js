@@ -82,7 +82,7 @@ test('headlights and tail lights exchange ends when reversing', () => {
 
 test('cab glazing follows the sloping roof and wraps both sides', () => {
   const train = createRailTrain({scene: new THREE.Scene()});
-  const glass = train.group.children.find(mesh => mesh.name === 'windshield:glass');
+  const glass = train.group.children.find(mesh => mesh.name === 'windshield:cab');
   const band = train.group.children.find(mesh => mesh.name === 'noseBand:accent');
   assert.ok(glass && band);
   assert.equal(glass.count, 2);

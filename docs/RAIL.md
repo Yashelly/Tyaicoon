@@ -32,7 +32,7 @@ provides movement along the reviewed centreline. It does not create track
 geometry. Keep the stop within 3 m of that line with at least 44 m of track
 on either side. Use a straight section through the doors. Allow 130 seconds
 between one departure and the next arrival, including across midnight.
-The scene can show one train at a time per station.
+This clearance is for isolated station windows. Use connected services for parallel arrivals.
 
 Run `./city build harbor --tiles`, then `./city preview harbor-tiles`. Look
 near Alder Harbor and open the train board. Choose **Watch** on 951.
@@ -60,8 +60,8 @@ Build Orchard as a control with no station.
   for a local [x, height, z] view in metres. Check both travel directions,
   near and far, in desktop and phone layouts.
 
-The nearest station owns the active objects. Other platforms have no active
-crowd. Profiles and their calls remain in the base manifest, so measure
+The nearest station owns the active platforms and crowds. Nearby trains
+remain visible along their paths. Profiles and their calls remain in the base manifest, so measure
 download size and selection cost as the city grows. The service ends at
 the reviewed track boundary. Joining districts does not invent a connection.
 
@@ -96,7 +96,8 @@ Both paths validate call order, exact anchors and scene bounds, then replace
 station data with the complete rail day. Keep the source manifest intact.
 
 Select **Ride** on the board or add `&ride=NUMBER` to a scene URL. The camera
-starts at the first modeled call at 8× and returns to 1× at the last one.
+starts at 8× during the last minute of boarding or at the first modeled
+through call. At the end the clock returns to 1×.
 **Watch** stays at the selected platform. Manual camera input releases the
 train. Check both ends, a through stop and a pass in portrait and landscape.
 Verify a clear view of rail heads and sleepers in snow. Observe the complete
@@ -104,7 +105,34 @@ ride including tile changes and retest a scene without a railway.
 
 The clock drives an acceleration, cruise and braking curve between calls.
 During accelerated replay, scheduled public transport can use timetable
-positions to keep the camera responsive. One nearby train is drawn at a
-time. Track coordinates and calls grow with coverage in the base manifest.
+positions to keep the camera responsive. Track coordinates and calls grow
+with coverage in the base manifest.
 The renderer loads detailed corridor geometry in nearby cells only. There
 is no signal dispatch, live train tracking or automatic cross-city transfer.
+
+## Parallel platforms and service types
+
+For a connected day, give a station a `tracks` array of signed lateral
+metres in the station's fixed frame, for example `[0,-10,-20]`. Start at
+zero and allow at least the platform width plus 3.3 m between centres.
+Give every call a zero-based `trackIndex`. Reserve non-overlapping windows
+on each track, including clearance for train length and approach. The
+compiler rejects a missing track, a conflicting dwell or a pass during a
+reservation. T1 on the board denotes index zero. Explain estimated track
+labels in the station evidence.
+
+Set `runningOffset` in metres on the service for a parallel running track.
+Its sign follows the original named line, even for an inbound service.
+The game eases into a platform over a modeled turnout. The same geometry
+drives train positions, visible rails and camera tracking. Validate parallel
+lines against local evidence and review meets with a clock sweep. Only
+the six nearest journeys on phones or twelve on desktop are drawn. A
+followed journey always retains its slot. Profiles without track assignments
+continue to use a single track.
+
+Use a service `family` and matching call family for door positions. The
+available models are `620m` (one car), `ej` (regional), `ej575` (two decks),
+`730ml` and `flirt` (three cars). Retain `regional: true` for multi-car
+calls on a mixed platform. These are stylized vehicles. Cite the local
+fleet and separate route evidence from any inferred vehicle assignment.
+Check live counts, lighting, boarding, filtering and Ride in each direction.

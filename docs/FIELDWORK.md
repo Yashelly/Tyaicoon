@@ -169,3 +169,9 @@ Trace the continuous path through switches from each boarding point to the
 next. Preserve the operator calendar, track IDs, coordinate reference system
 and evidence for pass times separately. Check platform sides and compare
 both directions with the [rail guide](RAIL.md#ride-across-a-tiled-city).
+
+For busy stations measure the lateral separation of parallel tracks and
+check the approach at both ends. Record the source of each track assignment,
+terminal staging, calendar exception and vehicle type. Reconcile domestic
+and international train numbers before counting services. Test simultaneous
+arrivals and opposing movements with the [multi-track guide](RAIL.md#parallel-platforms-and-service-types).

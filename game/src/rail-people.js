@@ -21,6 +21,8 @@ export function railPeopleAt(profile, state) {
   if (![time, arrival, departure].every(Number.isFinite)) return [];
   const {count,doors,width,alightCount,boardCount,crossSlot} = passengerPlan(profile,state);
   const people = [];
+  const seed = [...String(state.number ?? '')].reduce((n,c) => (n*31+c.charCodeAt(0))%10007,0);
+  const extended = state.kind === 'origin' ? Math.max(0,departure-arrival-60) : 0;
   for (let i = 0; i < count; i++) {
     // Separate queues allow origin and terminal calls to use the full crowd.
     const alight = i < alightCount;
@@ -33,7 +35,7 @@ export function railPeopleAt(profile, state) {
     const lane = 1.65 + width * (alight ? 0.76 : 0.51);
     const waitX = 1.65 + width * (0.24 + 0.16 * (Math.floor(slot / 2) % 3) + .08 * random(i, 17));
     const waitZ = door + (slot % 2 ? 1 : -1) * (0.78 + Math.floor(slot / 2) * 0.72 + .15 * random(i, 18));
-    const start = arrival - 90 + rank * 1.6;
+    const start = arrival - 90 + rank * 1.6 + extended * random(seed+i, 31);
     const boarding = departure - 8 - Math.ceil(boardCount / doors.length) * crossSlot + slot * crossSlot;
     const finish = boarding + Math.max(1.8, walkSeconds(waitX - 0.55));
     const alignSeconds = walkSeconds(door - waitZ);
@@ -99,7 +101,7 @@ export function railPeopleAt(profile, state) {
         motion = walkingWeight(time - boarding, finish - boarding);
       }
     }
-    people.push({ id: i, z, x: Math.min(edge, x), moving, alight, headingZ, headingX, motion });
+    people.push({ id: seed + i, z, x: Math.min(edge, x), moving, alight, headingZ, headingX, motion });
   }
   return people;
 }
