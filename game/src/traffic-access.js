@@ -3,11 +3,12 @@
 // The network file gives each site its arrivals on an average day and the hours of each use. Here they become times: a
 // stable draw per site, day, hour and index, so a seek or a camera jump finds the same schedule and nothing is replayed.
 //   A departure enters at the inner end of its site.
-//   An arrival is taken by the next car on the street that can legally turn in. With no such car in time it is dropped.
+//   An arrival is taken by the nearest car on the streets around that can drive there. With none in time it is dropped.
 import {clamp,fraction} from './traffic-network.js';
 
-export const ARRIVAL_WAIT_S=300,DEPARTURE_WAIT_S=120;
+export const ARRIVAL_WAIT_S=300,DEPARTURE_WAIT_S=120,ARRIVAL_REACH_M=500;
 const GAP_S=5;  // between two events of one kind at a site, unless its rate asks for more
+const SHORT_M=12;
 const HOUR=3600;
 
 // The times within an hour, in seconds: `rate` events on average, spread evenly with a jitter that keeps the gap.
@@ -140,10 +141,11 @@ export function createAccessDemand(net){
   };
 
   // The schedule of the sites in the simulated area, one hour at a time.
+  const ways=new Map();
   let active=()=>true,plan=null,planned=null,arrivals=[],departures=[];
   const stats={arrivalsDue:0,turnedIn:0,arrived:0,arrivalsDropped:0,departuresDue:0,departed:0,departuresDropped:0};
   function setActive(has){
-    active=has;planned=null;
+    active=has;planned=null;ways.clear();
     arrivals=arrivals.filter(e=>e.site.entries.some(v=>has(v.from)));
     departures=departures.filter(e=>has(e.lane));
   }
@@ -157,7 +159,7 @@ export function createAccessDemand(net){
       eventTimes(rates(site,h)[kind],key).forEach((at,i)=>{
         // Each end of the site has its share. An event at an end outside the area is not ours.
         const lane=ends[Math.floor(fraction(key+'/end/'+i)*ends.length)];
-        if(active(lane))plan.push({kind,site,lane,time:h*HOUR+at,id:key+'/'+i});
+        if(active(lane))plan.push({kind,site,lane,time:h*HOUR+at,id:key+'/'+i,leadsIn});
       });
     }
     plan.sort((a,b)=>a.time-b.time || (a.id<b.id?-1:1));
@@ -168,49 +170,68 @@ export function createAccessDemand(net){
     for(const e of schedule(Math.floor(from/HOUR)))if(e.time>=from && e.time<time){
       (e.kind==='arrivals'?arrivals:departures).push(e);stats[e.kind+'Due']++;
     }
-    const waiting=(list,limit,dropped)=>list.filter(e=>time-e.time<limit || (stats[dropped]++,false));
+    const waiting=(list,limit,dropped)=>list.filter(e=>time-e.time<limit || (stats[dropped]++,globalThis.__drops?.push({e,kind:dropped.replace('Dropped','')}),false));
     arrivals=waiting(arrivals,ARRIVAL_WAIT_S,'arrivalsDropped');
     departures=waiting(departures,DEPARTURE_WAIT_S,'departuresDropped');
   }
-  // Give each arrival to the nearest car that can still turn in: on the lane before the entrance, or bound for it.
+  // The street lanes from which a car can still drive to a site, with the metres left from their start. Legal turns are
+  // checked as the car goes. Kept until the simulated area moves.
+  function wayIn(site){
+    let left=ways.get(site);
+    if(left)return left;
+    ways.set(site,left=new Map());
+    const open=site.entries.filter(e=>e.lane.accessOnly && active(e.from)).map(e=>[e.from.length,e.from]);
+    while(open.length){
+      let best=0;
+      for(let i=1;i<open.length;i++)if(open[i][0]<open[best][0])best=i;
+      const [metres,lane]=open.splice(best,1)[0];
+      if(left.has(lane))continue;
+      left.set(lane,metres);
+      if(metres>=ARRIVAL_REACH_M)continue;
+      for(const from of lane.incoming)
+        if(from.privateTraffic && !from.accessOnly && !left.has(from) && active(from) && from.next.some(m=>m.lane===lane && m.turn!=='reverse'))
+          open.push([metres+from.length,from]);
+    }
+    return left;
+  }
+  // Give each arrival to the nearest car that can still drive to it.
   function turnIn(cars,legal){
     for(const car of cars){
       const e=car.turnIn;
-      if(!e || car.localDestination || leadsIn(e.site,car.next?.lane))continue;
-      car.turnIn=null;arrivals.push(e);stats.turnedIn--;  // its way changed: the next car may take it
+      if(!e || car.localDestination || !car.next || leadsIn(e.site,car.lane,car.next.lane))continue;
+      car.turnIn=null;arrivals.push(e);stats.turnedIn--;  // its way changed: another car may take it
     }
     if(!arrivals.length)return;
-    const wanted=new Map();
-    for(const e of arrivals)for(const {from,lane} of e.site.entries){
-      if(!wanted.has(from))wanted.set(from,new Map());
-      wanted.get(from).set(e.site,lane);
-    }
-    const near=[];
-    for(const car of cars){
-      if(car.turnIn || car.localDestination || car.committed || car.changing || car.backing || !car.next)continue;
-      const left=car.lane.length-car.m;
-      // Room to slow down for the turn from behind the junction.
-      if(wanted.has(car.lane) && left>car.length+4+car.speed**2/4)near.push({car,left,entries:wanted.get(car.lane)});
-      else if(wanted.has(car.next.lane))near.push({car,left:left+car.next.lane.length,entries:wanted.get(car.next.lane),later:true});
-    }
-    near.sort((a,b)=>a.left-b.left || (a.car.id<b.car.id?-1:1));
-    for(const {car,entries,later} of near){
-      // The first arrival this car can legally take. One it cannot take stays queued for another car. A car that is
-      // still a lane away is checked when it gets there.
-      const moves=later?null:legal(car);
-      const i=arrivals.findIndex(e=>entries.has(e.site) && (later || moves.some(m=>m.lane===entries.get(e.site))));
-      if(i<0)continue;
-      const e=arrivals[i];
-      if(!later)car.next=moves.find(m=>m.lane===entries.get(e.site));
-      car.turnIn=e;arrivals.splice(i,1);stats.turnedIn++;
-    }
+    const free=cars.filter(car=>!(car.turnIn || car.localDestination || car.committed || car.changing || car.backing) && car.next);
+    arrivals=arrivals.filter(e=>{
+      const left=wayIn(e.site),near=[];
+      for(const car of free)if(!car.turnIn && left.has(car.lane))near.push([left.get(car.lane)-car.m,car]);
+      near.sort((a,b)=>a[0]-b[0] || (a[1].id<b[1].id?-1:1));
+      for(const [,car] of near){
+        if(!leadsIn(e.site,car.lane,car.next.lane)){
+          // Room to slow down for the turn from behind the junction.
+          if(car.lane.length-car.m<=car.length+4+car.speed**2/4)continue;
+          const move=legal(car).find(m=>leadsIn(e.site,car.lane,m.lane));
+          if(!move)continue;
+          car.next=move;
+        }
+        car.turnIn=e;stats.turnedIn++;
+        return false;
+      }
+      return true;
+    });
   }
-  const leadsIn=(site,lane)=>Boolean(lane) && (lane.site===site.id || site.entries.some(e=>e.from===lane));
-  // Let the due departures out. One that finds no room tries again.
+  const leadsIn=(site,lane,next)=>next.site===site.id || wayIn(site).get(next)<(wayIn(site).get(lane) ?? Infinity);
+  // Let the due departures out. One that finds no room tries again. A car does not fit on a very short inner end: it
+  // starts on the next piece of the site then.
   function leave(enter){
-    departures=departures.filter(e=>!enter(e.lane,e.id) || (stats.departed++,false));
+    departures=departures.filter(e=>{
+      for(let lane=e.lane;lane;lane=lane.length<SHORT_M && lane.next.find(m=>m.lane.site===lane.site && m.lane.privateTraffic && m.lane.outboundSteps<lane.outboundSteps)?.lane)
+        if(enter(lane,e.id)){stats.departed++;return false;}
+      return true;
+    });
   }
-  return {sites,flow,headway,inbound,setActive,due,turnIn,leave,stats,
+  return {sites,flow,headway,inbound,setActive,due,turnIn,leadsIn,leave,stats,
     arrive(){stats.arrived++;},
     reset(){arrivals=[];departures=[];},
     snapshot:()=>({arrivals:[...arrivals],departures:[...departures]}),

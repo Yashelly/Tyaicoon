@@ -104,9 +104,9 @@ export function tripOptions(car, lane, moves, destinationDraw, scheduled = false
   let publicMoves = moves.filter(m => !m.lane.accessOnly);
   if (scheduled) {
     if (car.turnIn) {
-      const {id, entries} = car.turnIn.site;
-      const entrance = moves.filter(m => m.lane.site === id || m.lane.siteOnly && entries.some(e => e.from === m.lane));
-      if (entrance.length) return entrance;
+      const {site, leadsIn} = car.turnIn, onTheWay = moves.filter(m => leadsIn(site, lane, m.lane));
+      const entrance = onTheWay.filter(m => m.lane.accessOnly);
+      if (onTheWay.length) return entrance.length ? entrance : onTheWay;
     }
     const onward = publicMoves.filter(m => !m.lane.siteOnly);
     if (onward.length) publicMoves = onward;

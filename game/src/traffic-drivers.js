@@ -1202,10 +1202,14 @@ export function createDrivers(net,scheduled=()=>[],display=()=>[],options={}) {
       }
     }
     access?.leave((lane,id)=>{
-      const m=Math.min(5,lane.length/2),before=cars.length;
-      if(before>=carCap || !admit(lane,m,6,1.8))return false;
-      spawn(lane,m,id,1,bodies,buses,t,spatial,null,false);
-      return cars.length>before;
+      // On a short drive the car starts at its very end, clear of the junction.
+      for(const m of lane.length<12?[lane.length/2,.5]:[5]){
+        const before=cars.length;
+        if(before>=carCap || !admit(lane,m,6,1.8))continue;
+        spawn(lane,m,id,1,bodies,buses,t,spatial,null,false);
+        if(cars.length>before)return true;
+      }
+      return false;
     });
     if(held.size>1)deadlock.look(t,held,{cars,buses:busMovements,ahead:spatial.intents,advance:advancePlanned});
     if(recoveryOn)recoverKnots(t,yieldToBus,intentStops);

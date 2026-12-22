@@ -104,5 +104,5 @@ test('a lane that leads only to a site holds the cars of the site, and others pa
   assert.equal(demand.flow(lane('turning'), EIGHT).arrivals, all / 2);
   const options = car => tripOptions(car, lane('s01'), lane('s01').next, .5, true).map(m => m.lane.id);
   assert.deepEqual(options({travel: 0, tripMetres: 500}), ['s12']);
-  assert.deepEqual(options({travel: 0, tripMetres: 500, turnIn: {site: demand.sites.get('fork')}}), ['turning']);
+  assert.deepEqual(options({travel: 0, tripMetres: 500, turnIn: {site: demand.sites.get('fork'), leadsIn: demand.leadsIn}}), ['turning']);
 });

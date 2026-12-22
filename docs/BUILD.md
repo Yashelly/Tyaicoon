@@ -555,8 +555,8 @@ Set `access_sites` to `true` to estimate how many cars each minor road gets from
 
 The lane simulation of the game [reads the sites](../game/src/traffic-access.js) and turns the hourly numbers into times, the same ones after every seek or camera jump:
 
-- A departure enters at the inner end of its site. It waits up to two minutes for room.
-- An arrival is taken by the next car on the street that can legally turn in. It drives to the inner end, stops and is removed there. If no car can take it within five minutes, it is dropped, so a site on a quiet street can get fewer cars than its number.
+- A departure enters at the inner end of its site, or on the next piece of it where that end is too short for a car. It waits up to two minutes for room.
+- An arrival is taken by the nearest car within about 500 m that can legally drive there. It drives to the inner end, stops and is removed there. If no car can take it within five minutes, it is dropped, so a site far from any traffic can get fewer cars than its number.
 - No other car turns into an access road, unless its street leads nowhere else. A street lane that leads only to a site, such as a turning lane before a drive, holds the arrivals of that site, and passing cars keep out of it.
 - A site mapped with only an entrance or only an exit gets only arrivals or only departures, and one that no road connects to a street gets none.
 
@@ -572,7 +572,7 @@ The two other traffic layers read the same numbers. In the estimated flow, which
 node game/scripts/check-traffic-layers.mjs generated/linden-row-tiles [LON,LAT] [--hours 8,14,23]
 ```
 
-It compares the distance driven on access roads in an hour with what the sites ask for. A quiet hour needs more `--weeks`. The simulation stays a little below, because a car stops before the end of a drive and some arrivals are dropped.
+It compares each layer with what the sites ask for: the distance driven on access roads in an hour, and for the simulation the cars that turn in and out. A quiet hour needs more `--weeks`. The simulation is measured in windows of 15 minutes, each from a fresh start, because in a busy centre a jam can grow over an hour and would be measured instead.
 
 Run `./city minor-roads <area>` to review them. Sites where nothing is known come first, then capped ones, then those that rest on a guess, with the busiest first in each group. Narrow the list with `--rule fallback`, `--assumption noParkingFactor` or `--way 1234`, or print every field with `--json`. Add `--hours` to `--way` to see the arrivals and departures of a working day, a Saturday and a Sunday. [Linden Row](../tests/fixtures/linden-row/area.json) is an invented district with a hotel forecourt, an office car park, a courtyard, an empty dead end, a shared garage and a supermarket to try it on:
 
