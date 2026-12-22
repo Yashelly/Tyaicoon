@@ -31,7 +31,7 @@ import numpy as np
 from shapely import make_valid
 from shapely.geometry import shape
 
-from .tile_trim import block_runs, indices_of, present_samples, rings_of
+from .tile_trim import block_runs, compact, expand, indices_of, present_samples, rings_of
 
 MAGIC = b"CTIL"
 VERSION = 1
@@ -760,7 +760,9 @@ def encode(render, mesh_units=DEFAULT_MESH_UNITS):
             for spec in head["architecture"]
         ]
         head["mesh_units_per_m"] = mesh_units
-    if (terrain := _write_terrain(out, render)) is not None:
+    if (terrain := _write_terrain(out, render)) is None:
+        terrain = compact(render).get("terrain")  # as in a JSON tile
+    if "terrain" in head:
         head["terrain"] = terrain
     positions = Positions(out, "GEOM", "GPOS")
     if head.get("vegetation"):
@@ -804,6 +806,8 @@ def _decode(data):
             _unpack_parts(cursor, spec["parts"], units)
     if "scale" in (render.get("terrain") or {}):
         render["terrain"] = _read_terrain(cursor, render["terrain"])
+    else:
+        render = expand(render)
     positions = PositionReader(cursor, "GEOM", "GPOS")
     if isinstance(render.get("vegetation"), dict):
         render["vegetation"] = _read_trees(cursor, render["vegetation"], positions)

@@ -102,6 +102,13 @@ def sample_tile():
     ))  # fmt: skip
 
 
+def off_grid_tile():
+    """The same tile with heights that need more than three decimals."""
+    tile = sample_tile()
+    terrain = tile["terrain"]
+    return dict(tile, terrain=dict(terrain, elevations=[None if z is None else z + 1 / 3 for z in terrain["elevations"]]))
+
+
 class RoundTrip(unittest.TestCase):
     maxDiff = 2000
 
@@ -152,13 +159,13 @@ class RoundTrip(unittest.TestCase):
         # game/tests/tile-binary.test.js decodes it, so the two readers cannot drift apart. TILE_FIXTURES=write renews it.
         import os
 
-        data = tile_binary.encode(sample_tile())
-        if os.environ.get("TILE_FIXTURES") == "write":
-            FIXTURES.mkdir(exist_ok=True)
-            (FIXTURES / "tile.ctb").write_bytes(data)
-            (FIXTURES / "tile.json").write_text(encode_json(tile_trim.compact(sample_tile())).decode())
-        self.assertEqual((FIXTURES / "tile.ctb").read_bytes(), data)
-        self.assertEqual(tile_files.load(FIXTURES / "tile.json"), tile_binary.decode(data))
+        for name, tile in (("tile", sample_tile()), ("tile-decimals", off_grid_tile())):
+            data = tile_binary.encode(tile)
+            if os.environ.get("TILE_FIXTURES") == "write":
+                (FIXTURES / f"{name}.ctb").write_bytes(data)
+                (FIXTURES / f"{name}.json").write_text(encode_json(tile_trim.compact(tile)).decode())
+            self.assertEqual((FIXTURES / f"{name}.ctb").read_bytes(), data)
+            self.assertEqual(tile_files.load(FIXTURES / f"{name}.json"), tile_binary.decode(data))
 
     def test_a_parcel_is_rounded_once_for_all_its_tiles(self):
         random.seed(1)
@@ -221,6 +228,18 @@ class RoundTrip(unittest.TestCase):
         data = tile_binary.encode(tile)
         self.assertEqual(tile_binary.decode(data), tile)
         self.assertEqual(tile_binary.Cursor(data).head["vegetation"]["ids"], [])
+
+    def test_trimmed_terrain_of_more_decimals_is_written_as_in_a_json_tile(self):
+        # Heights that are no whole number of millimetres have no stream, so the head has them: only the present blocks,
+        # with their runs, never the gaps of the record in memory.
+        tile = off_grid_tile()
+        self.assertGreater(tile["terrain"]["absent"], 2000)
+        data = tile_binary.encode(tile)
+        head = tile_binary.Cursor(data).head["terrain"]
+        self.assertEqual(head, tile_trim.compact(tile)["terrain"])
+        self.assertNotIn(None, head["elevations"])
+        self.assertEqual(tile_binary.decode(data), tile)
+        self.assertEqual(tile_files.loads(data), tile_files.loads(encode_json(tile_trim.compact(tile))))
 
     def test_random_meshes(self):
         random.seed(2)

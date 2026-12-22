@@ -15,7 +15,7 @@ Two things reach far beyond a tile's square and weigh most of an ordinary render
   large window, blocks of 16 x 16 samples far from the tile square and from everything the tile draws or looks at are left
   out. `terrain.absent` counts their samples, `terrain.blocks` lists the runs of absent and present blocks, absent first,
   and `elevations` holds the present blocks' samples in the usual order. A record in memory (`expand`) has None for an
-  absent sample; the viewer repeats the sample to the west (game/src/tile-file.js).
+  absent sample; the viewer repeats the sample to the west (game/src/terrain-blocks.js).
 """
 
 import math
@@ -366,6 +366,8 @@ def expand(render):
     """The record of `compact`'s output: None for every absent sample."""
     terrain = render.get("terrain") if isinstance(render, dict) else None
     if not terrain or "blocks" not in terrain:
+        if terrain and terrain.get("absent"):
+            raise ValueError("Bad terrain blocks")  # samples are missing and nothing says where
         return render
     here = present_samples(terrain, terrain["blocks"]).ravel().tolist()
     values = iter(terrain["elevations"])

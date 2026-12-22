@@ -4,10 +4,10 @@
 // decodeTile gives the record a JSON tile parses to, with two heavy parts in typed arrays:
 //   mesh parts   `grid` (Int32Array, x y z per vertex in whole units), `units` (per metre), `index` and, where the part has
 //                them, `sampleGrid`, instead of vertices, faces and samples (mesh-arrays.js reads both forms)
-//   terrain      `elevations` as a Float64Array; absent samples and `present` as tile-file.js gives them
+//   terrain      `elevations` as a Float64Array; absent samples and `present` as terrain-blocks.js gives them
 // Every length and index is checked before it is used, so a damaged or cut file throws and never gives a broken tile.
 // No three.js here: the workers, Node scripts and tests share it.
-import {blockAt, presentBlocks} from './terrain-blocks.js';
+import {blockAt, expandTerrain, presentBlocks} from './terrain-blocks.js';
 
 const VERSION = 1, HEAD_BYTES = 8, ENTRY_BYTES = 12;
 // tag -> signed (zigzag), in the fixed order of the streams after the head.
@@ -317,6 +317,7 @@ export function decodeTile(bytes) {
     for (const spec of tile.architecture) if (spec.parts) readParts(spec.parts, readMesh);
   }
   if (tile.terrain?.scale !== undefined) readTerrain(streams, tile.terrain);
+  else if (tile.terrain) tile.terrain = expandTerrain(tile.terrain);
   const positions = geometryReader(streams, 'GEOM', 'GPOS');
   if (tile.vegetation && !Array.isArray(tile.vegetation)) tile.vegetation = readTrees(streams, tile.vegetation, positions);
   for (const section of GEOMETRY_SECTIONS) {

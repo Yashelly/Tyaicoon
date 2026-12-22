@@ -72,7 +72,7 @@ export function tileFrame(tile, info = {}) {
 // tile square; a point in no listed tile takes the nearest one.
 export function mosaicSampler(windows, unproject, datumM, offset, leafSize) {
   const samplers = new Map(windows.map(w => [w.column + ',' + w.row, {...w, sampler: terrainSampler(w.terrain, unproject, datumM, w.terrain_detail_height)}]));
-  // A trimmed leaf leaves out the far parts of its window that its own content does not need (tile-file.js). A sibling's
+  // A trimmed leaf leaves out the far parts of its window that its own content does not need (terrain-blocks.js). A sibling's
   // street can still ask for one there, and the sibling's window has it.
   const sparse = windows.some(w => w.terrain?.present);
   const nearest = new Map();
