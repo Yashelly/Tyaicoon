@@ -336,7 +336,10 @@ export function assemblyPause(moving, frame = requestFrame, idle = pauseFrame) {
 }
 
 export async function makeTileAsync(computed, tile, shared, options = {}, pause = pauseFrame, moving = null, idleMs = 4) {
-  const steps = makeTileSteps(computed, tile, shared, options);
+  const {signal} = options;
+  if (signal?.aborted) throw abortError();
+  const partial = signal ? {} : null;
+  const steps = makeTileSteps(computed, tile, shared, options, partial);
   let slice = performance.now();
   for (let step = steps.next(); ; step = steps.next()) {
     if (step.done) return step.value;
@@ -344,6 +347,13 @@ export async function makeTileAsync(computed, tile, shared, options = {}, pause 
     if (performance.now() - slice > (moving?.() ? 1.5 : idleMs)) {
       await pause();
       slice = performance.now();
+    }
+    // A worker can finish while its parent is still wanted, then the
+    // camera moves away during assembly. Release only this tile's work.
+    if (signal?.aborted) {
+      steps.return();
+      partial.dispose();
+      throw abortError();
     }
   }
 }
@@ -378,7 +388,7 @@ function offsetBy(fn, ox, oz) {
 // the normals, UVs and texture layers that releaseArray drops after upload, the street and vegetation arrays
 // and the parcel raster, 30–80 MB per HLOD parent that no memory estimate saw. Closures read the small pieces
 // they need from locals instead (params, entry flags).
-function* makeTileSteps(computed, tile, shared, {info = tile.v1 ? tileInfo(tile.manifest) : shared.info, timings = {}} = {}) {
+function* makeTileSteps(computed, tile, shared, {info = tile.v1 ? tileInfo(tile.manifest) : shared.info, timings = {}} = {}, partial = null) {
   const started = performance.now();
   const resolve = resolver(tile);
   // World placement of the tile origin; vertices stay relative to it.
@@ -420,6 +430,7 @@ function* makeTileSteps(computed, tile, shared, {info = tile.v1 ? tileInfo(tile.
   const tieredLandmarks = [];
   const lightingDecks = [], surfaces = [];
   let streetSpace = null, vegetation = null;
+  if (partial) partial.dispose = dispose;
   const geometry = pack => {
     if (!tile.v1 && leanTiles) compactNormals(pack); // inline builds without a worker
     const made = unpackGeometry(pack);
@@ -575,21 +586,22 @@ function* makeTileSteps(computed, tile, shared, {info = tile.v1 ? tileInfo(tile.
       if (ox || oz) for (const outline of outlines) outline.translate(ox, 0, oz);
       return outlines;
     },
-    timings,
-    dispose() {
-      if (!globalThis.__bisect?.has('keepVegHooks')) vegetation?.detach?.();  // keepVegHooks: the old behaviour, to compare
-      group.removeFromParent();
-      group.traverse(object => {
-        if (object.isInstancedMesh) object.dispose();
-      });
-      for (const made of own.geometries) made.dispose();
-      for (const made of own.materials) {
-        made.map?.dispose();
-        made.dispose();
-      }
-      own.geometries.length = own.materials.length = 0;
-    },
+    timings, dispose,
   };
+
+  function dispose() {
+    if (!globalThis.__bisect?.has('keepVegHooks')) vegetation?.detach?.();  // keepVegHooks: the old behaviour, to compare
+    group.removeFromParent();
+    group.traverse(object => {
+      if (object.isInstancedMesh) object.dispose();
+    });
+    for (const made of own.geometries) made.dispose();
+    for (const made of own.materials) {
+      made.map?.dispose();
+      made.dispose();
+    }
+    own.geometries.length = own.materials.length = 0;
+  }
 }
 
 // Compute and make on the calling thread. Used by geometryFor and when workers are unavailable.
@@ -662,7 +674,7 @@ function unpackTreeStubs({ids, leaves, index}) {
   return trees;
 }
 
-export function makeParent(computed, slim, shared, info, timings = {}, maker = makeTile) {
+export function makeParent(computed, slim, shared, info, timings = {}, maker = makeTile, signal = null) {
   const stubs = list => list?.map(([id,kind,inspectionLeaf,buildingLight]) => ({
     id, inspectionLeaf, properties: {...(kind && {kind}),...(buildingLight && {buildingLight})},
   })) ?? null;
@@ -673,7 +685,7 @@ export function makeParent(computed, slim, shared, info, timings = {}, maker = m
     vegetation: slim.ids.vegetation?.index ? unpackTreeStubs(slim.ids.vegetation) : stubs(slim.ids.vegetation),
     architecture: slim.architecture, land_cover: [], terrain: null, terrainMosaic: slim.terrainMosaic,
   };
-  const made = maker(computed, tile, shared, {info, timings});
+  const made = maker(computed, tile, shared, {info, timings, signal});
   return made.then ? made.then(result => finishParent(result, computed, slim, info)) : finishParent(made, computed, slim, info);
 }
 
@@ -910,7 +922,8 @@ export function createTileBuilder({manifest = {}, shared = createSharedResources
           const overview = data.slim?.level >= 2 && paceOverview?.();
           if (overview || moving()) await pause(overview);
           if (job.signal?.aborted || disposed) throw abortError();
-          if (data.slim) return makeParent(data.result, data.slim, shared, job.info, timings, overview ? assembleOverview : assemble);
+          if (data.slim) return makeParent(data.result, data.slim, shared, job.info, timings,
+            overview ? assembleOverview : assemble, job.parent?.baked ? job.signal : null);
           return assemble(data.result, job.tile, shared, {info: job.info, timings});
         }
         // Give input a chance between message delivery, parsing and assembly.

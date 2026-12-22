@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import * as THREE from 'three';
 import {motionFrames, sharedUploads} from '../src/gpu-upload.js';
 import {BAKE_FORMAT} from '../src/hlod-bake.js';
 import {assemblyPause, createTileBuilder} from '../src/tile-build.js';
@@ -170,6 +171,38 @@ test('large overview replies share the first assembly turn and recheck cancellat
   }
   assert.equal(frames.length, 0);
   assert.equal(builder.pending, 0);
+});
+
+test('a stale baked parent stops between slices and releases its own partially assembled mesh', async t => {
+  const frames = [];
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const material = new THREE.MeshBasicMaterial();
+  const freeShared = t.mock.method(material, 'dispose');
+  const freeGeometry = t.mock.method(THREE.BufferGeometry.prototype, 'dispose');
+  const shared = {info: {}, material() { now += 10; return material; }};
+  const {builder, posts} = fakePool(t, 1, {
+    shared, assemblyFrame: fn => frames.push(fn), paceOverview: () => true,
+  });
+  const controller = new AbortController();
+  const job = builder.buildParent({...parent, level: 2}, {signal: controller.signal});
+  const mesh = {type: 'mesh', geometry: {attributes: {}, groups: []}, material: 'test'};
+  posts[0].reply({slim: {level: 2, ids: {}}, result: {
+    frame: {offset: [0, 0]}, order: [], params: {}, fabric: {facades: [], roofs: []}, entries: {refs: []},
+    items: [mesh, {get type() { assert.fail('continued assembling an unwanted parent'); }}],
+  }});
+  await Promise.resolve();
+  frames.shift()();
+  await Promise.resolve();
+  assert.equal(now, 10);
+  assert.equal(frames.length, 1);
+  controller.abort();
+  frames.shift()();
+  await assert.rejects(job, {name: 'AbortError'});
+  assert.equal(freeGeometry.mock.callCount(), 1);
+  assert.equal(freeShared.mock.callCount(), 0);
+  assert.equal(builder.pending, 0);
+  assert.equal(frames.length, 0);
 });
 
 test('small parents and views with foreground work bypass overview pacing', async t => {
