@@ -11,6 +11,8 @@
 // looked at only in the browser's cache. words: {updating, slow, reload}.
 const KEY = 'vt-asset-guard-v1';
 export const HEAL_WAITS_S = [0, 2, 3, 5, 5, 5, 10, 10, 15, 15, 20], SLOW_S = 60, SWEEP_S = 8, MOST_RELOADS = 3;
+// Before each new try of one style sheet. Then the visitor decides.
+export const STYLE_WAITS_S = [0, 1, 3, 8, 20];
 
 export function guardAssets(win, {needed, others, words}) {
   const {document: page} = win;
@@ -71,12 +73,27 @@ export function guardAssets(win, {needed, others, words}) {
     win.location.reload();
   }
 
+  // A failed link is replaced by a copy, and a copy that fails comes here again. So the tries are counted by address, not by
+  // link: an answer that nobody keeps (no-store) leaves nothing to mend in the cache, and only the count ends it.
+  const styleTries = new Map();
+  let unstyled = false;
+  async function restyle(link) {
+    const tried = styleTries.get(link.href) ?? 0;
+    if (tried >= STYLE_WAITS_S.length) { unstyled = true; return say(words.slow, true); }
+    styleTries.set(link.href, tried + 1);
+    await pause(STYLE_WAITS_S[tried]);
+    // All the rounds in vain: one last look, and no second set of them.
+    if (!await heal(false)) styleTries.set(link.href, STYLE_WAITS_S.length);
+    if (link.isConnected) link.replaceWith(link.cloneNode());
+  }
+
   win.addEventListener('error', ({target}) => {
     if (target?.tagName === 'SCRIPT' && target.src) restart();
     else if (target?.tagName === 'LINK' && target.rel === 'stylesheet') {
-      heal(false).then(well => { if (well && target.isConnected) target.replaceWith(target.cloneNode()); });
+      restyle(target);
     }
   }, true);
+  win.addEventListener('load', ({target}) => { if (target?.tagName === 'LINK') styleTries.delete(target.href); }, true);
   // Workers report a script that did not load without a message. Whoever started one deals with that (worker-start.js); here
   // only the kept answer goes, or the next worker would meet it again.
   const {Worker} = win;
@@ -94,7 +111,7 @@ export function guardAssets(win, {needed, others, words}) {
   const watch = win.setInterval(() => {
     if (drawn()) {
       win.clearInterval(watch);
-      hush();
+      if (!unstyled) hush();
       win.setTimeout(() => heal(false), 1000 * SWEEP_S);  // kept answers nobody reports, such as fonts
     } else if (win.performance.now() > SLOW_S * 1000 && !healing && !box) say(words.slow, true);
   }, 1000);
