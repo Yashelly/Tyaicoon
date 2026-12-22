@@ -729,7 +729,15 @@ export function bakedParents(manifest, generator = GENERATOR) {
 // The download worker (parent-fetch-worker.js) and the first tile worker of the next tile builder, started by
 // warmTileDownloads before the manifest arrives, so the opening view's first tiles do not wait for the workers' scripts
 // (R8). One that fails before the builder takes it is replaced (worker-start.js).
-const tileWorkers = warmStart(() => watchStart(new Worker(new URL('./tile-worker.js', import.meta.url), {type: 'module'})));
+const tileWorkers = warmStart(() => {
+  const worker = watchStart(new Worker(new URL('./tile-worker.js', import.meta.url), {type: 'module'}));
+  // Consume the startup handshake before the pool sees it. Later replies
+  // must be queued without reading their potentially large payloads.
+  worker.addEventListener?.('message', event => {
+    if (event.data.ready) event.stopImmediatePropagation();
+  }, {once: true});
+  return worker;
+});
 const fetchWorkers = warmStart(() => watchStart(new Worker(new URL('./parent-fetch-worker.js', import.meta.url), {type: 'module'})));
 export function warmTileDownloads() {
   if (typeof Worker === 'undefined') return;
@@ -801,7 +809,7 @@ export function createTileBuilder({manifest = {}, shared = createSharedResources
   function spawn() {
     const worker = tileWorkers.take();
     const slot = {worker, job: null};
-    worker.onmessage = ({data}) => { if (!data.ready) finish(slot, data); };
+    worker.onmessage = event => finish(slot, event);
     // messageerror: an answer arrived that this thread could not read (no memory for it).
     worker.onerror = worker.onmessageerror = event => {
       event.preventDefault?.();
@@ -852,7 +860,7 @@ export function createTileBuilder({manifest = {}, shared = createSharedResources
         const missing = job.parent.urls.flatMap((url, i) => !buffers[i] && packMember(url) ? [i] : []);
         if (!missing.length) post();
         else Promise.all(missing.map(async i => { buffers[i] = await fetchPacked(job.parent.urls[i], job.signal); }))
-          .then(() => { if (slot.job === job) post(); }, error => { if (slot.job === job) finish(slot, {id: job.id, error: error.message}); });
+          .then(() => { if (slot.job === job) post(); }, error => { if (slot.job === job) finish(slot, {data: {id: job.id, error: error.message}}); });
         continue;
       }
       slot.worker.postMessage(job.parent ? {id: job.id, parent: job.parent, info: job.info}
@@ -869,12 +877,12 @@ export function createTileBuilder({manifest = {}, shared = createSharedResources
     if (job.claimed) prefetcher.release(job.parent.urls);
     job.claimed = false;
   }
-  function finish(slot, data) {
+  async function finish(slot, event) {
     const job = slot.job;
     slot.job = null;
     slot.jobs = (slot.jobs ?? 0) + 1;
-    if ((recycleParentWorkers && job?.parent && !job.parent.baked && !data.notScene && !data.bakedFailed)
-      || (recycleEvery && slot.jobs >= recycleEvery && !recycleHold && !data.notScene && !data.bakedFailed)) {
+    const recycle = (recycleParentWorkers && job?.parent && !job.parent.baked) || (recycleEvery && slot.jobs >= recycleEvery && !recycleHold);
+    if (recycle && !event.data.notScene && !event.data.bakedFailed) {
       slot.worker.terminate();
       pool.splice(pool.indexOf(slot), 1);
       stats.recycled++;
@@ -890,11 +898,24 @@ export function createTileBuilder({manifest = {}, shared = createSharedResources
       }, 2500);
     }
     pump();
-    if (!job || job.id !== data.id) return;
+    if (!job) return;
+    // Reading MessageEvent.data can deserialize thousands of objects.
+    // Free the slot first and let a cancelled overview skip that cost.
+    if (job.parent?.baked && job.beforeRead && !job.signal?.aborted && !disposed) {
+      try {
+        const wait = job.beforeRead();
+        if (wait) await wait;
+      } catch (error) {
+        job.signal?.removeEventListener('abort', job.onAbort);
+        return job.reject(error);
+      }
+    }
     if (job.signal?.aborted || disposed) {
       job.signal?.removeEventListener('abort', job.onAbort);
       return job.reject(abortError());
     }
+    const data = event.data;
+    if (job.id !== data.id) return;
     // The URL did not hold a version 1 scene (e.g. a street scene built from the atlas): send the tile.
     if (data.notScene && job.url) {
       job.url = null;
@@ -981,7 +1002,7 @@ export function createTileBuilder({manifest = {}, shared = createSharedResources
   // URL of the parent's file from bake-parents.mjs, docs/MUNICIPAL.md) it decodes that file instead.
   // onPosted(baked): a runtime merge runs to completion once posted, but a
   // baked download can still be interrupted. A fallback reports its new mode.
-  function buildParent(spec, {signal, before = null, onPosted = null} = {}) {
+  function buildParent(spec, {signal, before = null, beforeRead = null, onPosted = null} = {}) {
     if (disposed) return Promise.reject(new Error('Tile builder disposed'));
     if (signal?.aborted) return Promise.reject(abortError());
     const info = parentInfo(leanTiles ? {...shared.info, lean: true} : shared.info, spec);
@@ -991,7 +1012,7 @@ export function createTileBuilder({manifest = {}, shared = createSharedResources
     const parent = {urls: spec.urls, level: spec.level, column: spec.column, row: spec.row, baked};
     if (!useWorkers) return buildParentInline(parent, info, signal);
     return new Promise((resolve, reject) => {
-      const job = {id: nextId++, parent, info, signal, resolve, reject, created: performance.now(), before, onPosted};
+      const job = {id: nextId++, parent, info, signal, resolve, reject, created: performance.now(), before, beforeRead, onPosted};
       job.onAbort = () => {
         const index = queue.indexOf(job);
         if (index >= 0) {

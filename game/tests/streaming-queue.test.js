@@ -111,7 +111,7 @@ function fakePool(t, workers = 1, options = {}) {
   const previous = globalThis.Worker, posts = [];
   globalThis.Worker = class {
     postMessage(data) {
-      posts.push({...data, reply: fields => this.onmessage({data: {id: data.id, ...fields}})});
+      posts.push({...data, reply: fields => this.onmessage({get data() { return {id: data.id, ...fields}; }})});
     }
     terminate() {}
   };
@@ -220,6 +220,37 @@ test('small parents and views with foreground work bypass overview pacing', asyn
   }
 });
 
+test('a deferred reply frees its worker and cancellation skips deserialization', async t => {
+  const {builder, posts} = fakePool(t);
+  const controller = new AbortController();
+  const wait = Promise.withResolvers();
+  const first = builder.buildParent(parent, {signal: controller.signal, beforeRead: () => wait.promise});
+  const second = builder.build({version: 3});
+  let reads = 0;
+  posts[0].reply({get result() { reads++; return {}; }});
+  assert.equal(posts.length, 2);
+  assert.equal(posts[1].tile.version, 3);
+  controller.abort();
+  wait.resolve();
+  await assert.rejects(first, {name: 'AbortError'});
+  assert.equal(reads, 0);
+  assert.equal(posts.length, 2);
+  posts[1].reply({error: 'second job'});
+  await assert.rejects(second, /second job/);
+});
+
+test('a deferred reply is read once after resuming and reports worker errors', async t => {
+  const {builder, posts} = fakePool(t);
+  const wait = Promise.withResolvers();
+  const job = builder.buildParent(parent, {beforeRead: () => wait.promise});
+  let reads = 0;
+  posts[0].reply({get error() { reads++; return 'worker error'; }});
+  assert.equal(reads, 0);
+  wait.resolve();
+  await assert.rejects(job, /worker error/);
+  assert.equal(reads, 1);
+});
+
 test('a cancelled bake holds its worker until acknowledgement and cannot trigger a fallback', async t => {
   const {builder, posts} = fakePool(t);
   const controller = new AbortController();
@@ -239,9 +270,9 @@ test('a cancelled bake holds its worker until acknowledgement and cannot trigger
 
 test('missing bake fetches its leaves and reports runtime mode on the same job', async t => {
   const {builder, posts} = fakePool(t);
-  const modes = [];
+  const modes = [], beforeRead = t.mock.fn();
   t.mock.method(console, 'warn', () => {});
-  const job = builder.buildParent(parent, {onPosted: baked => modes.push(baked)});
+  const job = builder.buildParent(parent, {beforeRead, onPosted: baked => modes.push(baked)});
   assert.deepEqual(posts[0].parent.baked, {url: 'parent.bin', generator: 'test', key: 'key', encoding: 'gzip'});
   posts[0].reply({bakedFailed: 'missing'});
   await Promise.resolve();
@@ -255,6 +286,7 @@ test('missing bake fetches its leaves and reports runtime mode on the same job',
   assert.equal(posts[2].parent.buffers[0], buffer);
   posts[2].reply({error: 'runtime failure'});
   await assert.rejects(job, /runtime failure/);
+  assert.equal(beforeRead.mock.callCount(), 1);
   assert.equal(builder.pending, 0);
 });
 

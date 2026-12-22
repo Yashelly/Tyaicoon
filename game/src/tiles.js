@@ -29,7 +29,7 @@ import {createAirfieldObjects} from './airfield-objects.js';
 import {createBusinessSigns, signsMode} from './business-signs.js';
 import {motionFrames, sharedUploads, needsTextureUpload, requestFrame, setUploadRenderer, SLICE_BYTES, textureUploader} from './gpu-upload.js';
 import {compileTile, tileGeometryUploader, tileTextures} from './gpu-streaming.js';
-import {GROUND_BLOCK, buildQuadtree, dropSize, nodeKey, pixelScale, selectNodes} from './hlod.js';
+import {GROUND_BLOCK, buildQuadtree, dropSize, levelDistance, nodeKey, pixelScale, selectNodes} from './hlod.js';
 import {startScan} from './building-scan.js';
 import {applyThinVisibility, thinMeshesOf} from './thin-visibility.js';
 import {applyLandmarkDetail} from './landmark-tiers.js';
@@ -570,6 +570,83 @@ export function createTileManager(options) {
   const frustum = new THREE.Frustum();
   const matrix = new THREE.Matrix4();
 
+  // Only delay reading peripheral overview replies. The worker
+  // is already free. Selection, fallback coverage and cancellation still
+  // follow the real camera, even if the prediction turns out to be wrong.
+  const forecast = cacheTurns && options.predictOverview && maxParentBuilds === Infinity && maxHeavyBuilds === Infinity;
+  const centre = new THREE.Frustum(), crop = new THREE.Matrix4().makeScale(1.4, 1.4, 1);
+  const deferred = new Map();
+  const quietMs = 100, maxWaitMs = 1100;
+  const vertex = new THREE.Vector3();
+  function cameraScale(camera) {
+    const height = camera.userData.viewportHeight ?? (globalThis.innerHeight ?? 1000) * (globalThis.devicePixelRatio ?? 1);
+    return pixelScale(height, camera.fov);
+  }
+  function trackExit(record, now, scale) {
+    const box = record.box;
+    let side = Infinity;
+    for (let i = 0; i < 4; i++) {
+      const plane = frustum.planes[i], n = plane.normal;
+      vertex.set(n.x > 0 ? box.max.x : box.min.x, n.y > 0 ? box.max.y : box.min.y, n.z > 0 ? box.max.z : box.min.z);
+      side = Math.min(side, plane.distanceToPoint(vertex));
+    }
+    const split = box.distanceToPoint(lastEye) - levelDistance(record.level, scale);
+    // Smooth displacement and elapsed time together. A long render between
+    // two camera samples otherwise makes motion look artificially slow.
+    const s = record.forecast, dt = now - s.time;
+    const continuous = dt > 0 && dt < quietMs;
+    s.elapsed = continuous ? s.elapsed * 0.7 + dt : 0;
+    const edge = continuous && side < s.side ? s.edge * 0.7 + s.side - side : 0;
+    const near = continuous && split < s.split ? s.near * 0.7 + s.split - split : 0;
+    // Require two closing samples at over 80 m/s. Look ahead twice the
+    // wait limit to allow for acceleration during a zoom or turn.
+    // Let a slow frame change the estimate without forcing a pending
+    // read into that frame. A reversal still releases it immediately.
+    const horizon = (deferred.has(record) ? 3 : 2) * maxWaitMs;
+    const closing = (gap, delta) => gap >= 0 && delta > Math.max(0.08, gap / horizon) * s.elapsed;
+    s.leaving = (s.edge > 0 && closing(side, edge)) || (s.near > 0 && closing(split, near));
+    s.time = now;
+    s.side = side;
+    s.split = split;
+    s.edge = edge;
+    s.near = near;
+  }
+  function canWait(record, now) {
+    const sample = record.forecast;
+    if (!sample?.leaving || now - sample.time >= quietMs || !overview || !record.wanted ||
+        pinned.has(record.key) || required.length || inspectionLeaf || landing.length) return false;
+    // Protect the inner 1 / 1.4 of each screen dimension. A parent box
+    // can intersect it even when every individual block is peripheral.
+    return !record.entry.leaves.some(e => centre.intersectsBox(records.get(tileKey(e.column ?? 0, e.row ?? 0)).defaultBox));
+  }
+  function beforeOverview(record, signal) {
+    const now = clock();
+    if (signal.aborted || deferred.size >= 2 || pendingBuilds.size <= deferred.size + 1 || !canWait(record, now)) {
+      record.forecast = null;
+      return;
+    }
+    return new Promise(resolve => {
+      let timer;
+      function resume() {
+        clearTimeout(timer);
+        record.forecast = null;
+        signal.removeEventListener('abort', resume);
+        deferred.delete(record);
+        resolve();
+      }
+      function wake(sampleTime) {
+        const time = clock();
+        const remaining = Math.min(now + maxWaitMs, record.forecast.time + quietMs) - time;
+        if (remaining > 0 && record.forecast.time !== sampleTime && pendingBuilds.size > deferred.size &&
+            canWait(record, time)) timer = setTimeout(wake, remaining, record.forecast.time);
+        else resume();
+      }
+      deferred.set(record, resume);
+      signal.addEventListener('abort', resume, {once: true});
+      wake();
+    });
+  }
+
   function tileUsage() {
     // The desktop budget applies to each pool. Adding per-tile maxima
     // charges a heap-heavy forest against an unrelated GPU-heavy street.
@@ -870,10 +947,16 @@ export function createTileManager(options) {
       pump();
       record.state = 'building';
       const before = seq !== null ? () => turn(seq) : null;
+      const predict = forecast && record.level >= 2 && record.level <= 3;
       const result = record.entry.parent
         ? await builder.buildParent({...parentInputs(record), level: record.level,
           column: record.column, row: record.row, leaves: record.entry.leaves},
-        {signal: controller.signal, before, onPosted: baked => { record.merging = !baked || !cacheTurns; }})
+        {signal: controller.signal, before,
+          beforeRead: predict ? () => beforeOverview(record, controller.signal) : null,
+          onPosted: baked => {
+            record.merging = !baked || !cacheTurns;
+            if (predict) record.forecast = baked ? {} : null;
+          }})
         : await builder.build(render, {signal: controller.signal, entry: record.entry, key: record.key, bytes,
           url: manifest.wrapped && options.baseUrl ? resolve(options.baseUrl) : null, before});
       if (seq !== null) await turn(seq);
@@ -972,6 +1055,7 @@ export function createTileManager(options) {
       if (seq !== null) release(seq);
       if (record.controller === controller) {
         record.merging = false;
+        if (record.forecast) record.forecast = null;
         pendingBuilds.delete(record);
         record.controller = null;
       }
@@ -982,6 +1066,8 @@ export function createTileManager(options) {
 
   function pump() {
     if (disposed) return;
+    // Do not idle behind a prediction once the other jobs have drained.
+    if (deferred.size && pendingBuilds.size === deferred.size) deferred.values().next().value();
     let parentBuilds = 0, heavyBuilds = 0;
     if (maxParentBuilds !== Infinity || maxHeavyBuilds !== Infinity) {
       for (const record of pendingBuilds) {
@@ -1304,6 +1390,8 @@ export function createTileManager(options) {
       touch(record);
     }
     for (const key of lead?.keys ?? []) touch(records.get(key));
+    const scale = forecast && overview ? cameraScale(camera) : 0;
+    if (scale) centre.setFromProjectionMatrix(matrix.premultiply(crop));
     for (const record of pendingBuilds) {
       // A posted merge runs to completion. A baked parent can still
       // cancel its download and free the worker for the new direction.
@@ -1312,6 +1400,10 @@ export function createTileManager(options) {
         record.controller.abort();
         // Parents only: leaves are cancelled on every pan and would push the rest out of the flight recorder.
         if (record.entry.parent) onEvent?.({type: 'cancel', key: record.key, state: record.state});
+      } else if (record.forecast) {
+        if (scale) trackExit(record, now, scale);
+        else record.forecast.leaving = false;
+        if (deferred.has(record) && !canWait(record, now)) deferred.get(record)();
       }
     }
     if (reachManaged) {
@@ -1355,8 +1447,7 @@ export function createTileManager(options) {
   // one pixel at its distance, from the live viewport height and field of view), otherwise its children.
   // Required leaves (presets on decks) split their ancestors down to themselves.
   function selectHlod(camera, loadRadius, groundY) {
-    const height = camera.userData.viewportHeight ?? (globalThis.innerHeight ?? 1000) * (globalThis.devicePixelRatio ?? 1);
-    const scale = pixelScale(height, camera.fov);
+    const scale = cameraScale(camera);
     const inView = box => box.distanceToPoint(camera.position) <= loadRadius && frustum.intersectsBox(box);
     const reaches = record => record.reachBox && record.reachBox.distanceToPoint(camera.position) <= Math.min(REACH_M, loadRadius)
       && frustum.intersectsBox(record.reachBox);
@@ -2112,6 +2203,7 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
     if (timings) Object.assign(timings, {slices, uploadWait, compileMs: performance.now() - compileStart});
   }
   const manager = createTileManager({manifest, baseUrl, builder, parent: root, budgetBytes, ceilingBytes, idleUnloadMs, graceMs, unloadFactor, maxParentLevel, maxParentBuilds, maxHeavyBuilds, maxReachLeaves, reachManaged, heavyBuildBytes, startAllowanceBytes, ceilingMode, minShowMs, releaseStandIns, countFirstWave, ownCostParents, parentCost, prefetchHeldParents, keepPostedMerges, keepRecentSelections, panRelease, rawCacheBytes, onLimited, onEvent, frame, ordered,
+    predictOverview: desktopPacing,
     shared: () => new Set([...shared.owned(), ...advertising.owned(), ...signs.owned()]), prepare,
     instant: unseen,
     onPrepared: () => render(),
