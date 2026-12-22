@@ -539,7 +539,7 @@ export function createTileManager(options) {
   const tree = !single && options.hlod !== false && builder.buildParent ? buildQuadtree(manifest.tiles ?? []) : null;
   const cacheTurns = Boolean(tree && keepRecentSelections && ceilingBytes === Infinity && !options.ordered);
   // Keep the full turn cache while navigating. Once the view has been
-  // stationary for 20 s, retain at most an eighth of the budget off screen.
+  // stationary for 20 s, retain at most a fifth of the budget off screen.
   const trimAtRest = tree && ceilingBytes === Infinity && idleUnloadMs === Infinity &&
     !options.ordered && !options.panRelease && (options.trimAtRest ?? keepRecentSelections);
   const restMs = 20000;
@@ -1265,7 +1265,7 @@ export function createTileManager(options) {
   // A small pan at street level is more likely to reveal a neighbouring
   // street than a distant overview. Keep the closest ready alternatives.
   function trimHidden(candidates, now) {
-    let spare = budgetBytes / 8;
+    let spare = budgetBytes / 5;
     const due = Math.max(lastMotion + restMs, nextTrim);
     let victim, farthest = -1;
     for (const r of candidates) {

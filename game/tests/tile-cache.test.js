@@ -166,7 +166,7 @@ test('pinning a hidden tile postpones trimming until it is released', async t =>
 });
 
 test('a small spare fits the idle reserve and other cache policies keep their original idle rules', async t => {
-  for (const options of [{budgetBytes: 8000}, {ordered: true}, {ceilingBytes: 5000}, {keepRecentSelections: false},
+  for (const options of [{budgetBytes: 4500}, {ordered: true}, {ceilingBytes: 5000}, {keepRecentSelections: false},
     {trimAtRest: false}, {trimAtRest: true, idleUnloadMs: 120000}, {trimAtRest: true, panRelease: true}]) {
     const {view, due, keys} = street(t, options);
     await view(0, 0);
