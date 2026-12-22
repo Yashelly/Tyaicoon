@@ -47,6 +47,30 @@ class RailNetworkTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             compile_network(self.network)
 
+    def test_level_crossings_are_validated_and_preserved(self):
+        point = self.network["tracks"]["quay"][1]
+        crossing = dict(id="quay-road", name="Quay Road", grade="level", line="quay",
+                        point=point, road=[[.004, -.001], point, [.004, .001]],
+                        width=6.5, barrier="half", walkers=4, walkSide=1,
+                        source="https://www.openstreetmap.org/node/123")
+        self.network["crossings"] = [crossing]
+        network = compile_network(self.network)["rail_network"]
+        self.assertEqual(network["crossings"], [crossing])
+        invalid = {
+            "id": "", "name": "", "grade": "bridge", "bridge": True, "tunnel": "yes",
+            "line": "missing", "point": [0, 0], "road": [point, [.004, .001]],
+            "width": float("nan"), "barrier": "full", "walkers": 13,
+            "walkSide": True, "source": "invalid", "alignments": [{"runningOffset": 2, "point": [1, 2]}],
+            "tags": {"bridge": "yes"},
+        }
+        for field, value in invalid.items():
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                compile_network({**self.network, "crossings": [{**crossing, field: value}]})
+        with self.assertRaises(ValueError):
+            compile_network({**self.network, "crossings": [crossing, crossing]})
+        with self.assertRaises(ValueError):
+            compile_network({**self.network, "crossings": None})
+
     def test_platform_reservations_and_invalid_running_offsets(self):
         for station in self.network["stations"]:
             station["tracks"] = [0, -12]

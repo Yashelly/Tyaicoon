@@ -175,3 +175,9 @@ check the approach at both ends. Record the source of each track assignment,
 terminal staging, calendar exception and vehicle type. Reconcile domestic
 and international train numbers before counting services. Test simultaneous
 arrivals and opposing movements with the [multi-track guide](RAIL.md#parallel-platforms-and-service-types).
+
+For [road level crossings](RAIL.md#road-level-crossings), inventory shared
+rail and road vertices, approach directions, barriers and separate footways.
+Group multiple tracks at the same road. Exclude grade-separated ways and
+check the adjacent running line against imagery or mapped nodes. Record
+unknown protection, route coverage, measurement date and access restrictions.

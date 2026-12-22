@@ -280,3 +280,10 @@ for the data contract and browser checks.
 The station board highlights all occupied platforms and supports filtering
 long timetables by number, time, place or vehicle. A selected journey stays
 in view alongside neighboring services. Check saloon lights after dusk.
+
+### Watch a level crossing
+
+On a [configured rail corridor](../docs/RAIL.md#road-level-crossings),
+centre a road crossing and select **Watch train** for a dated replay.
+Inspect warning lights, arm clearance, cars and pedestrians on both sides.
+Use **Replay** while the crossing is closed to restart the approach.

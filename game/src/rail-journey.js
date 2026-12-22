@@ -24,7 +24,7 @@ export function journeyPath(track, model) {
     const x = e.x + e.dx * (distance-e.start), z = e.z + e.dz * (distance-e.start);
     return {x,z,y:model.elevation(x,z)+.34,yaw:Math.atan2(e.dx,e.dz)};
   }
-  return {pose, marks, length};
+  return {pose, marks, length, edges};
 }
 
 // Integrate acceleration, cruise and braking. Fit the peak speed to the
@@ -60,7 +60,7 @@ export function prepareJourneys(journeys, stations, model) {
       return {station,call,at,side};
     });
     if (stops.length < 2 || stops.some((s,i) => !s || (i && (s.at <= stops[i-1].at || s.call.arrival < stops[i-1].call.departure)))) return [];
-    return [{number:String(input.number),date:input.date,consist:input.consist,path,stops}];
+    return [{number:String(input.number),date:input.date,line:input.line,consist:input.consist,path,stops}];
   });
 }
 
@@ -139,6 +139,18 @@ export function expandRailNetwork(network, profiles, model) {
       const dx = b[0]-a[0], dz = b[1]-a[1], length = Math.hypot(dx,dz) || 1;
       return [dz/length, -dx/length];
     });
+    // Shift both tracks together through measured crossing nodes. The
+    // transitions are modeled and taper out before the next station.
+    const anchors=[];
+    for (const site of network.crossings ?? []) {
+      if (site.line!==trip.line) continue;
+      const anchor=site.alignments?.find(a=>a.runningOffset===running);
+      if (!anchor) continue;
+      const index=line.findIndex(p=>p[0]===site.point[0] && p[1]===site.point[1]);
+      const [x,z]=model.project(anchor.point);
+      const shift=[x-projected[index][0],z-projected[index][1]];
+      anchors.push({mark:marks[index],shift});
+    }
     // The running offset is relative to the line's fixed order. Platform
     // offsets are always relative to the station's own orientation.
     function sample(p, normal, d) {
@@ -153,11 +165,18 @@ export function expandRailNetwork(network, profiles, model) {
         return model.unproject(p[0]+dx+(offset*Math.cos(yaw)-dx)*blend,
           p[1]+dz+(-offset*Math.sin(yaw)-dz)*blend);
       }
+      for (const {mark,shift} of anchors) {
+        const delta=Math.abs(d-mark);
+        if (delta>=300) continue;
+        const t=clamp((delta-35)/265,0,1), blend=1-t*t*(3-2*t);
+        return model.unproject(p[0]+dx+(shift[0]-dx)*blend,p[1]+dz+(shift[1]-dz)*blend);
+      }
       return running ? model.unproject(p[0]+dx,p[1]+dz) : null;
     }
     for (let i=0; i<line.length; i++) {
       const p = projected[i];
-      if (i && offsets.some(o => marks[i] > marks[o.index]-650 && marks[i-1] < marks[o.index]+650)) {
+      if (i && (offsets.some(o => marks[i] > marks[o.index]-650 && marks[i-1] < marks[o.index]+650) ||
+                anchors.some(a => marks[i] > a.mark-300 && marks[i-1] < a.mark+300))) {
         const steps = Math.ceil((marks[i]-marks[i-1])/12);
         for (let k=1; k<steps; k++) {
           const t = k/steps;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import {stationState, stationTrack, platformTrack, timetable} from './rail-service.js';
 import {prepareJourneys, journeyState, rideCamera} from './rail-journey.js';
+export {createLevelCrossings} from './level-layer.js';
 export {expandRailNetwork} from './rail-journey.js';
 import {createRailDmu} from './rail-dmu.js';
 import {createRailTrain} from './rail-train.js';
@@ -410,7 +411,7 @@ export function createRailLayer({profiles, journeys = [], scene, model, clock, c
       calls:calls.length,journey:primary ? journeyStats(primary.state) : null};
     return Boolean(changed || trains.length || (detail && states.length));
   }
-  return {tick, pick, get tracking() { return following; }, ride(number) {
+  return {trips, tick, pick, get tracking() { return following; }, ride(number) {
     const journey = trips.find(j => j.number === String(number));
     if (!journey) return false;
     rideJourney(journey);

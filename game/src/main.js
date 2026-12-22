@@ -1177,10 +1177,10 @@ async function loadViewer(data, baseUrl) {
   if (!surveyMode) followSnowReports({settings: snowSettings(data.experience, sceneCentre(data)), params, clock});
   // The shared weather report (experience.weather.report): only its snow is drawn for now, unless the snow block gives it.
   if (!surveyMode) followWeatherReports({settings: reportSettings(data.experience, sceneCentre(data)), params, clock});
-  let rail = null, railCorridor = null;
+  let rail = null, railCorridor = null, levelCrossings = null;
   const stationProfiles = data.rail_stations ?? (data.rail_station ? [data.rail_station] : []);
   if (clock && stationProfiles.length) {
-    const {createRailLayer, expandRailNetwork} = await import('./rail-station.js');
+    const {createRailLayer, expandRailNetwork, createLevelCrossings} = await import('./rail-station.js');
     const network = data.rail_network;
     const {journeys, tracks} = expandRailNetwork(network, stationProfiles, model);
     if (journeys.length) {
@@ -1190,6 +1190,10 @@ async function loadViewer(data, baseUrl) {
     rail = createRailLayer({profiles:stationProfiles, journeys, scene, model, clock, controls, phone:profile.leanTiles,
       night:() => THREE.MathUtils.clamp(1 - hemisphere.intensity / 2.12, 0, 1),
       showBoard:params.get('hud') !== '0', reducedMotion});
+    if (network?.crossings?.length) levelCrossings = createLevelCrossings({
+      scene, model, profiles:network.crossings, gaugeMm:network.gaugeMm, trips:rail.trips, clock, controls,
+      phone:profile.leanTiles, showBoard:params.get('hud') !== '0', tracking:() => rail.tracking
+    });
   }
   let fleetPreview, scheduled, displayBodies=[];
   // Aircraft and paint are optional. A scene without a timetable requests no flight modules.
@@ -1228,6 +1232,7 @@ async function loadViewer(data, baseUrl) {
     visitEffect = null;
     rail?.dispose();
     railCorridor?.dispose();
+    levelCrossings?.dispose();
     journey?.dispose();
     flights?.dispose();
     operatingTraffic?.dispose?.();
@@ -1250,6 +1255,7 @@ async function loadViewer(data, baseUrl) {
     operatingTraffic=localLanes && !loadedTraffic?.bubbleLanePaths ? null : loadedTraffic;
     if (loadedTraffic && !operatingTraffic) loadedTraffic.dispose?.();
     traffic=clock && profile.traffic && [1,2].includes(data.roadTraffic?.version) ? streetTraffic({
+      railCrossings:()=>levelCrossings?.traffic() ?? [],
       sunVector,simulation:operatingTraffic,vehicleFootprints:()=>[...(scheduled?.trafficObstacles()??[]),...displayBodies.flat()],
       transitDrawn:()=>!awaitingBus || Boolean(scheduled?.drawn),
       profile:data.roadTraffic,date:clockData.clock.date,model,streaming,controls,clock,scene,minPixels:profile.vehicleMinPixels,
@@ -1393,6 +1399,7 @@ async function loadViewer(data, baseUrl) {
     if (scenery && aquatic.water?.tick(time, camera, 0)) render();
     if (scenery && aquatic.fountains?.tick(time, camera, 0)) render();
     if (beat && rail?.tick(camera)) render();
+    if (beat && levelCrossings?.tick()) render();
     if (beat && railCorridor) railCorridor.tick(controls.target.x, controls.target.z);
     const yard=fleetPreview?.tick(time);
     let moved=false, trafficChanged=false;
@@ -2817,6 +2824,8 @@ async function loadViewer(data, baseUrl) {
   // camera-path.mjs). Coordinates are CSS pixels of the page and scene metres.
   window.__viewer.camera = {
     railway: () => rail?.stats() ?? null,
+    crossings: () => levelCrossings?.stats() ?? [],
+    crossingTraffic: () => traffic?.levelCrossings?.() ?? [],
     stand: photo => standAt(photo),
     standing: () => photoOf(controls.held(), model),
     mode: surveyMode ? 'survey' : 'game',

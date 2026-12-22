@@ -4,9 +4,74 @@
 import argparse
 import json
 import math
+from urllib.parse import urlsplit
 from pathlib import Path
 
 from .rail_station import _coordinate, _seconds, validate_rail_station
+
+
+def validate_crossings(crossings, tracks):
+    """Validate reviewed road crossings against the actual track vertices."""
+    if not isinstance(crossings, list):
+        raise ValueError("Expected a list of railway crossings")
+    ids = set()
+    for site in crossings:
+        if not isinstance(site, dict):
+            raise ValueError("Invalid railway crossing")
+        key = site.get("id")
+        if not isinstance(key, str) or not key.strip() or key in ids:
+            raise ValueError("Missing or duplicate railway crossing id")
+        ids.add(key)
+        if not isinstance(site.get("name"), str) or not site["name"].strip():
+            raise ValueError(f"Missing crossing name for {key}")
+        if site.get("grade") != "level" or site.get("bridge") or site.get("tunnel"):
+            raise ValueError(f"Crossing {key} must be at level without a bridge or tunnel")
+        tags = site.get("tags", {})
+        if not isinstance(tags, dict) or tags.get("bridge") or tags.get("tunnel"):
+            raise ValueError(f"Crossing {key} has invalid structure tags")
+        line = site.get("line")
+        point = site.get("point")
+        road = site.get("road")
+        if (not isinstance(line, str) or line not in tracks or not _coordinate(point)
+                or point not in tracks[line]):
+            raise ValueError(f"Crossing {key} must be a track vertex on its line")
+        if (not isinstance(road, list) or len(road) < 3 or not all(map(_coordinate, road))
+                or road[1:-1].count(point) != 1 or road.count(point) != 1
+                or any(a == b for a, b in zip(road, road[1:]))):
+            raise ValueError(f"Crossing {key} needs a road through its track vertex")
+        if type(site.get("approachSurface", False)) is not bool:
+            raise ValueError(f"Invalid approach surface setting for {key}")
+        width = site.get("width")
+        if type(width) not in (int, float) or not math.isfinite(width) or width <= 0:
+            raise ValueError(f"Invalid road width for crossing {key}")
+        if site.get("barrier") not in ("half", "no", "unknown"):
+            raise ValueError(f"Invalid barrier for crossing {key}")
+        if type(site.get("walkers")) is not int or not 0 <= site["walkers"] <= 12:
+            raise ValueError(f"Invalid walker count for crossing {key}")
+        if type(site.get("walkSide")) is not int or site["walkSide"] not in (-1, 1):
+            raise ValueError(f"Invalid walking side for crossing {key}")
+        if road[road.index(point)-1] == road[road.index(point)+1]:
+            raise ValueError(f"Degenerate crossing direction for {key}")
+        for field in ("walkOffset", "walkLift"):
+            value = site.get(field, 0)
+            if type(value) not in (int, float) or not 0 <= value <= 25:
+                raise ValueError(f"Invalid {field} for crossing {key}")
+        alignments = site.get("alignments", [])
+        if not isinstance(alignments, list):
+            raise ValueError(f"Bad crossing alignments for {key}")
+        offsets = set()
+        for anchor in alignments:
+            offset = anchor.get("runningOffset") if isinstance(anchor, dict) else None
+            if (type(offset) not in (int, float) or not math.isfinite(offset) or offset in offsets
+                    or anchor.get("point") not in road):
+                raise ValueError(f"Bad crossing alignment for {key}")
+            x, y = anchor["point"]
+            if math.hypot((x-point[0])*math.cos(math.radians(y)), y-point[1])*111320 > 20:
+                raise ValueError(f"Crossing alignment too far from {key}")
+            offsets.add(offset)
+        source = site.get("source")
+        if not isinstance(source, str) or urlsplit(source).scheme != "https" or not urlsplit(source).hostname:
+            raise ValueError(f"Invalid crossing source for {key}")
 
 
 def compile_network(spec):
@@ -18,6 +83,8 @@ def compile_network(spec):
         if (len(track) < 2 or not all(map(_coordinate, track))
                 or any(a == b for a, b in zip(track, track[1:]))):
             raise ValueError(f"Bad railway geometry for {line}")
+    if "crossings" in spec:
+        validate_crossings(spec["crossings"], tracks)
     stations = {}
     for station in spec["stations"]:
         validate_rail_station(station, connected=True)
@@ -74,8 +141,10 @@ def compile_network(spec):
         journeys.append(trip)
     if by_call:
         raise ValueError(f"Unpaired station call {next(iter(by_call))}")
-    return {"rail_stations": list(stations.values()),
-            "rail_network": {"version": 1, "gaugeMm": spec["gaugeMm"], "tracks": tracks, "journeys": journeys}}
+    network = {"version": 1, "gaugeMm": spec["gaugeMm"], "tracks": tracks, "journeys": journeys}
+    if "crossings" in spec:
+        network["crossings"] = spec["crossings"]
+    return {"rail_stations": list(stations.values()), "rail_network": network}
 
 
 def attach(scene, spec):

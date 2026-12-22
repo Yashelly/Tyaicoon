@@ -136,3 +136,59 @@ available models are `620m` (one car), `ej` (regional), `ej575` (two decks),
 calls on a mixed platform. These are stylized vehicles. Cite the local
 fleet and separate route evidence from any inferred vehicle assignment.
 Check live counts, lighting, boarding, filtering and Ride in each direction.
+
+## Road level crossings
+
+Review each crossing as one physical site, including every adjoining running
+line. Use the optional `crossings` array in a version 1 rail network file.
+The same offline compiler validates both a staged manifest and the preview.
+For example, the following fictional site requires a `quay` line with
+the listed point as one of its WGS84 vertices.
+
+```json
+{
+  "id": "quay-road", "name": "Quay Road", "grade": "level",
+  "line": "quay", "point": [0.004, 0],
+  "road": [[0.004, -0.001], [0.004, 0], [0.004, 0.001]],
+  "width": 6.5, "barrier": "half", "walkers": 2, "walkSide": 1,
+  "source": "https://example.org/quay-road"
+}
+```
+
+Record an HTTPS evidence URL. The road follows the mapped centreline and
+includes the exact track node once, between its ends. Width is the carriageway
+in metres. Use `half` for two inbound arms, `no` for an unbarriered site
+and `unknown` when the installation is unresolved. Both latter options
+show warning signs only. Bridge and tunnel records are rejected. Only
+include roads open to two-way motor traffic for this first implementation.
+
+A site may specify `alignments` to replace schematic running offsets locally.
+Each entry has a numeric `runningOffset` and a measured `point` on the same road
+within 20 m of the reference. Review the modeled 300 m transition in both
+directions, away from platform transitions. Inspect every actual approach
+before assigning `walkers` (0–12). Relative to the ordered road in model
+coordinates, `walkSide` selects +1 or -1 times the normal (dz, -dx).
+`walkOffset` is the lateral distance and `walkLift` the local ground clearance
+in metres. Keep the assumptions with the city.
+
+The runtime intersects each directed train path with the crossing, inverts
+the timetable motion at the front and rear clearance distances, and merges
+close intervals for the local service date. A modeled warning starts 24 s
+before entry. Arms descend after 4 s over 6 s. The last vehicle clears,
+then a 3 s margin and 5 s lift precede road release. Consecutive reservations
+with gaps up to 8 s stay closed. The schedule covers off-screen trains and
+is sampled again on replay. Pedestrians allow time to finish crossing.
+Cars beyond the line can exit. Approaching cars brake and queue in estimated
+street traffic. If complete approaches are absent, substitute a short
+estimated two-way flow on the supplied road, up to 100 m each way. Check
+the vehicle handoff at the ends. For an asphalt approach missing in coarse
+tiles, set `approachSurface` to true to place a terrain-following strip
+beneath the detailed surface along that short road. Separate lane workers and public transport
+do not yet receive these holds. Inspect their coverage before using a site.
+
+Open a nearby landmark and use **Watch train**. Check both directions,
+a paused arrival, release, a different date, an unbarriered site and an
+overpass. Inspect `window.__viewer.camera.crossings()` and
+`window.__viewer.camera.crossingTraffic()` for visible reservations,
+people, paths and cars. Exercise the fictional regressions with
+`node --test tests/level-*.test.js` in the game directory.
