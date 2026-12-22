@@ -1349,7 +1349,7 @@ export function createTileManager(options) {
   }
 
   // The keys wanted for a camera, nearest first (no side effects).
-  function select(camera, target, loadRadius) {
+  function select(camera, target, loadRadius, turnTime) {
     if (single) return [...records.keys()];
     scratch.copy(camera, false);
     scratch.near = 0.5;
@@ -1359,7 +1359,7 @@ export function createTileManager(options) {
     frustum.setFromProjectionMatrix(matrix);
     const size = frame.tileSize;
     const targetCell = size ? [Math.floor((target.x + frame.center[0]) / size), Math.floor((target.z + frame.center[1]) / size)] : null;
-    const keys = tree ? limitReach(selectHlod(camera, loadRadius, target.y), camera)
+    const keys = tree ? limitReach(selectHlod(camera, loadRadius, target.y, turnTime), camera)
       : selectWanted({tiles: [...records.values()], frustum, eye: camera.position, target, loadRadius, targetCell, required});
     if (!openingKeys.length) return keys;
     return [...openingKeys.filter(k => keys.includes(k)), ...keys.filter(k => !openingKeys.includes(k))];
@@ -1421,6 +1421,8 @@ export function createTileManager(options) {
     lastEye.copy(camera.position);
     const distance = tree ? camera.position.distanceTo(target) : 0;
     overview = Boolean(tree && distance >= frame.tileSize * 1.6);
+    const turning = forecast && overview && lastDistance !== null && Math.abs(distance - lastDistance) <= 0.01 &&
+      target.x === focusX && target.z === focusZ && !goal && !required.length && !pinned.size && !inspectionLeaf;
     if (cacheTurns && lastDistance !== null) {
       if (forecast && overview && Math.abs(distance - lastDistance) > 0.01) {
         if (now - lastZoom < quietMs) zoomUntil = now + quietMs;
@@ -1435,7 +1437,7 @@ export function createTileManager(options) {
       flightStart = now;
       lastGoal = goal;
     }
-    let keys = select(camera, target, loadRadius);
+    let keys = select(camera, target, loadRadius, turning ? now : undefined);
     // When the near massing already covers a distant group, skip the
     // transient parent merge on phones. Never skip a requested leaf,
     // a visible parent or the fallback for a missing massing chunk.
@@ -1548,11 +1550,32 @@ export function createTileManager(options) {
   // Quadtree selection: from the roots, a parent is taken where it may be shown (its drop size projects below
   // one pixel at its distance, from the live viewport height and field of view), otherwise its children.
   // Required leaves (presets on decks) split their ancestors down to themselves.
-  function selectHlod(camera, loadRadius, groundY) {
+  function selectHlod(camera, loadRadius, groundY, turnTime) {
     const scale = cameraScale(camera);
     const inView = box => box.distanceToPoint(camera.position) <= loadRadius && frustum.intersectsBox(box);
     const reaches = record => record.reachBox && record.reachBox.distanceToPoint(camera.position) <= Math.min(REACH_M, loadRadius)
       && frustum.intersectsBox(record.reachBox);
+    // At a split boundary an orbit can repeatedly cancel a large overview
+    // and restart the same finer requests. Keep the finer side for a narrow
+    // band beyond the one-pixel threshold, never the coarser side below it.
+    // Continue only prepared or recently requested bakes. A brief frustum
+    // gap still cancels off-screen work, but does not erase the split.
+    function keepSplit(record, distance) {
+      if (turnTime === undefined || !record.lodBox || record.level < 3 || record.level > maxParentLevel ||
+          record.state !== 'idle' || record.wanted) return false;
+      const split = levelDistance(record.level, scale);
+      if (distance < split || distance > split * 1.03 || !inView(record.lodBox) || !intersectsOverview(record.lodBox)) return false;
+      let any = false;
+      for (const key of record.node.children) {
+        const child = records.get(key);
+        if (!child.lodBox || reaches(child)) return false;
+        if (!inView(child.lodBox) || !intersectsOverview(child.lodBox)) continue;
+        if (child.state === 'failed' || (!child.prepared && turnTime - child.lastWantedAt > 250) ||
+            child.lodBox.distanceToPoint(camera.position) < levelDistance(child.level, scale)) return false;
+        any = true;
+      }
+      return any && totalBytes() < turnBudget();
+    }
     // Skipping the merge leaves a parent with only its grid box. A measured child (for example
     // a river path) can reach into a close-up even when that entire grid box is offscreen.
     function visible(node) {
@@ -1579,6 +1602,7 @@ export function createTileManager(options) {
         if ((node.level > maxParentLevel || record.lodBox) && reaches(record)) {
           return Math.min(distance, record.reachBox.distanceToPoint(camera.position));
         }
+        if (keepSplit(record, distance)) return 0;
         return !record.lodBox && record.contentBox && !record.builtBefore
           ? Math.min(distance, record.contentBox.distanceToPoint(camera.position)) : distance;
       },
