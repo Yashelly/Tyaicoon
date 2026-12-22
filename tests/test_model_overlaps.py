@@ -67,11 +67,27 @@ class SettleTest(unittest.TestCase):
         parts = house((1, 3, 1, 2, TRIM, 0.015))
         self.assertIs(settle(parts), parts)
 
-    def test_a_part_thinner_than_the_hollow_stays_whole(self):
+    def test_a_thin_part_has_its_back_for_a_floor(self):
         model = Model()
         model.box((0, 1, 0), (2, 2, 0.012), GLASS)
-        model.box((0, 1, 0), (0.5, 0.5, 0.012), TRIM)
-        self.assertIs(settle(model.parts), model.parts)
+        model.box((0, 1, 0.003), (0.5, 0.5, 0.006), TRIM)     # level with the front of the pane
+        pane = settle(model.parts)[0]
+        self.assertAlmostEqual(area(pane, 2, 0.006), 4 - 0.25, places=1)
+        self.assertAlmostEqual(area(pane, 2, -0.006), 4, places=6)
+        self.assertEqual(sorted({v[2] for v in pane["vertices"]}), [-0.006, 0.006])
+        # Level with both sides, it leaves one floor in the middle, and no window through the pane.
+        model.parts[1] = dict(model.parts[1], center=[0, 1, 0], size=[0.5, 0.5, 0.012])
+        pane = settle(model.parts)[0]
+        self.assertAlmostEqual(area(pane, 2, 0), 0.25, places=1)
+
+    def test_a_floor_keeps_clear_of_other_faces(self):
+        parts = house((1, 3, 1, 2, TRIM, 0.0), (0.5, 3.5, 0.5, 2.5, GLASS, -0.015))
+        wall = settle(parts)[0]
+        axis = next(k for k in range(3) if np.ptp(np.array(parts[2]["vertices"])[:, k]) == 0)
+        level = parts[2]["vertices"][0][axis]
+        inward = np.sign(np.array(wall["vertices"])[:, axis].mean() - level)
+        self.assertEqual(area(wall, axis, level + 0.015 * inward), 0)
+        self.assertGreater(area(wall, axis, level + 0.03 * inward), 1.9)
 
     def test_like_finishes_and_buried_faces_are_left_alone(self):
         parts = house((1, 3, 1, 2, "#c8b89b", 0.0))

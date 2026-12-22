@@ -245,13 +245,13 @@ For a simple rectangular hall, use [`gabled_hall`](../harness/gabled_hall.py). T
 
 ### Faces that flicker
 
-Parts of a model that share a plane, or lie within a centimetre of each other, flicker when the camera moves. [`./city qa --run flicker`](QUALITY.md#flickering-faces) finds them. The area option `settle_overlaps` sinks the hidden face by 15 mm where the other covers it. It is off by default.
+Parts of a model that share a plane, or lie within a centimetre of each other, flicker when the camera moves. [`./city qa --run flicker`](QUALITY.md#flickering-faces) finds them. The area option `settle_overlaps` sinks the hidden face by 15 mm, or a little more where another face is in the way, under the one that covers it. It is off by default.
 
 ```json
 "settle_overlaps": true
 ```
 
-Of two faces a few millimetres apart the one in front stays. Of two in the same plane the smaller stays, as the detail laid on the larger. Nothing in view moves, and models without such faces keep their parts as they were. The sunk face is still there where the viewer leaves the smaller one out, in distant tiles and [detail tiers](GEOMETRY-AUDIT.md). A box with a hollow becomes a mesh, so files grow a little. Not settled are faces of one colour, pairs seen from both sides, round parts, lit boxes and parts under 2 cm thick, which cover others but stay as they are, and one model against another. Implementation: [harness/model_overlaps.py](../harness/model_overlaps.py).
+Of two faces a few millimetres apart the one in front stays. Of two in the same plane the smaller stays, as the detail laid on the larger. Nothing in view moves, and models without such faces keep their parts as they were. The sunk face is still there where the viewer leaves the smaller one out, in distant tiles and [detail tiers](GEOMETRY-AUDIT.md). A box with a hollow becomes a mesh, so files grow a little. Not settled are faces of one colour, pairs seen from both sides, round parts and lit boxes, which cover others but stay as they are, and one model against another. Implementation: [harness/model_overlaps.py](../harness/model_overlaps.py).
 
 ### Ordinary buildings
 

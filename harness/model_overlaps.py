@@ -5,18 +5,19 @@
 A depth buffer cannot tell apart two faces that are closer to each other than its step, so where they overlap the picture jumps
 between their colours as the camera moves. Recipes and hand-laid blocks produce such pairs all the time: a course of brick
 ends level with the window frame beside it, a plinth passes over the foot of a door frame, two boxes share a top. No offset
-suits them all, and moving faces would open gaps. Instead `settle` sinks the hidden one by SINK_M where the other covers it, so
-nothing is left to fight and nothing in view moves:
+suits them all, and moving faces would open gaps. Instead `settle` sinks the hidden one by 15 mm, or a little more, where the
+other covers it, so nothing is left to fight and nothing in view moves:
 
 - of two faces up to REACH_M apart the one in front stays, as seen from the side that is open to a camera;
 - of two faces in the same plane the smaller stays, for it is the detail laid on the larger; of two alike the later;
 - the hollow stops a few millimetres short of the edge of the covering face, so that no chink shows at a slant;
 - faces of one colour and finish, faces shut inside the model and pairs seen from both sides are left alone.
 
-The hidden face keeps a floor there, and is never cut away: far from the camera the viewer leaves small elements out
+The hidden face keeps a floor there: far from the camera the viewer leaves small elements out
 (architecture.js landmarkGeometry, `dropBelow` and `tiers`), and what they covered is then in view. The floor stays joined to
-the rest of its part, so the viewer still takes them for one element. Boxes with a hollow become meshes. Round primitives, boxes
-with a light (one for all of the box) and faces of parts thinner than the hollow cover others but stay as they are.
+the rest of its part, so the viewer still takes them for one element. Boxes with a hollow become meshes. The back of a part
+thinner than the hollow serves as its floor. Round primitives and boxes with a light (one for all of the box) cover others but
+stay as they are.
 """
 
 from collections import defaultdict
@@ -33,7 +34,8 @@ from .build_cache import fingerprint, load, save
 REACH_M = 0.0105  # faces farther apart than this are told apart at any ordinary distance (a recipe's centimetre is included)
 # Nearer than this they lie in the same plane: coordinates are rounded to a tenth of a millimetre.
 LEVEL_M = 0.0003
-SINK_M = 0.015
+# How deep a hidden face goes under the one that covers it: the first of these that is clear of other faces.
+SINK_M = (0.015, 0.03, 0.045, 0.06)
 # How far a face still runs under the one that covers it, by the distance between them: twice that distance, so that no
 # chink opens beside a trim that stands off its wall for a camera looking down along it.
 MARGINS = ((0.001, 0.002), (0.005, 0.01), (REACH_M, 0.021))
@@ -382,45 +384,88 @@ def _spots(piece):
     return np.concatenate([[inner], near[shapely.intersects_xy(piece, near[:, 0], near[:, 1])]])
 
 
+def _grown(shape, margin):
+    shape = shapely.remove_repeated_points(shape, 1e-6)
+    # A mitre at a hairpin corner divides by zero before it is limited.
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return shape.buffer(margin, join_style="mitre", mitre_limit=2)
+
+
 def _without(shape, cover, margin):
     """`shape` less what `cover` hides, run a little way back under it."""
     left = shape.difference(cover)
     left = [g for g in _areal(left) if not _narrow(g, 0.0005)]
     if not left:
         return Polygon()
-    with np.errstate(
-        divide="ignore", invalid="ignore"
-    ):  # a mitre at a hairpin corner divides by zero before it is limited
-        rest = shapely.remove_repeated_points(shapely.union_all(left), 1e-6).buffer(
-            margin, join_style="mitre", mitre_limit=2
-        )
-    rest = rest.intersection(shape)
+    rest = _grown(shapely.union_all(left), margin).intersection(shape)
     return shapely.union_all([g for g in _areal(rest) if not _narrow(g, 0.0005)])
 
 
-def _thin(facet, shape, view, meshes):
-    """Whether something of the same part lies behind a shape on this facet, nearer than a hollow would reach."""
-    vertices, faces = meshes[facet.part]
-    corners = vertices[faces]
-    behind = -view * ((corners - facet.origin) @ facet.n)
-    near = (behind.min(axis=1) < SINK_M + 0.003) & (behind.max(axis=1) > LEVEL_M)
-    a, b, c = np.moveaxis(facet.flat(corners[near]), 1, 0)
-    behind = behind[near]
-    twice = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])
-    keep = np.abs(twice) > 1e-9
-    a, b, c, behind, twice = a[keep], b[keep], c[keep], behind[keep], twice[keep]
-    for x, y in _spots(shape):
-        wb = ((x - a[:, 0]) * (c[:, 1] - a[:, 1]) - (y - a[:, 1]) * (c[:, 0] - a[:, 0])) / twice
-        wc = ((b[:, 0] - a[:, 0]) * (y - a[:, 1]) - (b[:, 1] - a[:, 1]) * (x - a[:, 0])) / twice
-        deep = (behind[:, 0] + wb * (behind[:, 1] - behind[:, 0]) + wc * (behind[:, 2] - behind[:, 0]))[
-            (wb >= 0) & (wc >= 0) & (wb + wc <= 1)
-        ]
-        if ((deep > LEVEL_M) & (deep < SINK_M + 0.003)).any():
-            return True
-    return False
+class _Behind:
+    """What lies behind a face: how deep each triangle of the model is under a spot on it."""
+
+    def __init__(self, meshes, facets):
+        self.corners = np.concatenate([vertices[faces] for vertices, faces in meshes.values()])
+        first = dict(zip(meshes, np.cumsum([0] + [len(faces) for _, faces in meshes.values()]).tolist()))
+        self.part, self.facet = np.full(len(self.corners), -1), np.full(len(self.corners), -1)
+        for k, facet in enumerate(facets):
+            rows = [first[facet.part] + t for t in facet.triangles]
+            self.part[rows], self.facet[rows] = facet.part, k
+        self.facets = facets
+        normal = np.cross(self.corners[:, 1] - self.corners[:, 0], self.corners[:, 2] - self.corners[:, 0])
+        size = np.linalg.norm(normal, axis=1)
+        self.normal = normal / np.maximum(size, 1e-12)[:, None]
+        self.low, self.high = self.corners.min(axis=1), self.corners.max(axis=1)
+
+    def floor(self, facet, gap):
+        """How deep the floor of a gap goes: clear of every face that runs along it, and not through the back of its own part.
+        0 where the back of its own part is near enough to be the floor. A thin part hollowed from both sides gets one floor in
+        its middle."""
+        spots = _spots(gap)
+        around = facet.solid(spots)
+        reach = SINK_M[-1] + REACH_M
+        near = np.flatnonzero(
+            (self.low <= around.max(axis=0) + reach).all(axis=1)
+            & (self.high >= around.min(axis=0) - reach).all(axis=1)
+        )
+        corners, own, facets = self.corners[near], self.part[near] == facet.part, self.facet[near]
+        along = np.abs(self.normal[near] @ facet.n) > PARALLEL
+        depth = -facet.view * ((corners - facet.origin) @ facet.n)
+        flat = facet.flat(corners)
+        a, b, c = flat[:, 0], flat[:, 1], flat[:, 2]
+        twice = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])
+        solid = np.abs(twice) > 1e-9
+        twice = np.where(solid, twice, 1)
+        backs, taken, open_backs = [], [], []
+        for x, y in spots:
+            wb = ((x - a[:, 0]) * (c[:, 1] - a[:, 1]) - (y - a[:, 1]) * (c[:, 0] - a[:, 0])) / twice
+            wc = ((b[:, 0] - a[:, 0]) * (y - a[:, 1]) - (b[:, 1] - a[:, 1]) * (x - a[:, 0])) / twice
+            under = solid & (wb >= 0) & (wc >= 0) & (wb + wc <= 1)
+            deep = depth[:, 0] + wb * (depth[:, 1] - depth[:, 0]) + wc * (depth[:, 2] - depth[:, 0])
+            under &= deep > LEVEL_M
+            back, other = min(
+                ((deep[t], self.facets[facets[t]]) for t in np.flatnonzero(under & own)),
+                default=(np.inf, None),
+                key=lambda hit: hit[0],
+            )
+            backs.append(back)
+            if other and other.full and back < SINK_M[0] + 0.003:
+                there = other.flat(around[None, len(backs) - 1] - facet.view * back * facet.n)[0]
+                if not other.shape.intersects(shapely.Point(there)):
+                    open_backs.append((back, other.order))
+            taken += deep[under & along & ~own].tolist()
+        if open_backs:
+            back, order = min(open_backs)
+            return back / 2 if facet.order < order else 0
+        if max(backs) < SINK_M[0] + 0.003:
+            return 0
+        room = [d for d in SINK_M if d < min(backs) - 0.003]
+        taken = np.array(taken)
+        free = (d for d in room if not (np.abs(taken - d) < REACH_M).any())
+        return next(free, room[0] if room else 0)
 
 
-def _rebuild(part, mesh, cut):
+def _rebuild(part, mesh, cut, behind):
     """The part with its hollowed facets drawn anew and the rest as they were."""
     vertices, faces = mesh
     gone = {t for facet in cut for t in facet.triangles}
@@ -450,12 +495,18 @@ def _rebuild(part, mesh, cut):
     for facet in cut:
         for polygon in _areal(facet.shape):
             lay(facet, polygon, 0)
-        sunk = -facet.view * SINK_M * facet.n
         rim = facet.solid(shapely.get_coordinates(facet.shape if facet.shape.area else facet.full))
-        gaps = [g for g in _areal(facet.full.difference(facet.shape)) if not _narrow(g, 0.0005)]
-        # The floor reaches under the rim, so that no slit opens at a slant, and needs no fine outline there.
-        wide = [g.buffer(2 * SINK_M, join_style="mitre", mitre_limit=2).simplify(SINK_M / 2) for g in gaps]
-        for floor in _areal(shapely.union_all(wide).intersection(facet.full)):
+        floors = defaultdict(list)
+        for gap in _areal(facet.full.difference(facet.shape)):
+            if not _narrow(gap, 0.0005) and (depth := behind.floor(facet, gap)):
+                # It reaches under the rim, so that no slit opens at a slant, and needs no fine outline there.
+                floors[depth] += [gap, _grown(gap, 2 * depth).simplify(depth / 2)]
+        for depth, floor in (
+            (d, f)
+            for d, wide in floors.items()
+            for f in _areal(shapely.union_all(wide).intersection(facet.full))
+        ):
+            sunk = -facet.view * depth * facet.n
             lay(facet, floor, sunk)
             # One upright sliver ties it to its part: landmark-elements.js joins what shares a corner.
             low = facet.solid(shapely.get_coordinates(floor)) + sunk
@@ -523,7 +574,7 @@ def _hide(pairs, facets, meshes, sight, whole_parts):
             if view != facet.view:
                 continue
             for shape, height in _overlaps(facet, facets[upper], meshes):
-                if (side * height > 0 or not (side or height)) and not _thin(facet, shape, view, meshes):
+                if side * height > 0 or not (side or height):
                     shapes[next(margin for gap, margin in MARGINS if abs(height) <= gap + 1e-9)].append(shape)
         for margin, hiding in sorted(shapes.items()):
             left = _without(facet.shape, shapely.union_all(hiding, grid_size=1e-5), margin)
@@ -564,7 +615,8 @@ def settle(parts):
             cut[facet.part].append(facet)
     if not cut:
         return parts
-    return [_rebuild(part, meshes[k], cut[k]) if k in cut else part for k, part in enumerate(parts)]
+    behind = _Behind(meshes, facets)
+    return [_rebuild(part, meshes[k], cut[k], behind) if k in cut else part for k, part in enumerate(parts)]
 
 
 def settle_model(model, cache=None):
