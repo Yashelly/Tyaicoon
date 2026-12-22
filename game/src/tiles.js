@@ -29,7 +29,7 @@ import {createAirfieldObjects} from './airfield-objects.js';
 import {createBusinessSigns, signsMode} from './business-signs.js';
 import {motionFrames, sharedUploads, needsTextureUpload, requestFrame, setUploadRenderer, SLICE_BYTES, textureUploader} from './gpu-upload.js';
 import {compileTile, tileGeometryUploader, tileTextures} from './gpu-streaming.js';
-import {buildQuadtree, dropSize, nodeKey, pixelScale, selectNodes} from './hlod.js';
+import {GROUND_BLOCK, buildQuadtree, dropSize, nodeKey, pixelScale, selectNodes} from './hlod.js';
 import {startScan} from './building-scan.js';
 import {applyThinVisibility, thinMeshesOf} from './thin-visibility.js';
 import {applyLandmarkDetail} from './landmark-tiers.js';
@@ -250,7 +250,7 @@ export const PARENT_SHARE_OF_LEAVES = 0.6;
 export function parentGroundBytes(level, tileSize) {
   const size = tileSize * 2 ** level, drop = dropSize(level);
   // hlod.js parentInfo on phones, with the widest mip-aligned margin and the mipmaps; hlod-light.js coarseLightField.
-  const texture = size * Math.min(1.6, 1 / drop, 1024 / size) + 192, field = Math.min(2048, size / Math.max(0.8, drop));
+  const texture = size * Math.min(1.6, 1 / drop, 1024 / size) + 3 * GROUND_BLOCK, field = Math.min(2048, size / Math.max(0.8, drop));
   return texture ** 2 * 16 / 3 + field ** 2 * 4;
 }
 const estimate = entry => entry.memory_bytes > 0 && Number.isFinite(entry.memory_bytes) ? entry.memory_bytes : null;

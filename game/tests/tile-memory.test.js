@@ -23,8 +23,8 @@ test('a parent sums the estimates of its leaves only when all have one', () => {
   }
   assert.equal(parentEnvelope(1, [], 500), parentCostModel(1, 0));
   // Its ground and light field alone: 1024 texels and 0.8 m on a phone at 500 m tiles, much less at 125 m.
-  assert.equal(Math.round(parentGroundBytes(1, 500) / MB), 13);
-  assert.equal(Math.round(parentGroundBytes(2, 500) / MB), 23);
+  assert.equal(Math.round(parentGroundBytes(1, 500) / MB), 12);
+  assert.equal(Math.round(parentGroundBytes(2, 500) / MB), 21);
   assert.ok(parentGroundBytes(2, 125) < 4 * MB);
 });
 
