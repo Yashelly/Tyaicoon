@@ -444,12 +444,16 @@ def airfield_network(context, slots, args):
     attach(context, slots, args)
 
 
-@stage("architecture", version=2, reads=(ALL,), writes=(ALL,))
+@stage("architecture", version=3, reads=(ALL,), writes=(ALL,))
 def architecture(context, s, args):
     from .layers import architecture as compile_models
 
     scene = s.scene()
     compile_models(context, scene, args)
+    if context.config.get("rail_station_file"):
+        from .rail_station import compile_rail_station
+
+        compile_rail_station(context, scene)
     s.absorb(scene)
 
 

@@ -1,3 +1,4 @@
+import {railBed} from './rail-bed.js';
 import {footprintShape} from './footprint-shape.js';
 import {frontageFinish, addRoofRuns} from './roof-plans.js';
 import * as THREE from 'three';
@@ -633,7 +634,9 @@ export function computeTile(tile, info = {}, {decksOnly = false} = {}) {
     water: { color: surface.water, width: 3.2, offset: 1.15 },
     road: { color: surface.asphalt, width: 4.5, offset: 0.62 },
     rail: { color: surface.rail, width: 3.2, offset: 0.25 },
-    railHead: { color: surface.railHead, width: 0.115, offset: 0.34 },
+    railHead: { color: '#aeb7bd', width: 0.115, offset: 0.34 },
+    railMetal: { color: '#665248', width: 1, offset: 0.3 },
+    railTie: { color: '#51443b', width: 1, offset: 0.27 },
     path: { color: surface.paving, width: 1.5, offset: 0.95 },
     // A deck's road top is drawn as high above its deck profile as a street above the ground (road offset), so
     // the deck meets its approaches and vehicles placed on the profile sit on it as on any street
@@ -1211,6 +1214,10 @@ export function computeTile(tile, info = {}, {decksOnly = false} = {}) {
           }
           continue;
         }
+        if (kind === 'rail') {
+          railBed(projected, elevation, feature.properties.gauge_mm, dropBelow < 0.115, positionsByKind);
+          continue;
+        }
         const surfaceY = kind === 'bridge' ? roadDecks.get(feature.id) ?? bridgeElevation(projected) : elevation;
         const lengths = [0];
         for (let index = 1; index < projected.length; index++) {
@@ -1236,22 +1243,7 @@ export function computeTile(tile, info = {}, {decksOnly = false} = {}) {
             const end = (part + 1) / segments;
             const a = edge(start, -1), b = edge(start, 1), c = edge(end, -1), d = edge(end, 1);
             output.push(...a, ...b, ...c, ...b, ...d, ...c);
-            if (kind === 'rail' && feature.properties.gauge_mm > 0 && landStyles.railHead.width >= dropBelow) {
-              const railWidth = landStyles.railHead.width;
-              const gauge = feature.properties.gauge_mm / 1000;
-              for (const sign of [-1, 1]) {
-                const inside = (sign * gauge - railWidth) / roadWidth;
-                const outside = (sign * gauge + railWidth) / roadWidth;
-                const raised = (position, side) => {
-                  const point = edge(position, side);
-                  point[1] += landStyles.railHead.offset - offset;
-                  return point;
-                };
-                const a = raised(start, inside), b = raised(start, outside);
-                const c = raised(end, inside), d = raised(end, outside);
-                positionsByKind.railHead.push(...a, ...b, ...c, ...b, ...d, ...c);
-              }
-            }
+
           }
         }
       }

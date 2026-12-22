@@ -195,7 +195,7 @@ def airfield_network(context, slots, args):
     attach(context, slots, args)
 
 
-@stage("architecture", version=2, reads=(ALL,), writes=(ALL,))
+@stage("architecture", version=3, reads=(ALL,), writes=(ALL,))
 def architecture(context, slots, args):
     from .education import compile_education
     from .fountains import compile_fountains
@@ -207,6 +207,10 @@ def architecture(context, slots, args):
     fabric(context, scene, args)
     compile_education(context, scene, models)
     compile_fountains(context, scene)
+    if context.config.get("rail_station_file"):
+        from .rail_station import compile_rail_station
+
+        compile_rail_station(context, scene)
     fabric_reference_check(context, scene, args)
     slots.absorb(scene)
 

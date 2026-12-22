@@ -1,3 +1,4 @@
+import {levelTrafficRoutes} from './level-traffic.js';
 import {AdditiveBlending,CapsuleGeometry,Color,DynamicDrawUsage,InstancedMesh,Matrix4,MeshBasicMaterial,MeshStandardMaterial,Object3D,Vector3} from 'three';
 import {CarMotion, ROAD_TICK_MS, trafficWedge, uploadInstances} from './traffic-motion.js';
 import {fleetInstances,variation,vehicleTemplate} from './vehicle-fleet.js';
@@ -40,12 +41,14 @@ function throttledReadout(element,report,interval=250){
 
 // minPixels: vehicles whose length projects below this many device pixels are not drawn (device profile; 0 draws all).
 // drawMetres, nearCapacity, farCapacity: device profile (vehicleDrawMetres, vehicleNearCapacity, vehicleFarCapacity).
-export function streetTraffic({profile,date,model,streaming,controls,clock,scene,sunVector={y:1},simulation:given,vehicleFootprints=()=>[],transitDrawn=()=>true,minPixels=0,
+export function streetTraffic({profile,date,model,streaming,controls,clock,scene,sunVector={y:1},simulation:given,vehicleFootprints=()=>[],railCrossings=()=>[],transitDrawn=()=>true,minPixels=0,
   drawMetres=3000,nearCapacity=64,farCapacity=512,repeatable=false}) {
   // Without the lane simulation (the default since 13 December) any falsy value means none: the estimated flow alone.
   const simulation=given||null;
   const ui=trafficControls(), demand=trafficClock(profile,date);
   const readout=throttledReadout(document.getElementById('traffic-state'),(...args)=>ui.report(...args));
+  const bindLevelTraffic=levelTrafficRoutes(p=>model.project(p));
+  let levelCrossingSnapshot=[],levelRoutePaths=[],closedCrossings;
   const flowHistory={}, joins=repeatable ? null : new Map();
   // Avoid repeated tile index lookups. Cache both bridges and ordinary roads
   // until the tile set changes, still sampling the surface at each car's position.
@@ -358,10 +361,16 @@ export function streetTraffic({profile,date,model,streaming,controls,clock,scene
       const filter=laneCars ? (simulation.inBubble ? showFlow : outsideLanes)
         : minPixels>0 ? null : trafficWedge(camera,screenMargin);
       obstacles=vehicleFootprints();
-      const flow=localTraffic(paths,at,eye.x,eye.z,1.4*reach,Infinity,{profile,history:repeatable?null:flowHistory,
-        outputRadius:laneCars?1.4*reach:reach,unsorted:!laneCars,
+      levelCrossingSnapshot=railCrossings();
+      const routes=bindLevelTraffic(paths,levelCrossingSnapshot);
+      levelRoutePaths=routes.paths;
+      closedCrossings=routes.closed;
+      const routeFilter=routes.nativeVisible ? (x,z,id,dx,dz)=>
+        (id.startsWith('rail-road/') || routes.nativeVisible(x,z)) && (!filter || filter(x,z,id,dx,dz)) : filter;
+      const flow=localTraffic(routes.paths,at,eye.x,eye.z,1.4*reach,Infinity,{profile,history:repeatable?null:flowHistory,
+        outputRadius:laneCars?1.4*reach:reach,unsorted:!laneCars,closedCrossings,
         bodies:obstacles,elevation,skip:laneCars && !simulation.inBubble ? skipCovered : null,
-        include:filter});
+        include:routeFilter});
       if(arriving.size)cars=cars.filter(c=>!arriving.has(c));
       for(const c of flow){
         if(c.dist>reach**2)continue;
@@ -421,7 +430,7 @@ export function streetTraffic({profile,date,model,streaming,controls,clock,scene
         for(const i of chosen.sort((a,b)=>a-b)){keep.add(cars[i].id);kept.push(cars[i]);}
       }
       cars=kept;
-      resolveFlowCrossings(paths,cars,obstacles,profile,elevation,repeatable?null:flowHistory,shown,bodyFor);
+      resolveFlowCrossings(levelRoutePaths,cars,obstacles,profile,elevation,repeatable?null:flowHistory,shown,bodyFor,closedCrossings);
       selectedTrafficIds=keep;
       // The distance within which every car is drawn this frame: the profile's, where the shortest car falls
       // below minPixels, and where the render budget ends (check-vehicle-continuity.mjs tests pops inside it).
@@ -549,6 +558,21 @@ export function streetTraffic({profile,date,model,streaming,controls,clock,scene
       b.moved=false;
     }
     if(finished)moving.length=0;
+  };
+  // Diagnostic for crossing review. Build only on request, and only for
+  // approaches and cars within the supplied radius of each crossing.
+  tick.levelCrossings=(radius=100)=>{
+    const byId=new Map(levelCrossingSnapshot.map(c=>[c.id,{...c,paths:[],cars:[]}]));
+    for(const lane of levelRoutePaths)for(const gate of lane.levelGates??[]){
+      const record=byId.get(gate.id);
+      if(!record)continue;
+      record.paths.push({key:lane.key,stop:gate.stop,exit:gate.exit,length:lane.length});
+    }
+    for(const car of latest)for(const record of byId.values()){
+      if((car.x-record.x)**2+(car.z-record.z)**2>radius**2)continue;
+      record.cars.push({id:car.id,lane:car.lane,m:car.m,x:car.x,z:car.z,speed:car.speed,braking:car.braking});
+    }
+    return [...byId.values()];
   };
   tick.snapshot=()=>latest;
   tick.recordDrawn=on=>{drawnLog=on?drawnLog??[]:null;};

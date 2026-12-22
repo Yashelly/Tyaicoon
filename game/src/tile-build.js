@@ -122,6 +122,11 @@ function geographyMaterial(kind, color) {
   const material = kind === 'water'
     ? new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, toneMapped: false })
     : new THREE.MeshStandardMaterial({ color, roughness: 0.95, side: THREE.DoubleSide });
+  if (kind === 'railHead' || kind === 'railMetal' || kind === 'railTie') {
+    material.onBeforeCompile = clearedStreet;
+    material.roughness = kind === 'railHead' ? 0.28 : 0.85;
+    material.metalness = kind === 'railHead' ? 0.8 : kind === 'railMetal' ? 0.5 : 0;
+  }
   if (kind === 'water') material.onBeforeCompile = unlitWater;
   if (kind === 'road' || kind === 'bridge') material.onBeforeCompile = clearedStreet;
   return material;

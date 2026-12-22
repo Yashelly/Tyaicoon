@@ -916,6 +916,10 @@ def _build_atlas(context, args):
         from .fountains import compile_fountains
 
         compile_fountains(context, scene)
+    if config.get("rail_station_file"):
+        from .rail_station import compile_rail_station
+
+        compile_rail_station(context, scene)
     write_json(directory / "scene.json", scene)
     write_json(
         directory / "sources.json",

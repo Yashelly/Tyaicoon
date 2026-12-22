@@ -1,3 +1,4 @@
+import {crossingLimit} from './level-traffic.js';
 import {collisionIndex,bodyOverlap} from './traffic-collisions.js';
 import {hourlyDensity} from './street-density.js';
 import {trafficRole,demandScale} from './traffic-demand.js';
@@ -115,7 +116,7 @@ export function* buildTrafficLanes(features,project,settings,bindDensity,joins) 
           load:roads[kind][1],demand,parts:[],start:path[0],end:path.at(-1)};
         for(let j=1;j<path.length;j++){
           const [x,z]=path[j-1], dx=path[j][0]-x,dz=path[j][1]-z,len=Math.hypot(dx,dz);
-          if(len>.1)edge.parts.push({x,z,dx:dx/len,dz:dz/len,len,offset,way:f.id,deck:p.deck_outline_id??f.id});
+          if(len>.1)edge.parts.push({x,z,dx:dx/len,dz:dz/len,len,offset,way:f.id,levelEligible:p.kind==='road' && !p.bridge && !p.tunnel && !(Number(p.layer)||0),deck:p.deck_outline_id??f.id});
         }
         if(!edge.parts.length)continue;
         const joint=xy=>[kind,role,p.layer||0,i,count,...xy].join('/'), point=xy=>[kind,role,p.layer||0,...xy].join('/');
@@ -301,7 +302,7 @@ function movingGap(speed) {
 // outputRadius can restrict the returned cars while the full radius keeps the approach queues alive.
 // With an unlimited result, unsorted lets the caller sort only the cars it will draw.
 export function localTraffic(paths,time,x,z,radius,limit,options={}) {
-  const {profile,history,bodies=[],elevation,skip,include,outputRadius=radius,unsorted=false}=options;
+  const {profile,history,bodies=[],elevation,skip,include,closedCrossings,outputRadius=radius,unsorted=false}=options;
   const day=Math.floor(time.seconds/86400), local=time.seconds-day*86400;
   const hour=Math.floor(local/3600), elapsed=local-hour*3600;
   const dt=time.seconds-(history?.time??-Infinity);
@@ -314,7 +315,7 @@ export function localTraffic(paths,time,x,z,radius,limit,options={}) {
   const credits=history ? (previous ? history.credits??=new Map() : history.credits=new Map()) : null;
   const radiusSquared=Math.min(radius,Math.max(0,outputRadius))**2;
   const current=new Map(),result=[],view={x,z,radiusSquared,include,result};
-  const merging={previous,guestsBefore,guests,credits,skip,view};
+  const merging={previous,guestsBefore,guests,credits,skip,view,closedCrossings};
   for(const lane of paths){
     if(x+radius<lane.x0 || x-radius>lane.x1 || z+radius<lane.z0 || z-radius>lane.z1)continue;
     if(skip?.(lane))continue;
@@ -420,6 +421,12 @@ export function localTraffic(paths,time,x,z,radius,limit,options={}) {
         if(ceiling<m){m=ceiling;speed=Math.min(speed,leaderSpeed);}
       }
       if(blockers.length){constrainByBodies(m,speed,length,last?.m,blockers);m=constrained.m;speed=constrained.speed;}
+      // On a time seek, a faster car may seed beyond the exit but be
+      // pushed back onto the tracks by the car in front. Test its final slot.
+      if(lane.levelGates?.length && closedCrossings?.size){
+        const limited=crossingLimit(lane.levelGates,closedCrossings,m,speed,length,last?.m);
+        m=limited.m;speed=limited.speed;
+      }
       if(last && dt>=0){
         if(dt>0 && m<=last.m)speed=0;
         m=Math.max(last.m,m);
@@ -500,6 +507,10 @@ function moveGuest(lane,c,speedLimit,pressure,dt,blockers,paths,merging){
   let speed=speedLimit*c.factor;
   if(lane.stopLines?.length)speed*=signalShift(lane.stopLines,c.m,pressure).factor;
   let m=c.m+Math.min(speed*dt,c.speed*dt+.85*dt*dt);speed=Math.min(speed,c.speed+1.7*dt);
+  if(lane.levelGates?.length && merging.closedCrossings?.size){
+    const limited=crossingLimit(lane.levelGates,merging.closedCrossings,m,speed,c.length,c.m);
+    m=limited.m;speed=limited.speed;
+  }
   if(leader.m===leader.m){
     const ceiling=leader.m-(leader.length+c.length)/2-movingGap(leader.speed);
     if(ceiling<m){m=ceiling;speed=Math.min(speed,leader.speed);}
@@ -597,7 +608,7 @@ export function trafficBody(profile,id) {
 // simulation. Reserve the actual footprints in the local view, including the
 // last accepted positions of moving cars until their next step is clear.
 // Write the stop back to the queue so normal acceleration resumes from it.
-export function resolveFlowCrossings(paths,cars,obstacles,profile,elevation,history,time,bodyFor=id=>trafficBody(profile,id)){
+export function resolveFlowCrossings(paths,cars,obstacles,profile,elevation,history,time,bodyFor=id=>trafficBody(profile,id),closedCrossings){
   const lanes=pathIndex(paths), grid=collisionIndex(), flow=[];
   const dt=time-(history?.crossingTime??-Infinity);
   const previous=dt>=0 && dt<=1 ? history.crossings : null;
@@ -677,7 +688,15 @@ export function resolveFlowCrossings(paths,cars,obstacles,profile,elevation,hist
       };
       // A new queue may start inside an occupied junction. If there is
       // no approach on this path, use its first unoccupied downstream slot.
-      const floor=seed ? Math.max(guest?.m0??0,original-40) : old.m;
+      let floor=seed ? Math.max(guest?.m0??0,original-40) : old.m;
+      let ceiling=lane.length;
+      // The collision solver must not move a seed through a closed gate
+      // while looking for an empty slot on either side of a junction.
+      if(seed && closedCrossings?.size)for(const gate of lane.levelGates??[]){
+        if(!closedCrossings.has(gate.id))continue;
+        if(original<=gate.stop)ceiling=Math.min(ceiling,gate.stop-car.length/2);
+        if(original>=gate.exit)floor=Math.max(floor,Math.min(original,gate.exit+car.length/2));
+      }
       let clear=false;
       while(car.m>floor){
         place(Math.max(floor,car.m-.5));
@@ -687,7 +706,7 @@ export function resolveFlowCrossings(paths,cars,obstacles,profile,elevation,hist
       // Keep that accepted position until the nominal trajectory catches up.
       if(!seed && old.m>original && old.m<=lane.length)place(old.m);
       if(!clear && seed){
-        for(let m=original+.5;m<=Math.min(original+40,lane.length);m+=.5){
+        for(let m=original+.5;m<=Math.min(original+40,ceiling);m+=.5){
           place(m);
           if(!blocked(car,true)){clear=true;break;}
         }
@@ -697,7 +716,7 @@ export function resolveFlowCrossings(paths,cars,obstacles,profile,elevation,hist
           place(original);
           if(blocked(car,false,true)){
             for(let d=.5;d<=40 && !clear;d+=.5){
-              for(const m of [Math.max(floor,original-d),Math.min(lane.length,original+d)]){
+              for(const m of [Math.max(floor,original-d),Math.min(ceiling,original+d)]){
                 place(m);
                 if(!blocked(car,false,true)){clear=true;break;}
               }
@@ -706,7 +725,10 @@ export function resolveFlowCrossings(paths,cars,obstacles,profile,elevation,hist
             // can be more than 40 m from the displaced seed. Exhaust the
             // available approach before accepting an occupied slot.
             if(!clear){
-              const start=guest?.m0??0;
+              let start=guest?.m0??0;
+              if(closedCrossings?.size)for(const gate of lane.levelGates??[]){
+                if(closedCrossings.has(gate.id) && original>=gate.exit)start=Math.max(start,gate.exit+car.length/2);
+              }
               for(let m=floor;m>start;){
                 m=Math.max(start,m-.5);
                 place(m);
