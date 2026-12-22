@@ -41,6 +41,8 @@ export const FEATURE_SECTIONS = ['buildings', 'geography', 'vegetation', 'land_c
 // Vertical extent assumed for a tile that is not built yet (metres relative to the datum). Generous on
 // purpose: a tile wrongly judged invisible would never load.
 export const UNBUILT_Y = [-200, 500];
+// The same around the ground at the camera's target, for the order of loading only (selectHlod).
+const LOW_Y = [-15, 25], lowBox = new THREE.Box3();
 
 // ------------------------------------------------------------------------------------------------ frames
 
@@ -1194,7 +1196,7 @@ export function createTileManager(options) {
     frustum.setFromProjectionMatrix(matrix);
     const size = frame.tileSize;
     const targetCell = size ? [Math.floor((target.x + frame.center[0]) / size), Math.floor((target.z + frame.center[1]) / size)] : null;
-    const keys = tree ? limitReach(selectHlod(camera, loadRadius), camera)
+    const keys = tree ? limitReach(selectHlod(camera, loadRadius, target.y), camera)
       : selectWanted({tiles: [...records.values()], frustum, eye: camera.position, target, loadRadius, targetCell, required});
     if (!openingKeys.length) return keys;
     return [...openingKeys.filter(k => keys.includes(k)), ...keys.filter(k => !openingKeys.includes(k))];
@@ -1342,7 +1344,7 @@ export function createTileManager(options) {
   // Quadtree selection: from the roots, a parent is taken where it may be shown (its drop size projects below
   // one pixel at its distance, from the live viewport height and field of view), otherwise its children.
   // Required leaves (presets on decks) split their ancestors down to themselves.
-  function selectHlod(camera, loadRadius) {
+  function selectHlod(camera, loadRadius, groundY) {
     const height = camera.userData.viewportHeight ?? (globalThis.innerHeight ?? 1000) * (globalThis.devicePixelRatio ?? 1);
     const scale = pixelScale(height, camera.fov);
     const inView = box => box.distanceToPoint(camera.position) <= loadRadius && frustum.intersectsBox(box);
@@ -1390,8 +1392,18 @@ export function createTileManager(options) {
     }
     // Leaves wanted for nothing but their reach (not a required or inspected one).
     reachKeys = new Set(nodes.filter(key => reachOnly.has(key) && !required.includes(key) && key !== inspectionLeaf));
-    // Nearest first.
-    return nodes.sort((a, b) => records.get(a).box.distanceToPoint(camera.position) - records.get(b).box.distanceToPoint(camera.position));
+    // Nobody knows how high an unbuilt tile is, so its box is very tall (UNBUILT_Y), and a tile below or beside the view counts
+    // as seen. It is still loaded, but after the tiles whose ground, with ordinary houses on it, is in the view.
+    const later = new Set(nodes.filter(key => {
+      const {state, square: [x0, z0, x1, z1]} = records.get(key);
+      if (state === 'built') return false;
+      lowBox.min.set(x0, groundY + LOW_Y[0], z0);
+      lowBox.max.set(x1, groundY + LOW_Y[1], z1);
+      return !frustum.intersectsBox(lowBox);
+    }));
+    // Nearest first within each part.
+    const distance = key => records.get(key).box.distanceToPoint(camera.position);
+    return nodes.sort((a, b) => later.has(a) - later.has(b) || distance(a) - distance(b));
   }
 
   // What is drawn: each wanted node when built; otherwise its nearest built ancestor, or else its built
@@ -1576,8 +1588,10 @@ export function createTileManager(options) {
     // As with ready(), idle tiles at the memory ceiling cannot hold up an opening terrain snapshot.
     pin(keys) { pinned = new Set(keys); },
     unpin() { pinned = new Set(); },
-    whenBuilt(keys) {
+    // `any`: one of them is enough.
+    whenBuilt(keys, {any = false} = {}) {
       const test = () => {
+        if (any && keys.some(done)) return true;
         const held = full();
         return keys.every(key => {
           const record = records.get(key);
@@ -2181,7 +2195,7 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
     // Load the tiles for a provisional camera before the viewer is assembled: the overview, or `view`
     // ({position, target, radius}, scene metres) when the viewer opens somewhere else (the game's home view).
     // `wave`: keys, for a viewer with nothing to draw under missing tiles that opens on its nearest ones: return once
-    // the first of them is built, so the viewer is assembled while the others build. Its first frame waits for
+    // any of them is built, so the viewer is assembled while the others build. Its first frame waits for
     // firstWaveBuilt(), and the remaining tiles appear around them.
     // `near`: return once the wanted leaves are built; the wanted HLOD parents keep loading and fade in as they
     // arrive (docs/MUNICIPAL.md R8). Only for a viewer that draws the base layer under tiles not drawn yet.
@@ -2197,7 +2211,7 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
       all.then(() => { opening = false; });
       builder.holdRecycling?.(all);
       firstWave = wave?.length ? wave : null;
-      if (firstWave) await manager.whenBuilt(firstWave.slice(0, 1));
+      if (firstWave) await manager.whenBuilt(firstWave, {any: true});
       else if (near && firstTiles.length) await manager.whenBuilt(firstTiles);
       else await (near ? manager.nearReady() : manager.ready());
       manager.forgetShown();
