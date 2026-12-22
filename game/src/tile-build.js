@@ -3,6 +3,7 @@ import {tileFrame, computeTile, indexOutput, statuses, courtMaterial, deckWay, s
 import {geometryReady} from './geometry-optimize.js';
 import {ROOF_DETAILS} from './fabric-roofs.js';
 import {makeStreetSpace, createStreetMaterials, paintStreetTextures, streetInstanceGeometry} from './street-space.js';
+import {warmStart, watchStart} from './worker-start.js';
 import {clearedStreet, unlitWater} from './snow.js';
 import {streamedVegetation, vegetationResources} from './vegetation.js';
 import {terrainBankMaterial, landCoverMaterial, landCoverGrain, terrainParcels, parcelRaster} from './land-cover.js';
@@ -707,15 +708,15 @@ export function bakedParents(manifest, generator = GENERATOR) {
   return false;
 }
 
-// The download worker (parent-fetch-worker.js) and the first tile worker of the next tile builder, started by warmTileDownloads before the
-// manifest arrives, so the opening view's first tiles do not wait for the workers' scripts (R8).
-let warmFetchWorker = null, warmWorker = null;
-const tileWorker = () => new Worker(new URL('./tile-worker.js', import.meta.url), {type: 'module'});
-const fetchWorker = () => new Worker(new URL('./parent-fetch-worker.js', import.meta.url), {type: 'module'});
+// The download worker (parent-fetch-worker.js) and the first tile worker of the next tile builder, started by
+// warmTileDownloads before the manifest arrives, so the opening view's first tiles do not wait for the workers' scripts
+// (R8). One that fails before the builder takes it is replaced (worker-start.js).
+const tileWorkers = warmStart(() => watchStart(new Worker(new URL('./tile-worker.js', import.meta.url), {type: 'module'})));
+const fetchWorkers = warmStart(() => watchStart(new Worker(new URL('./parent-fetch-worker.js', import.meta.url), {type: 'module'})));
 export function warmTileDownloads() {
   if (typeof Worker === 'undefined') return;
-  warmFetchWorker ??= fetchWorker();
-  warmWorker ??= tileWorker();
+  fetchWorkers.warm();
+  tileWorkers.warm();
 }
 
 export function workerCount() {
@@ -768,23 +769,20 @@ export function createTileBuilder({manifest = {}, shared = createSharedResources
   // Inputs of runtime parents, downloaded ahead of their jobs (parent-prefetch.js); a parent job goes to a
   // worker once its inputs have arrived, with the bodies transferred.
   // The bodies are read in a worker of their own (parent-fetch-worker.js), not on the busy main thread.
-  const fetchBody = useWorkers ? workerFetch(() => {
-    const worker = warmFetchWorker ?? fetchWorker();
-    warmFetchWorker = null;
-    return worker;
-  }) : null;
+  const fetchBody = useWorkers ? workerFetch(fetchWorkers.take) : null;
   // Members of tile packs (tile-pack.js) come from the download worker alone, or from here without workers.
   const packs = useWorkers ? null : createPackSource();
   const fetchPacked = (url, signal) => fetchBody ? fetchBody(url, signal) : packs.fetchMember(url, signal);
   const prefetcher = useWorkers ? createPrefetcher({fetch: fetchBody, concurrency: prefetchConcurrency, onReady: () => pump()}) : null;
   const inputsOf = parent => prefetcher && parent && !parent.baked ? parent.urls : null;
   function spawn() {
-    const worker = warmWorker ?? tileWorker();
-    warmWorker = null;
+    const worker = tileWorkers.take();
     const slot = {worker, job: null};
-    worker.onmessage = ({data}) => finish(slot, data);
-    worker.onerror = event => {
+    worker.onmessage = ({data}) => { if (!data.ready) finish(slot, data); };
+    // messageerror: an answer arrived that this thread could not read (no memory for it).
+    worker.onerror = worker.onmessageerror = event => {
       event.preventDefault?.();
+      if (!pool.includes(slot)) return;  // replaced already
       const job = slot.job;
       slot.job = null;
       worker.terminate();
@@ -814,7 +812,9 @@ export function createTileBuilder({manifest = {}, shared = createSharedResources
       job.onPosted?.(Boolean(job.parent?.baked));
       if (texturesAhead) {
         texturesAhead = false;
-        setTimeout(paintStreetTextures, 0);
+        setTimeout(() => {
+          try { paintStreetTextures(); } catch { /* the first tile paints them itself and reports it */ }
+        }, 0);
       }
       if (job.bytes) {
         slot.worker.postMessage({id: job.id, bytes: job.bytes, info: job.info}, [job.bytes]);
@@ -1025,9 +1025,6 @@ export function createTileBuilder({manifest = {}, shared = createSharedResources
     cameraMoved,
     buildParent,
     prefetch,
-    // Starts the worker pool before its first job (start-up, docs/MUNICIPAL.md R8), so the workers' scripts are
-    // requested ahead of the opening view's tile files, which otherwise hold the browser's connections to the host
-    // (up to six over HTTP/1.1) and delayed the first build by seconds.
     // Start-up: a replaced worker loads its script again and runs the first builds with cold code, about a third of the
     // opening's build time on a phone's single worker. While `promise` is pending the workers are kept; the garbage of
     // some thirty leaves is collected in place (it stays below what one runtime parent leaves).
@@ -1035,6 +1032,9 @@ export function createTileBuilder({manifest = {}, shared = createSharedResources
       const hold = Promise.resolve(promise).catch(() => {}).then(() => { if (recycleHold === hold) recycleHold = null; });
       recycleHold = hold;
     },
+    // Starts the worker pool before its first job (start-up, docs/MUNICIPAL.md R8), so the workers' scripts are
+    // requested ahead of the opening view's tile files, which otherwise hold the browser's connections to the host
+    // (up to six over HTTP/1.1) and delayed the first build by seconds.
     startWorkers() {
       while (useWorkers && !disposed && pool.length < poolSize) spawn();
     },

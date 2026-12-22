@@ -36,3 +36,6 @@ self.onmessage = async ({data}) => {
     if (controllers.get(id) === controller) controllers.delete(id);
   }
 };
+// A message this thread cannot read has no answer: fail loudly, so the page starts another worker.
+self.onmessageerror = () => { throw new Error('Worker could not read a message'); };
+self.postMessage({ready: true});

@@ -56,3 +56,24 @@ test('the opening goes on with the first tile that is ready, whichever it is', a
   assert.equal(manager.whenBuilt(wave, {any: true}), null);
   manager.dispose();
 });
+
+test('a tile that failed does not open the viewer on nothing, unless they all did', async t => {
+  t.mock.method(console, 'error', () => {});
+  const fail = new Map();
+  const {manager, camera, target} = field({retryFailedMs: 1e6,
+    builder: {build: ({url}) => new Promise((resolve, reject) => { fail.set(url.split('/').pop(), () => reject(new Error('gone'))); }),
+      buildParent: () => new Promise(() => {})}});
+  manager.update(camera, target, 900);
+  const wave = manager.wanted().slice(0, 3).map(record => record.key);
+  let any = false;
+  manager.whenBuilt(wave, {any: true}).then(() => { any = true; });
+  const settle = async () => { for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve)); };
+  await settle();
+  fail.get(wave[0] + '.json')();
+  await settle();
+  assert.equal(any, false);
+  for (const key of wave.slice(1)) fail.get(key + '.json')();
+  await settle();
+  assert.equal(any, true);
+  manager.dispose();
+});

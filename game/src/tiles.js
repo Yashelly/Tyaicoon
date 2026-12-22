@@ -1588,10 +1588,10 @@ export function createTileManager(options) {
     // As with ready(), idle tiles at the memory ceiling cannot hold up an opening terrain snapshot.
     pin(keys) { pinned = new Set(keys); },
     unpin() { pinned = new Set(); },
-    // `any`: one of them is enough.
+    // `any`: one of them built is enough; one that failed is not, since a viewer would then open on nothing.
     whenBuilt(keys, {any = false} = {}) {
       const test = () => {
-        if (any && keys.some(done)) return true;
+        if (any && keys.some(key => records.get(key).state === 'built' && done(key))) return true;
         const held = full();
         return keys.every(key => {
           const record = records.get(key);

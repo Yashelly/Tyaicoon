@@ -232,8 +232,13 @@ export function workerFetch(createWorker) {
       if (data.error !== undefined) request.reject(new Error(data.error));
       else request.resolve(data.buffer);
     };
-    worker.onerror = event => {
+    const started = worker;
+    // The next download starts a fresh worker: one whose script never loaded answers nothing.
+    started.onerror = started.onmessageerror = event => {
       event.preventDefault?.();
+      if (worker !== started) return;
+      started.terminate();
+      worker = null;
       fail(new Error(event.message || 'Prefetch worker failed'));
     };
     return worker;
