@@ -1205,10 +1205,33 @@ export function createTransitFollow(index, options = {}) {
     endSeek(r.value);
     return true;
   }
-  // The ready() calls come at the road tick (25 Hz), too rarely to finish in about half a second: a timer runs the
-  // slices between them, as the warm-up does.
+  // Use one browser task per slice between road ticks. Nested timers add
+  // several milliseconds to every slice, delaying the first visible bus.
   let landed = false, previousLag = Infinity;
-  function pump() { if (!seek) return; if (seekSlice()) landed = true; else setTimeout(pump, 0); }
+  let channel = null, queued = false;
+  function queuePump() {
+    if (queued) return;
+    queued = true;
+    if (typeof window === 'undefined' || typeof MessageChannel !== 'function') {
+      setTimeout(pump, 0);
+      return;
+    }
+    if (!channel) {
+      channel = new MessageChannel();
+      channel.port1.onmessage = pump;
+    }
+    channel.port2.postMessage(0);
+  }
+  function pump() {
+    queued = false;
+    if (seek) {
+      if (!seekSlice()) return queuePump();
+      landed = true;
+    }
+    channel?.port1.close();
+    channel?.port2.close();
+    channel = null;
+  }
   // Finish the original seek first, then slice the seconds the clock moved during replay. Otherwise the first
   // active() call runs all those ticks in one frame. Only chase a shrinking gap so a fast clock cannot starve
   // the first roster. Normal playback and jumps outside the step limit still go through advance().
@@ -1219,16 +1242,15 @@ export function createTransitFollow(index, options = {}) {
       if (reachable(k)) return true;
       previousLag = Infinity;
       beginSeek(k);
-      setTimeout(pump, 0);
+      queuePump();
     }
     if (!landed && !seekSlice()) return false;
-    const byTimer = landed;
     landed = false;
     const lag = k - lastTick;
     if (!reachable(k) || !lag || lag >= previousLag) return true;
     previousLag = lag;
     seek = {k, gen: catchUpSteps(k)};
-    if (byTimer) setTimeout(pump, 0); // Otherwise the previous timer is still queued.
+    queuePump();
     return false;
   }
   // Advance to cover time: ticks at whole seconds k <= time < k+1.

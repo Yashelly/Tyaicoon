@@ -134,6 +134,33 @@ test('the first roster does not synchronously simulate the seconds spent seeking
   assert.equal(slices.stats.resets, 1);
 });
 
+test('browser replay keeps only one task queued and closes both ports when finished', t => {
+  let now = 0, closed = 0;
+  t.mock.method(performance, 'now', () => ++now);
+  const tasks = [], original = globalThis.MessageChannel;
+  t.after(() => { delete globalThis.window; globalThis.MessageChannel = original; });
+  globalThis.window = {};
+  globalThis.MessageChannel = class {
+    port1 = {close() { closed++; }};
+    port2 = {close() { closed++; }, postMessage: () => tasks.push(this.port1.onmessage)};
+  };
+  const options = {replay: 3, sliceMs: 0};
+  const once = create({...options, catchUpMs: 0}), slices = create({...options, catchUpMs: 1});
+  for (const time of [36690, 36698]) {
+    assert.equal(slices.ready(time), false);
+    assert.equal(slices.ready(time), false);
+    for (let count = 0; tasks.length; count++) {
+      assert.equal(tasks.length, 1);
+      assert.ok(count < 10000);
+      tasks.shift()();
+    }
+    snapshot(once, time);
+  }
+  assert.equal(closed, 4);
+  assert.equal(slices.ready(36698), true);
+  assert.deepEqual(snapshot(slices, 36698), snapshot(once, 36698));
+});
+
 test('timer catch-up follows a moving clock and releases a clock that outruns it', t => {
   let now = 0;
   t.mock.method(performance, 'now', () => ++now);
