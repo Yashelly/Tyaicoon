@@ -53,7 +53,7 @@ test('a lane vehicle has priority across the handover, including its exit',()=>{
   assert.equal(lane.x,-6);
 });
 
-import {boundaryLanes} from '../src/traffic-sim.js';
+import {boundaryLanes,createBoundaryIndex} from '../src/traffic-sim.js';
 test('the same midpoint admits an entire crossing link or leaves it to flow',()=>{
   const lane=(x,z)=>({length:100,parts:[{x,z,dx:1,dz:0,length:100}]});
   const owns=boundaryLanes([lane(40,0),lane(60,5)],[0,0],100,25);
@@ -65,7 +65,39 @@ test('the same midpoint admits an entire crossing link or leaves it to flow',()=
 test('distant packed mobile lanes stay lazy',()=>{
   const far={length:10,start:0,end:6,segments:new Float64Array([2000,0,1,0,0,10]),
     get parts(){throw Error('materialised distant geometry');}};
-  assert.equal(boundaryLanes([far],[0,0],100,25)(2000,0,1,0),null);
+  const index=createBoundaryIndex([far]);
+  // The midpoint can be in a candidate bucket without being in the strip.
+  for(const x of [0,1500,1840,2000])assert.equal(index([x,0],100,25)(2000,0,1,0),null);
+});
+
+test('moving the boundary preserves network order on ties and earlier queries keep their owners',()=>{
+  const lane=(x,z)=>({length:400,parts:[{x,z,dx:1,dz:0,length:400}]});
+  // The first distant lane puts the final lane's bucket first in traversal order.
+  const index=createBoundaryIndex([lane(100,50),lane(-100,0),lane(100,0)]);
+  const left=index([0,0],100,25), right=index([300,0],100,25);
+  assert.equal(left(150,0,1,0),true);
+  assert.equal(right(150,0,1,0),false);
+  assert.equal(left(150,2.5,1,0),null);
+  assert.equal(left(150,0,-1,0),null);
+});
+
+test('the moving boundary agrees with a full midpoint scan across long lanes and abrupt jumps',()=>{
+  const lanes=Array.from({length:64},(_,i)=>{
+    const length=i===0?2400:20+i*3;
+    const x=i===0?-200:Math.sin(i)*1150,z=9*i;
+    return {length,offsetM:1.75,privateTraffic:i%7!==3,parts:[
+      {x,z,dx:1,dz:0,length:5},{x:x+5,z,dx:1,dz:0,length:length-5},
+    ]};
+  });
+  const index=createBoundaryIndex(lanes);
+  for(const [radius,step] of [[600,25],[360,60]])for(const cx of [0,25,-4000,751,-185,60]){
+    const query=index([cx,0],radius,step);
+    for(const lane of lanes){
+      const p=lane.parts[1],d=Math.hypot(p.x+p.length/2-cx,p.z);
+      const expected=lane.privateTraffic && Math.abs(d-radius)<=lane.length+step+6 ? d<=radius : null;
+      assert.equal(query(p.x+1,p.z+lane.offsetM,1,0),expected);
+    }
+  }
 });
 test('a late lane snapshot can occupy a previously usable estimated slot',()=>{
   const entry={},history={lanes:new Map([['east',new Map([[1,entry]])]]),guests:new Map()};
