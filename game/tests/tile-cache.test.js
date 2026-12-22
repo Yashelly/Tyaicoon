@@ -321,6 +321,86 @@ test('a tile counts from where its content reaches, not only from its square', a
   }
 });
 
+// Four adjacent leaves, plus a remote fifth tile so the quadtree has a parent.
+// The parent finishes uploading during the return towards the same four leaves.
+async function zoomReturn(t, options = {}, partial = false) {
+  const tiles = [[0,0], [1,0], [0,1], [1,1], [12,12]].map(([column, row]) =>
+    ({column, row, file: column + '-' + row + '.json', bytes: 10}));
+  const camera = new THREE.PerspectiveCamera(90, 1, 1, 3000);
+  camera.userData.viewportHeight = 2000;
+  const target = new THREE.Vector3(500, 0, 500);
+  let time = 0, release;
+  const delayed = new Promise(resolve => { release = resolve; });
+  const build = async () => ({group: new THREE.Group(), bytes: 100});
+  const {manager} = fixture({
+    manifest: {version: 3, kind: 'city-tiles', origin: [0,0], bbox: [-.01,-.01,.01,.01], tile_size_m: 500, tiles},
+    builder: {build, buildParent: build},
+    prepare: record => record.entry.parent ? delayed : undefined,
+    budgetBytes: 512 * 1024 ** 2, now: () => time, ...options,
+  });
+  t.after(() => manager.dispose());
+  function move(height, ms) {
+    time = ms;
+    camera.position.copy(target);
+    camera.position.y = height;
+    camera.position.z++;
+    camera.lookAt(target);
+    camera.updateMatrixWorld(true);
+    manager.update(camera, target, 2500);
+  }
+  if (partial) target.set(150, 0, 150);
+  move(90, 0);
+  await manager.ready();
+  manager.tickFades(500);
+  const shown = () => manager.loaded().filter(r => r.displayed).map(r => r.key).sort();
+  const detail = shown();
+  assert.equal(detail.length, partial ? 1 : 4);
+  target.set(500, 0, 500);
+  move(1600, 600);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(manager.wanted().map(r => r.key), ['L1:0,0']);
+  move(1400, 700);
+  release();
+  await manager.ready();
+  assert.equal(manager.records.get('L1:0,0').prepared, true);
+  return {manager, move, shown, detail};
+}
+
+test('zooming back keeps complete detail when a late parent would immediately fade out again', async t => {
+  const {manager, move, shown, detail} = await zoomReturn(t);
+  assert.deepEqual(shown(), detail);
+  assert.equal(manager.tickFades(750), true);
+  move(90, 800);
+  assert.equal(manager.tickFades(810), false);
+  assert.deepEqual(shown(), detail);
+  assert.equal(manager.records.get('L1:0,0').everShown, undefined);
+});
+
+test('a stopped camera releases a deferred parent without another update', async t => {
+  const {manager, shown, detail} = await zoomReturn(t);
+  assert.equal(manager.tickFades(879), true);
+  assert.deepEqual(shown(), detail);
+  assert.equal(manager.tickFades(880), true);
+  assert.deepEqual(shown(), ['L1:0,0']);
+  assert.equal(manager.tickFades(1250), false);
+  assert.equal(manager.fadingBoxes().length, 5);
+});
+
+test('an outward reversal and incomplete coverage allow the parent immediately', async t => {
+  const full = await zoomReturn(t);
+  full.move(1500, 730);
+  assert.deepEqual(full.shown(), ['L1:0,0']);
+  const partial = await zoomReturn(t, {}, true);
+  assert.deepEqual(partial.shown(), ['L1:0,0']);
+});
+
+test('ordered and memory-limited views keep their normal handoff', async t => {
+  for (const options of [{ordered: true}, {ceilingBytes: 1024 ** 3}, {keepRecentSelections: false}]) {
+    const {shown} = await zoomReturn(t, options);
+    assert.deepEqual(shown(), ['L1:0,0']);
+  }
+});
+
 test('a parent that may not be drawn still opens for a child that reaches near', () => {
   const tiles = [0, 1, 2, 3, 4].map(column => ({column, row: 0, file: column + '.json', bytes: 10}));
   tiles[2].content_bounds = [.002, -.0045, .014, 0];

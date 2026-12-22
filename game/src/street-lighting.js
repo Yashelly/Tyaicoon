@@ -98,7 +98,7 @@ export function lampShapes() {
   };
 }
 
-// With a null put callback only the light pools are needed.
+// Either callback may be null. The mesh width filter never affects light pools.
 // One lamp: calls put(form, tint, isLit, matrix) for every instanced part and paint(key, x, z, angle, long,
 // short, rgb, strength) for every head's light pool, in a fixed order. key is the light field: 'ground' or
 // the deck outline id. Returns {x, z, key}, or null for an unresolved mount.
@@ -106,7 +106,7 @@ const transform = new THREE.Object3D();
 const vertical = new THREE.Vector3(0, 1, 0),
   a = new THREE.Vector3(),
   b = new THREE.Vector3();
-export function lampParts(f, {project, elevation, decks}, put, paint) {
+export function lampParts(f, {project, elevation, decks, dropBelow = 0}, put, paint) {
   if (f.properties.poolOnly) put = null;       // a light with no pole of its own (an airfield mast, airfield-objects.js): the pool only
   const p = f.properties,
     h = p.height,
@@ -120,19 +120,26 @@ export function lampParts(f, {project, elevation, decks}, put, paint) {
     twin = shape === 'twin-lantern',
     path = shape === 'bowl';
   const finish = twin || shape === 'globe-cluster' ? palette.painted : (palette[p.material] ?? palette.steel);
+  // Rotation preserves the local X/Z lengths. Reject thin parts before
+  // composing matrices, retaining the original test for rounding at the cutoff.
+  const minWidth = dropBelow - 1e-12;
   function emit(form, tint, isLit = false) {
     transform.updateMatrix();
+    if (dropBelow && Math.max(transform.scale.x, transform.scale.z) <= dropBelow + 1e-12) {
+      const e = transform.matrix.elements;
+      if (Math.max(Math.hypot(e[0], e[1], e[2]), Math.hypot(e[8], e[9], e[10])) < dropBelow) return;
+    }
     put(form, tint, isLit, transform.matrix.clone());
   }
   function solid(form, px, py, pz, sx, sy, sz, tint, yaw = 0, lit = false) {
-    if (!put) return;
+    if (!put || Math.max(sx, sz) < minWidth) return;
     transform.position.set(px, py, pz);
     transform.rotation.set(0, yaw, 0);
     transform.scale.set(sx, sy, sz);
-    emit(form, tint, lit);
+    emit(form, lit ? new THREE.Color().setRGB(...tint, THREE.SRGBColorSpace) : tint, lit);
   }
   function rod(x0, y0, z0, x1, y1, z1, diameter, tint, form = 'round') {
-    if (!put) return;
+    if (!put || diameter < minWidth) return;
     a.set(x0, y0, z0);
     b.set(x1, y1, z1).sub(a);
     transform.position.copy(a).addScaledVector(b, 0.5);
@@ -178,19 +185,19 @@ export function lampParts(f, {project, elevation, decks}, put, paint) {
       rod(x, hy - 0.52, z, hx, hy, hz, 0.1, finish);
     }
     const rgb = kelvinRGB(head.kelvin);
-    const tint = put && new THREE.Color().setRGB(...rgb, THREE.SRGBColorSpace);
     if (globe) {
       solid('round', hx, hy-0.22, hz, 0.28, 0.10, 0.28, finish);
-      solid('lens', hx, hy, hz, 0.46, 0.49, 0.46, tint, 0, true);
+      solid('lens', hx, hy, hz, 0.46, 0.49, 0.46, rgb, 0, true);
     } else if (shape === 'railing') {
-      solid('lens', hx, hy, hz, 0.24, 0.14, 0.24, tint, 0, true);
+      solid('lens', hx, hy, hz, 0.24, 0.14, 0.24, rgb, 0, true);
     } else if (path || twin || shape === 'suspended') {
       solid('shade', hx, hy + 0.03, hz, 0.68, 0.21, 0.68, path ? palette.rim : finish);
-      solid('lens', hx, hy - 0.13, hz, 0.43, 0.33, 0.43, tint, 0, true);
+      solid('lens', hx, hy - 0.13, hz, 0.43, 0.33, 0.43, rgb, 0, true);
     } else {
       solid('lens', hx, hy, hz, 0.43, 0.18, 0.89, palette.housing, -theta);
-      solid('lens', hx, hy - 0.065, hz, 0.35, 0.095, 0.72, tint, -theta, true);
+      solid('lens', hx, hy - 0.065, hz, 0.35, 0.095, 0.72, rgb, -theta, true);
     }
+    if (!paint) continue;
     const street = head.role === 'roadway',
       cross = head.role === 'crossing';
     const [cx, cz] = head.target

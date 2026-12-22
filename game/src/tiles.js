@@ -548,6 +548,7 @@ export function createTileManager(options) {
   const propsCache = new Map();       // props file -> Promise<props>
   const propsLoaded = new Map();      // props file -> props
   let wantedKeys = [], lead = null, lastGoal = null, landing = [], flightStart = 0;
+  let lastDistance = null, approachingUntil = -Infinity, heldDetail = false;
   let preview = null;
   const covered = record => preview && (record.entry.parent
     ? record.entry.leaves.every(preview.covers) : preview.covers(record.entry));
@@ -1259,7 +1260,13 @@ export function createTileManager(options) {
     const now = clock();
     lastLoadRadius = loadRadius;
     lastEye.copy(camera.position);
-    overview = Boolean(tree && camera.position.distanceTo(target) >= frame.tileSize * 1.6);
+    const distance = tree ? camera.position.distanceTo(target) : 0;
+    overview = Boolean(tree && distance >= frame.tileSize * 1.6);
+    if (cacheTurns && lastDistance !== null) {
+      if (distance < lastDistance - 0.01) approachingUntil = now + 180;
+      if (distance > lastDistance + 0.01) approachingUntil = -Infinity;
+    }
+    lastDistance = distance;
     if (goal !== lastGoal) {
       landing = landingKeys(camera, goal);
       flightStart = now;
@@ -1412,11 +1419,28 @@ export function createTileManager(options) {
   // What is drawn: each wanted node when built; otherwise its nearest built ancestor, or else its built
   // descendants, so no hole opens while a node builds. Changes cross-fade over FADE_SECONDS.
   function display(now) {
+    selectDisplayed(now);
+    tickFades(now);
+  }
+
+  function selectDisplayed(now) {
+    heldDetail = false;
     const shown = new Set();
     const built = key => records.get(key)?.state === 'built' && records.get(key).prepared;
     const descendants = key => built(key) ? [key] : tree.get(key).children.flatMap(descendants);
     for (const key of wantedKeys) {
-      if (built(key)) { shown.add(key); continue; }
+      if (built(key)) {
+        // A late parent can arrive just as the camera is zooming back
+        // into its children. Keep complete, already displayed detail
+        // instead of cross-fading it out and immediately back in.
+        const record = records.get(key);
+        if (now < approachingUntil && record.entry.parent && !record.displayed && !record.fadingOn &&
+            record.node.children.every(k => records.get(k).displayed)) {
+          for (const child of record.node.children) shown.add(child);
+          heldDetail = true;
+        } else shown.add(key);
+        continue;
+      }
       let ancestor = tree.get(key).parent;
       while (ancestor && !built(ancestor)) ancestor = tree.get(ancestor).parent;
       if (ancestor) {
@@ -1465,7 +1489,6 @@ export function createTileManager(options) {
       record.fadeFrom = reversing ? record.fade.value.x : 0;
     }
     firstShown = firstShown || shown.size > 0;
-    tickFades(now);
   }
   let firstShown = false;
 
@@ -1477,7 +1500,9 @@ export function createTileManager(options) {
   }
   function tickFades(now = clock()) {
     if (!tree) return false;
-    let running = false;
+    // At rest no further camera update may be scheduled.
+    if (heldDetail && now >= approachingUntil) selectDisplayed(now);
+    let running = heldDetail;
     fadingBoxes.length = 0;
     for (const record of loaded()) {
       const group = record.result?.group;
