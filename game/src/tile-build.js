@@ -739,6 +739,7 @@ export function createTileBuilder({manifest = {}, shared = createSharedResources
   const stats = {recycled: 0};
   let nextId = 1;
   let disposed = false;
+  let recycleHold = null;
   // During continuous movement several completed workers can flood the
   // main thread with mesh assembly, even on a machine with spare cores.
   // Keep the pool warm. Resume the whole queue after the last camera move,
@@ -839,7 +840,7 @@ export function createTileBuilder({manifest = {}, shared = createSharedResources
     slot.job = null;
     slot.jobs = (slot.jobs ?? 0) + 1;
     if ((recycleParentWorkers && job?.parent && !job.parent.baked && !data.notScene && !data.bakedFailed)
-      || (recycleEvery && slot.jobs >= recycleEvery && !data.notScene && !data.bakedFailed)) {
+      || (recycleEvery && slot.jobs >= recycleEvery && !recycleHold && !data.notScene && !data.bakedFailed)) {
       slot.worker.terminate();
       pool.splice(pool.indexOf(slot), 1);
       stats.recycled++;
@@ -1016,6 +1017,13 @@ export function createTileBuilder({manifest = {}, shared = createSharedResources
     // Starts the worker pool before its first job (start-up, docs/MUNICIPAL.md R8), so the workers' scripts are
     // requested ahead of the opening view's tile files, which otherwise hold the browser's connections to the host
     // (up to six over HTTP/1.1) and delayed the first build by seconds.
+    // Start-up: a replaced worker loads its script again and runs the first builds with cold code, about a third of the
+    // opening's build time on a phone's single worker. While `promise` is pending the workers are kept; the garbage of
+    // some thirty leaves is collected in place (it stays below what one runtime parent leaves).
+    holdRecycling(promise) {
+      const hold = Promise.resolve(promise).catch(() => {}).then(() => { if (recycleHold === hold) recycleHold = null; });
+      recycleHold = hold;
+    },
     startWorkers() {
       while (useWorkers && !disposed && pool.length < poolSize) spawn();
     },

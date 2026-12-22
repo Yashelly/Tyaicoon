@@ -2179,6 +2179,7 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
       manager.pin(primeKeys);
       // Let the viewer start shader warm-up once the landmark and slope are ready.
       // Other home tiles remain pinned for water and street detail as usual.
+      if (!ordered) builder.holdRecycling?.(manager.whenBuilt(primeKeys));
       if (near && firstTiles.length) await manager.whenBuilt(firstTiles);
       else await (near ? manager.nearReady() : manager.ready());
       manager.forgetShown();
