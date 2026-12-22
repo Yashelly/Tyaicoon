@@ -106,7 +106,7 @@ test('a reversal reserves foreground uploads without starving overdue offscreen 
 
 const parent = {level: 1, column: 0, row: 0, baked: 'parent.bin', inputs: 'key', urls: ['leaf.json']};
 
-function fakePool(t, workers = 1) {
+function fakePool(t, workers = 1, options = {}) {
   const previous = globalThis.Worker, posts = [];
   globalThis.Worker = class {
     postMessage(data) {
@@ -115,7 +115,7 @@ function fakePool(t, workers = 1) {
     terminate() {}
   };
   const manifest = {hlod: {parents: {}, generator: 'test', format: BAKE_FORMAT, encoding: 'gzip'}};
-  const builder = createTileBuilder({manifest, generator: 'test', workers, shared: {info: {}}});
+  const builder = createTileBuilder({manifest, generator: 'test', workers, shared: {info: {}}, ...options});
   t.after(() => {
     builder.dispose();
     if (previous === undefined) delete globalThis.Worker;
@@ -153,6 +153,38 @@ test('a tile cancelled after a worker reply skips its pending assembly turn', as
   controller.abort();
   await assert.rejects(tile, {name: 'AbortError'});
   assert.equal(builder.pending, 0);
+});
+
+test('large overview replies share the first assembly turn and recheck cancellation at rest', async t => {
+  const frames = [];
+  const {builder, posts} = fakePool(t, 2, {assemblyFrame: fn => frames.push(fn), paceOverview: () => true});
+  const controllers = [new AbortController(), new AbortController()];
+  const jobs = controllers.map(({signal}, i) => builder.buildParent({...parent, level: 2 + i}, {signal}));
+  for (const post of posts) post.reply({slim: {level: post.parent.level}, result: {}});
+  await Promise.resolve();
+  for (const [i, controller] of controllers.entries()) {
+    assert.equal(frames.length, 1);
+    controller.abort();
+    frames.shift()();
+    await assert.rejects(jobs[i], {name: 'AbortError'});
+  }
+  assert.equal(frames.length, 0);
+  assert.equal(builder.pending, 0);
+});
+
+test('small parents and views with foreground work bypass overview pacing', async t => {
+  const frames = [];
+  let overview = true;
+  const {builder, posts} = fakePool(t, 1, {assemblyFrame: fn => frames.push(fn), paceOverview: () => overview});
+  for (const level of [1, 2]) {
+    const controller = new AbortController();
+    const job = builder.buildParent({...parent, level}, {signal: controller.signal});
+    posts.at(-1).reply({slim: {level}, result: {}});
+    controller.abort();
+    await assert.rejects(job, {name: 'AbortError'});
+    assert.equal(frames.length, 0);
+    overview = false;
+  }
 });
 
 test('a cancelled bake holds its worker until acknowledgement and cannot trigger a fallback', async t => {

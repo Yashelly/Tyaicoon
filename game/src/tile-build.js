@@ -326,8 +326,8 @@ export function assemblyPause(moving, frame = requestFrame, idle = pauseFrame) {
     queue.shift()();
     if (queue.length) frame(next);
   }
-  return () => {
-    if (!moving()) return idle();
+  return (paced = false) => {
+    if (!paced && !moving()) return idle();
     return new Promise(resolve => {
       queue.push(resolve);
       if (queue.length === 1) frame(next);
@@ -335,13 +335,13 @@ export function assemblyPause(moving, frame = requestFrame, idle = pauseFrame) {
   };
 }
 
-export async function makeTileAsync(computed, tile, shared, options = {}, pause = pauseFrame, moving = null) {
+export async function makeTileAsync(computed, tile, shared, options = {}, pause = pauseFrame, moving = null, idleMs = 4) {
   const steps = makeTileSteps(computed, tile, shared, options);
   let slice = performance.now();
   for (let step = steps.next(); ; step = steps.next()) {
     if (step.done) return step.value;
     if (step.value === FABRIC) await shared.fabric.finishAsync(pause);
-    if (performance.now() - slice > (moving?.() ? 1.5 : 4)) {
+    if (performance.now() - slice > (moving?.() ? 1.5 : idleMs)) {
       await pause();
       slice = performance.now();
     }
@@ -737,7 +737,7 @@ export function workerCount() {
 // parent leaves 160–580 MB of garbage in the worker's heap until its collector runs, and the next parent could
 // start on top of it (REPORT.md sections 22 and 26); a fresh worker gives that memory back at once. The
 // replacement loads its script while the other workers build (about 0.8 s on a phone-class CPU).
-export function createTileBuilder({manifest = {}, shared = createSharedResources(manifest), workers: poolSize = workerCount(), assemblyFrame,
+export function createTileBuilder({manifest = {}, shared = createSharedResources(manifest), workers: poolSize = workerCount(), assemblyFrame, paceOverview,
   generator = GENERATOR, prefetchConcurrency = 16, recycleParentWorkers = false, recycleEvery = 0} = {}) {
   const useWorkers = poolSize > 0 && typeof Worker !== 'undefined';
   const useBaked = bakedParents(manifest, generator);
@@ -761,6 +761,11 @@ export function createTileBuilder({manifest = {}, shared = createSharedResources
   const moving = () => performance.now() < movingUntil;
   const pause = assemblyPause(moving, assemblyFrame);
   const assemble = (computed, tile, resources, options) => makeTileAsync(computed, tile, resources, options, pause, moving);
+  // Several large parents can arrive together after the camera stops.
+  // Share one turn per paint, including the first slice of each reply.
+  const overviewPause = () => pause(true);
+  const assembleOverview = (computed, tile, resources, options) =>
+    makeTileAsync(computed, tile, resources, options, overviewPause, moving, 8);
   function cameraMoved() {
     if (!useWorkers || disposed) return;
     movingUntil = performance.now() + 180;
@@ -902,9 +907,10 @@ export function createTileBuilder({manifest = {}, shared = createSharedResources
       // and fabric layers are created in the same order on every run.
       const made = Promise.resolve(job.before?.()).then(async () => {
         if (data.slim || data.source == null) {
-          if (moving()) await pause();
+          const overview = data.slim?.level >= 2 && paceOverview?.();
+          if (overview || moving()) await pause(overview);
           if (job.signal?.aborted || disposed) throw abortError();
-          if (data.slim) return makeParent(data.result, data.slim, shared, job.info, timings, assemble);
+          if (data.slim) return makeParent(data.result, data.slim, shared, job.info, timings, overview ? assembleOverview : assemble);
           return assemble(data.result, job.tile, shared, {info: job.info, timings});
         }
         // Give input a chance between message delivery, parsing and assembly.

@@ -1,7 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import {createTileManager} from '../src/tiles.js';
+import {canReuseUpload, createTileManager} from '../src/tiles.js';
+
+test('only a quick, current overview upload can reuse a settled frame', () => {
+  const record = {entry: {parent: true}, level: 2, wanted: true};
+  assert.equal(canReuseUpload(record, 201, 200, 193, 20), true);
+  assert.equal(canReuseUpload(record, 201, 200, 193, null), false);
+  assert.equal(canReuseUpload(record, 201, 200, 193, 21), false);
+  assert.equal(canReuseUpload(record, 201, 200, 192, 20), false);
+  assert.equal(canReuseUpload(record, 202, 200, 195, 20), false);
+  assert.equal(canReuseUpload({...record, wanted: false}, 201, 200, 193, 20), false);
+  assert.equal(canReuseUpload({...record, level: 1}, 201, 200, 193, 20), false);
+  const leaf = {entry: {}};
+  assert.equal(canReuseUpload(leaf, 201, 200, 180, null), true);
+  assert.equal(canReuseUpload(leaf, 202, 200, 180, null), false);
+});
 
 function fixture(options = {}) {
   const tiles = [0, 1].map(column => ({column, row: 0, file: column + '.json', bytes: column ? 300 : 10}));
@@ -170,9 +184,12 @@ test('turning away cancels posted downloads but preserves runtime merges', async
       camera.updateMatrixWorld(true);
       manager.update(camera, target, 1200);
     };
+    assert.equal(manager.parentView(), false);
     point(500);
+    assert.equal(manager.parentView(), true);
     assert.equal(active.aborted, false);
     point(-2500);
+    assert.equal(manager.parentView(), false);
     assert.equal(active.aborted, baked);
     finish({group: new THREE.Group()});
     await new Promise(resolve => setImmediate(resolve));
@@ -195,6 +212,7 @@ test('a known destination prioritizes six nearby blocks without changing the dis
     const {manager} = fixture({manifest, ...options});
     manager.update(camera, target, 100, goal);
     await manager.ready();
+    assert.equal(manager.parentView(), false);
     assert.deepEqual(manager.wanted().map(record => record.key), ['0,0']);
     const priority = [...manager.records.values()].filter(record => manager.uploadPriority(record) < 0);
     assert.equal(priority.length, expected);

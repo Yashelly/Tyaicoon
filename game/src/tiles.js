@@ -1569,6 +1569,9 @@ export function createTileManager(options) {
   return {
     frame,
     records,
+    parentView() {
+      return !landing.length && wantedKeys.length > 0 && wantedKeys.every(key => records.get(key).entry.parent);
+    },
     uploadPriority(record) {
       const at = landing.indexOf(record.key);
       if (at >= 0) return at - landing.length;
@@ -1968,6 +1971,15 @@ class TileRoot extends THREE.Group {
   }
 }
 
+// A fast upload can reuse a grant for two milliseconds. Large overview
+// tiles also wait for the end of the camera's 180 ms motion window and
+// give up the grant when the frame is already late (see sharedUploads).
+export function canReuseUpload(record, now, grant, frameTime, lastMove) {
+  if (now - grant >= 2) return false;
+  if (!record.entry.parent) return true;
+  return record.level >= 2 && record.wanted && lastMove !== null && grant - lastMove >= 180 && now - frameTime < 9;
+}
+
 // onLimited (createTileManager), workers (pool size; 0 builds inline).
 export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingBytes, idleUnloadMs, graceMs, unloadFactor, maxParentLevel, maxParentBuilds, maxHeavyBuilds, maxReachLeaves, reachManaged, heavyBuildBytes, startAllowanceBytes, ceilingMode, minShowMs, releaseStandIns, countFirstWave, ownCostParents, parentCost, prefetchHeldParents, keepPostedMerges, keepRecentSelections, panRelease, rawCacheBytes, recycleParentWorkers = false, recycleEvery = 0, onLimited, onEvent, workers, ordered = false}) {
   const frame = sceneFrame(manifest);
@@ -1979,7 +1991,13 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
   let model = null;
   const shared = createSharedResources(manifest);
   const pacing = motionFrames();
+  const desktopPacing = !ordered && workers == null && (ceilingBytes ?? Infinity) === Infinity && !manifest.wrapped;
+  // Only a desktop camera change starts overview pacing. Preserve the
+  // opening, ordered captures and memory-limited viewers.
+  let lastMove = null;
+  const paceOverview = () => lastMove !== null && !globalThis.document?.hidden && manager.parentView();
   const builder = createTileBuilder({manifest, shared, recycleParentWorkers, recycleEvery, assemblyFrame: pacing.request,
+    paceOverview,
     ...(workers == null ? {} : {workers})});
   let render = () => {};
   const advertising = createOutdoorAdvertising({project: frame.project, render: () => render()});
@@ -2025,20 +2043,18 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
     let previousFrame = null;
     let waitMs = 0, slices = 0, grant = 0, extra = 0;
     const nextFrame = async (upload = false) => {
-      // Reuse a fast foreground grant within two milliseconds. A slow
-      // transfer, distant tile or phone always goes back through the queue.
-      if (upload && extra > 0 && performance.now() - grant < 2) {
+      const started = performance.now();
+      if (upload && extra > 0 && canReuseUpload(record, started, grant, previousFrame, lastMove)) {
         extra--;
         return live();
       }
-      const started = performance.now();
       previousFrame = uploads
         ? await uploads(previousFrame, live, () => manager.uploadPriority(record))
         : await frameDone(previousFrame);
       grant = performance.now();
       const priority = uploads && (ceilingBytes ?? Infinity) === Infinity && !record.entry.parent
         ? manager.uploadPriority(record) : Infinity;
-      extra = priority < 0 || (record.wanted && priority < 8) || (record.wanted && opening) ? 3 : 0;
+      extra = priority < 0 || (record.wanted && (priority < 8 || opening || (record.entry.parent && paceOverview()))) ? 3 : 0;
       waitMs += grant - started;
       slices++;
       return live();
@@ -2167,9 +2183,9 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
       // Also re-run while over budget or a tile is due for release: tiles leave their eviction grace period
       // without the camera moving.
       const now = performance.now();
-      if (lastProjection !== null && key !== lastProjection && !ordered && workers == null &&
-          (ceilingBytes ?? Infinity) === Infinity && !manifest.wrapped) {
+      if (lastProjection !== null && key !== lastProjection && desktopPacing) {
         builder.cameraMoved();
+        lastMove = now;
         pacing.cameraMoved(now);
       }
       if (key !== lastProjection || goal !== lastGoal || manager.releaseDue() || ((manager.overBudget() || manager.heldBack()) && now - lastUpdate > 1000)) {
