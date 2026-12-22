@@ -1022,6 +1022,8 @@ export function createTileBuilder({manifest = {}, shared = createSharedResources
     // Start-up (docs/MUNICIPAL.md R8): parent inputs wait until `promise` settles (the base layer download), and
     // a promise for when the near leaves and those holds have downloaded (resolved at once without prefetching).
     holdPrefetch(promise) { prefetcher?.hold(promise); },
+    // Totals of the download worker's requests, for the start-up report (startup.js); null without workers.
+    downloadReport: () => fetchBody?.report() ?? Promise.resolve(null),
     prefetchGate: () => prefetcher ? prefetcher.gate() : Promise.resolve(),
     // Promise of a prefetched body (ArrayBuffer) not claimed by a parent job, or null.
     adoptPrefetched: url => prefetcher?.adopt(url) ?? null,

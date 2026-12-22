@@ -250,6 +250,12 @@ export function workerFetch(createWorker) {
       ensure().postMessage({id, url});
     });
   }
+  // What the worker downloaded so far (startup.js downloadTotals), or null when it never started.
+  fetchBody.report = () => worker ? new Promise((resolve, reject) => {
+    const id = nextId++;
+    pending.set(id, {resolve, reject});
+    worker.postMessage({id, report: true});
+  }) : Promise.resolve(null);
   fetchBody.dispose = () => {
     fail(Object.assign(new Error('Prefetch cancelled'), {name: 'AbortError'}));
     worker?.terminate();

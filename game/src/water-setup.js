@@ -11,7 +11,7 @@
 import * as THREE from 'three';
 import {installFountains, remeasureOnBase} from './fountains.js';
 import {installWater, installWaterSliced} from './hydrography.js';
-import {flags as perfFlags} from './perf.js';
+import {flags as perfFlags, mark} from './perf.js';
 import {pauseFrame} from './tile-build.js';
 import {warmObjects} from './warmup.js';
 
@@ -73,6 +73,7 @@ export function setupWater({data, model, scene, streaming, base, render, summer,
       state.water = built;
       placeFountains();
       performance.measure?.('water and fountains', {start: started, end: performance.now()});
+      mark('water-built');
       warmObjects(scene);
       render();
     }) : null;
@@ -83,6 +84,7 @@ export function setupWater({data, model, scene, streaming, base, render, summer,
   function installNow() {
     state.water = installWater(hydro,model,scene,datum,summer,perfFlags.shots);
     placeFountains();
+    mark('water-built');
   }
   return state;
 }
