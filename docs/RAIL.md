@@ -192,3 +192,42 @@ overpass. Inspect `window.__viewer.camera.crossings()` and
 `window.__viewer.camera.crossingTraffic()` for visible reservations,
 people, paths and cars. Exercise the fictional regressions with
 `node --test tests/level-*.test.js` in the game directory.
+
+## Non-boarding demos
+
+When evidence covers a route but leaves timetable or dispatch details open,
+use a separate opt-in replay. Retain the source, date, missing information
+and stock assumptions in the city. Where route accounts disagree, use only
+the shared section. Review every bridge, turnout and path. Choose road-free
+segments because demo trains do not reserve level crossings.
+
+Add optional fields to the rail network input before compilation. This
+fictional example assumes a dated passenger service on the same day and
+an existing eastbound track with at least 21 vertices.
+
+```json
+{
+  "demonstrations": [{
+    "id": "port-demo", "label": "Container freight", "kind": "freight",
+    "route": "West Junction → Port", "line": "eastbound", "end": 20,
+    "cars": 10, "date": "2026-10-12", "start": "12:04:00", "duration": 480
+  }]
+}
+```
+
+The train travels from the first vertex through the inclusive zero-based
+`end`. Keep both ends inside the section. Use a unique ID, a local clock
+window within the day and 1–24 trailing vehicles of kind `freight` or
+`sleeper`. Optional `highViewAfter` (0–1) raises the follow camera over
+the next four percent of the run. Optional network `decks` entries have
+two `ends` (existing WGS84 track vertices) and a `lift` in metres (0–10).
+Review both directions on the resulting grade and 50 m transitions. The
+correction applies within 14 m of the span axis, including parallel rails.
+
+Compile and preview as above. Test `&ride=port-demo`, **Trackside**,
+**Follow**, **Full train**, **Replay** and **Exit**. Inspect
+`window.__viewer.camera.railway()?.demo`. Sample each run against the day's
+passenger occupancy before accepting its window. Use `prepareDemo` and
+`demoState` from `game/src/rail-demo.js` for repeatable geometry and timing.
+The compiler validates structure and length. The city owns clearance checks.
+Run `node --test tests/rail-{demo,freight,sleeper}.test.js` from the game.

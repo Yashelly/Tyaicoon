@@ -54,3 +54,18 @@ body.postcard-active .rail-board { display: none; }
 .rail-row[hidden] { display: none; }
 .rail-row.is-active { box-shadow: inset 2px 0 #83d6be; background: #315d6080; }
 .rail-row.is-active .rail-watch { padding-left: 5px; }
+
+.rail-extras { border-top: 1px solid #ffffff24; padding-top: 9px; margin-top: 10px; }
+.rail-demo { padding: 12px 14px; min-width: min(250px, calc(100vw - 64px)); }
+.rail-demo small, .rail-extras small { margin: 3px 0 7px; font-size: 12px; }
+.rail-demo div { display: flex; gap: 5px; }
+.rail-demo button, .rail-extras button {
+  padding: 7px 9px; border-radius: 6px; background: #315d60; font-size: 13px;
+}
+.rail-extras button + button { margin-left: 6px; }
+.rail-demo button:last-child { background: transparent; margin-left: auto; color: #ffd090; }
+.rail-demo div { flex-wrap: wrap; }
+@media (max-width: 430px) {
+  .rail-demo { padding: 10px; }
+  .rail-demo button { padding: 7px 6px; font-size: 12px; }
+}

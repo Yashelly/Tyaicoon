@@ -2,11 +2,12 @@
 import {stationState, stationTrack, platformTrack, timetable} from './rail-service.js';
 import {prepareJourneys, journeyState, rideCamera} from './rail-journey.js';
 export {createLevelCrossings} from './level-layer.js';
-export {expandRailNetwork} from './rail-journey.js';
+export {expandRailNetwork, railGrade} from './rail-journey.js';
 import {createRailDmu} from './rail-dmu.js';
 import {createRailTrain} from './rail-train.js';
 import {createRailPeople} from './rail-people.js';
 import {createRailPlatform} from './rail-platform.js';
+import {createRailDemos} from './rail-demo.js';
 import './rail-station.css';
 
 function hhmm(t) {
@@ -17,7 +18,7 @@ const publishedArrival = call => call.kind === 'terminal' || (!call.kind && call
 const publishedTime = call => publishedArrival(call) ? call.arrival : call.departure;
 const visibleCalls = station => station.calls.filter(c => !c.pass).sort((a,b) => publishedTime(a) - publishedTime(b));
 
-function board(watch, focus, follow, rideJourney, findJourney) {
+function board(watch, focus, follow, rideJourney, findJourney, demos, playDemo) {
   const panel = document.createElement('section');
   panel.className = 'rail-board';
   panel.setAttribute('aria-label', 'Railway station');
@@ -64,6 +65,21 @@ function board(watch, focus, follow, rideJourney, findJourney) {
   panel.onkeydown = event => {
     if (event.key === 'Escape') { expand(false); button.focus(); event.stopPropagation(); }
   };
+  if (demos?.runs.length) {
+    const row=document.createElement('div');
+    row.className='rail-extras';
+    const title=document.createElement('small');
+    title.textContent='Train demos · illustrative times';
+    row.append(title);
+    for (const run of demos.runs) {
+      const launch=document.createElement('button');
+      launch.textContent=run.label;
+      launch.title=run.route;
+      launch.onclick=()=>{ expand(false); playDemo(run); };
+      row.append(launch);
+    }
+    sheet.append(row);
+  }
   document.body.append(panel);
   function paint(station, state, time, matches, visible, following, states = []) {
     panel.hidden = !station;
@@ -156,7 +172,7 @@ export function nearbyJourneys(candidates, target, limit, radius, followed, watc
     .slice(0, limit);
 }
 
-export function createRailLayer({profiles, journeys = [], scene, model, clock, controls, phone, showBoard, reducedMotion, night}) {
+export function createRailLayer({profiles, network, journeys = [], scene, model, clock, controls, phone, showBoard, reducedMotion, night}) {
   const stations = profiles.map(profile => {
     const track = stationTrack(profile, model);
     return {profile, track, centre:track.pose(0), calls:timetable(profile)};
@@ -221,9 +237,16 @@ export function createRailLayer({profiles, journeys = [], scene, model, clock, c
     followTime = start;
     lastSecond = null;
   }
-  const ui = showBoard ? board(watch, focus, follow, rideJourney, findJourney) : null;
+  const demos=network?.demonstrations?.length ?
+    createRailDemos({network,model,scene,clock,controls,showBoard,reducedMotion,night}) : null;
+  function playDemo(run) {
+    cancelFollow();
+    demos.play(run);
+    ui?.paint(null);
+  }
+  const ui = showBoard ? board(watch, focus, follow, rideJourney, findJourney, demos, playDemo) : null;
   function pick(ray, distance = Infinity, featureId) {
-    if (!ui || !current) return false;
+    if (!ui || !current || demos?.active) return false;
     const roots = resources.map(r => r.platform.group);
     const addTrain = t => {
       if (!t?.group.visible) return;
@@ -259,8 +282,9 @@ export function createRailLayer({profiles, journeys = [], scene, model, clock, c
     return createRailPlatform({scene,profile:current.profile,pose:track.pose,phone});
   }
   function tick(camera) {
+    const demoChanged=demos?.tick(camera);
     const time = clock.localSeconds(), date = clock.serviceDate();
-    let changed = false;
+    let changed = Boolean(demoChanged);
     const candidates = [];
     for (const trip of trips) {
       if (trip.date !== date) continue;
@@ -403,7 +427,7 @@ export function createRailLayer({profiles, journeys = [], scene, model, clock, c
       controls.flyTo({target:{x:p.x,y:p.y+1.6,z:p.z},distance:phone ? 46 : 36}, {instant:true});
     }
     if (lastSecond !== Math.floor(time) || lastDate !== date || changed || snapshot?.following !== following) {
-      ui?.paint(current, status, time, date === profile.date, trains.length > 0, following, states);
+      if (!demos?.active) ui?.paint(current, status, time, date === profile.date, trains.length > 0, following, states);
       lastSecond = Math.floor(time);
     }
     lastDate = date;
@@ -411,12 +435,16 @@ export function createRailLayer({profiles, journeys = [], scene, model, clock, c
       calls:calls.length,journey:primary ? journeyStats(primary.state) : null};
     return Boolean(changed || trains.length || (detail && states.length));
   }
-  return {trips, tick, pick, get tracking() { return following; }, ride(number) {
+  return {trips, tick, pick, get tracking() { return following || demos?.tracking; }, ride(number) {
+    const demo=demos?.runs.find(r=>r.id===number);
+    if (demo) { playDemo(demo); return true; }
     const journey = trips.find(j => j.number === String(number));
     if (!journey) return false;
+    demos?.stop();
     rideJourney(journey);
     return true;
-  }, stats:()=>snapshot, dispose() {
+  }, stats:()=>demos?.active ? {...snapshot,demo:demos.stats()} : snapshot, dispose() {
+    demos?.dispose();
     controls.removeEventListener('input', cancelFollow);
     cancelFollow();
     clearStation();

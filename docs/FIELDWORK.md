@@ -181,3 +181,7 @@ rail and road vertices, approach directions, barriers and separate footways.
 Group multiple tracks at the same road. Exclude grade-separated ways and
 check the adjacent running line against imagery or mapped nodes. Record
 unknown protection, route coverage, measurement date and access restrictions.
+
+For [non-boarding trains](RAIL.md#non-boarding-demos), distinguish the
+operator's service days, physical alignment, dispatch path and observed
+times. Record gaps and inspect crossings before choosing a replay window.

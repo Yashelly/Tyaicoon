@@ -287,3 +287,7 @@ On a [configured rail corridor](../docs/RAIL.md#road-level-crossings),
 centre a road crossing and select **Watch train** for a dated replay.
 Inspect warning lights, arm clearance, cars and pedestrians on both sides.
 Use **Replay** while the crossing is closed to restart the approach.
+
+For a configured [non-boarding ride](../docs/RAIL.md#non-boarding-demos),
+open **Train demos** in the station sheet. **Trackside** watches a pass at
+1×. **Follow** resumes the ride and **Exit** restores the original view.

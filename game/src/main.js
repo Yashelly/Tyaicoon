@@ -1180,14 +1180,16 @@ async function loadViewer(data, baseUrl) {
   let rail = null, railCorridor = null, levelCrossings = null;
   const stationProfiles = data.rail_stations ?? (data.rail_station ? [data.rail_station] : []);
   if (clock && stationProfiles.length) {
-    const {createRailLayer, expandRailNetwork, createLevelCrossings} = await import('./rail-station.js');
+    const {createRailLayer, expandRailNetwork, createLevelCrossings, railGrade} = await import('./rail-station.js');
     const network = data.rail_network;
-    const {journeys, tracks} = expandRailNetwork(network, stationProfiles, model);
+    const railModel = railGrade(model, network?.decks);
+    const {journeys, tracks} = expandRailNetwork(network, stationProfiles, railModel);
+    for (const line of new Set((network?.demonstrations ?? []).map(d=>d.line))) tracks.push(network.tracks[line]);
     if (journeys.length) {
       const {createJourneyRails} = await import('./rail-corridor.js');
-      railCorridor = createJourneyRails({scene, model, tracks, gaugeMm:network.gaugeMm});
+      railCorridor = createJourneyRails({scene, model:railModel, tracks, gaugeMm:network.gaugeMm});
     }
-    rail = createRailLayer({profiles:stationProfiles, journeys, scene, model, clock, controls, phone:profile.leanTiles,
+    rail = createRailLayer({profiles:stationProfiles, network, journeys, scene, model:railModel, clock, controls, phone:profile.leanTiles,
       night:() => THREE.MathUtils.clamp(1 - hemisphere.intensity / 2.12, 0, 1),
       showBoard:params.get('hud') !== '0', reducedMotion});
     if (network?.crossings?.length) levelCrossings = createLevelCrossings({

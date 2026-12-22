@@ -94,3 +94,26 @@ class RailNetworkTest(unittest.TestCase):
         station["tracks"] = [0, 3]
         with self.assertRaises(ValueError):
             compile_network(self.network)
+
+    def test_demonstrations_cannot_change_public_calls_or_leave_the_map(self):
+        day = self.network["stations"][0]["date"]
+        demo = dict(id="port-demo", label="Container freight", route="Quay to Dock",
+                    kind="freight", date=day, start="14:00:00", duration=80,
+                    cars=5, line="quay", end=2)
+        original = compile_network(self.network)
+        self.network["demonstrations"] = [demo]
+        updated = compile_network(self.network)
+        self.assertEqual(original["rail_stations"], updated["rail_stations"])
+        self.assertEqual(original["rail_network"]["journeys"], updated["rail_network"]["journeys"])
+        for field, value in (("id", self.network["services"][0]["number"]), ("kind", "other"),
+                             ("line", "unknown"), ("start", "23:59:55"), ("cars", 0),
+                             ("cars", 25), ("duration", 0), ("end", 3), ("date", "1998-01-01")):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                compile_network({**self.network, "demonstrations": [{**demo, field: value}]})
+        with self.assertRaises(ValueError):
+            compile_network({**self.network, "demonstrations": [demo, demo]})
+
+        with self.assertRaises(ValueError):
+            compile_network({**self.network, "demonstrations": [{**demo, "cars": 24, "end": 1}]})
+        with self.assertRaises(ValueError):
+            compile_network({**self.network, "decks": [{"ends": [[0, 0], [1, 1]], "lift": 1}]})

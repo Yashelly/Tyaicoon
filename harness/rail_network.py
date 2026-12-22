@@ -142,6 +142,43 @@ def compile_network(spec):
     if by_call:
         raise ValueError(f"Unpaired station call {next(iter(by_call))}")
     network = {"version": 1, "gaugeMm": spec["gaugeMm"], "tracks": tracks, "journeys": journeys}
+    if "decks" in spec:
+        if not isinstance(spec["decks"], list):
+            raise ValueError("Invalid rail decks")
+        for deck in spec["decks"]:
+            ends = deck.get("ends") if isinstance(deck, dict) else None
+            if (not isinstance(ends, list) or len(ends) != 2 or not all(map(_coordinate, ends))
+                    or ends[0] == ends[1] or not any(all(p in path for p in ends) for path in tracks.values())
+                    or type(deck.get("lift")) not in (int, float) or not 0 <= deck["lift"] <= 10):
+                raise ValueError("Invalid railway deck endpoints or lift")
+        network["decks"] = spec["decks"]
+    if "demonstrations" in spec:
+        demos = spec["demonstrations"]
+        if not isinstance(demos, list):
+            raise ValueError("Expected a list of railway demonstrations")
+        names = {str(number) for _, number in used}
+        for demo in demos:
+            if not isinstance(demo, dict) or not all(isinstance(demo.get(k), str) and demo[k].strip()
+                    for k in ("id", "label", "route", "date", "line", "start", "kind")):
+                raise ValueError("Missing railway demonstration fields")
+            key = demo["id"]
+            if (key in names or demo["kind"] not in ("freight", "sleeper")
+                    or demo["date"] not in {d for d, _ in used}
+                    or type(demo.get("cars")) is not int or not 1 <= demo["cars"] <= 24
+                    or type(demo.get("duration")) is not int or demo["duration"] < 1
+                    or _seconds(demo["start"]) + demo["duration"] >= 86400
+                    or type(demo.get("highViewAfter", 0)) not in (int, float)
+                    or not 0 <= demo.get("highViewAfter", 0) <= 1
+                    or type(demo.get("end")) is not int
+                    or not 1 <= demo["end"] < len(tracks.get(demo["line"], []))):
+                raise ValueError(f"Invalid railway demonstration {key}")
+            excerpt = tracks[demo["line"]][:demo["end"] + 1]
+            metres = sum(math.hypot((x-u)*math.cos(math.radians((y+v)/2)), y-v)*111132
+                         for (x,y), (u,v) in zip(excerpt, excerpt[1:]))
+            if metres <= 20 + demo["cars"] * (20.45 if demo["kind"] == "freight" else 24.45):
+                raise ValueError(f"Demonstration track too short for {key}")
+            names.add(key)
+        network["demonstrations"] = demos
     if "crossings" in spec:
         network["crossings"] = spec["crossings"]
     return {"rail_stations": list(stations.values()), "rail_network": network}

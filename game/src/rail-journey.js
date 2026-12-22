@@ -205,3 +205,26 @@ export function expandRailNetwork(network, profiles, model) {
   });
   return {journeys,tracks:[...variants.values()].map(v => v.points)};
 }
+
+// Mapped rail bridges may have a separate atlas deck above the ground.
+// Apply one grade to rails, bogies and train cameras, including smooth approaches.
+export function railGrade(model, decks) {
+  if (!decks?.length) return model;
+  const spans=decks.map(({ends,lift})=>{
+    const [[x,z],[u,v]]=ends.map(point=>model.project(point));
+    const length=Math.hypot(u-x,v-z);
+    return {x,z,u,v,length,lift,dx:(u-x)/length,dz:(v-z)/length};
+  });
+  return {project:model.project,unproject:model.unproject,elevation(x,z) {
+    const ground=model.elevation(x,z);
+    for (const s of spans) {
+      const along=(x-s.x)*s.dx+(z-s.z)*s.dz;
+      if (along < -50 || along > s.length+50 || Math.abs((x-s.x)*s.dz-(z-s.z)*s.dx)>14) continue;
+      const weight=1-Math.max(0,-along,along-s.length)/50;
+      const a=model.elevation(s.x,s.z), b=model.elevation(s.u,s.v);
+      const grade=a+(b-a)*clamp(along/s.length,0,1);
+      return ground+(Math.max(0,grade-ground)+s.lift)*weight*weight*(3-2*weight);
+    }
+    return ground;
+  }};
+}
