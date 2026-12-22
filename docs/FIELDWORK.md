@@ -71,6 +71,36 @@ Follow the [water guide](WATER.md) before placing buildings and bridges. Check b
 
 ## 3. Decide what makes the place recognisable
 
+For flat roofs, can you distinguish repeated equipment from paint, glare and shadows?
+Check an aligned, dated overhead image and review both a top view and the usual camera angle.
+If the evidence supports only a layout, use [estimated footprints](SCENES.md) in
+`fabric.roof_fixtures`. Keep the source in the inspection record and leave uncertain roofs alone.
+For panel blocks, check the top of each rectangular unit against nearby unobstructed roof
+samples. If a cast shadow confirms a raised unit and the lid itself resembles the roof,
+record its zero-based index in `fabric.roof_muted_lids`. Exclude shadows from colour samples
+and recheck the indices whenever the fixture order changes.
+If separate round covers are visible, record their centres and estimated diameters in
+`fabric.roof_caps`. Check their scale against the image resolution and their clearance from
+the other equipment. An overhead view alone cannot establish the height, material or function.
+
+Can you distinguish a larger stairwell housing from a row of smaller covers? Compare its long
+outline with the positions of the stair windows and check a second angle if available. On a
+panel block with a verified fixture layout, record a separate estimate in
+[`fabric.roof_housings`](SCENES.md#district-features). Include the roof lip in the dimensions
+and check clearance from parapets and fittings. Leave the housing out if its outline is unclear.
+
+For repeated apartment plans, compare both long faces from the street. Check recesses, stair
+windows and doors against the footprint before using the same entrance rule elsewhere.
+Does each stair open on the side you expect? A roof enclosure can extend towards the opposite
+wall. Check mapped entrance nodes, paths and street views. Supply
+[`fabric.panel_entrances` or `fabric.apartment_entrances`](SCENES.md#district-features)
+for the relevant facade family with evidence for each position. Label estimates from
+footpaths or gaps in lawns as estimates. A driveway alone may serve both sides of a block.
+These positions replace all automatic doors. Check long blocks for missing stairs and
+record incomplete coverage, especially when only one entrance appears on the map.
+When a host generates approximate rooftop units, label the layout as synthetic in the inspection
+record. Keep the references and exact outlines of reviewed roofs separate.
+
 ```sh
 ./city survey ../study/area.json --out ../study/survey
 ./city municipal discover survey "market" --builds ../study
@@ -80,6 +110,7 @@ For citywide work use `--map ../study/region.osm.pbf --boundary ../study/city.ge
 
 - **Architecture.** Search the heritage register, local architecture guides, open-house programmes, architects' project pages, worship communities, universities, malls, towers, markets, stations and stadiums. Cross-check names, entrances and footprint geometry. Record independently significant buildings even when absent from the map. Survey ranking reflects available signals. Balance the review across districts and construction eras.
 - **Treatment.** Choose ordinary fabric for repeated background buildings, a local family for a recognisable pattern or a dedicated model for a landmark. Record the reason. Keep the main roof pitch, ridge, hips, dormers, courtyard, tower silhouette, attached wings, façade rhythm and neighbour spacing readable. The [recipe catalogue](BUILD.md#choose-the-builders-for-your-place) starts from mapped footprints.
+- **Panel housing.** Compare dated views of both long faces and the short ends. Check whether balconies project from the wall, sit in a loggia or have been enclosed. On a tower, locate the escape stair and check for open landings or a perforated screen. Record concrete relief patterns and any later insulation separately. Enclosed balconies alone do not establish that the whole facade was renovated. Use the [panel families](BUILD.md#ordinary-buildings) only where local evidence supports them. A panel wall alone cannot identify a building series.
 - **Ordinary buildings.** Before writing fabric rules, learn which building types the city has, when each was built and how they sit on the block. Walk a street from the centre outwards and photograph a sample of ordinary buildings. For each type note the wall material, roof shape, height and storeys, how many sides touch a neighbour, whether it surrounds a court, and which streets or zones it occupies. Look for a building-age register or a planning survey that dates whole areas, and check whether the map carries `start_date`, wall and roof tags. Sort the findings into three lists: what the data maps, local patterns you checked on the ground or in a study, and your estimates. Turn a pattern into a [rule](BUILD.md#ordinary-buildings) only when it can be written with facts the scene has (type, use, age, size, form, zone) and give each rule its evidence. Run `./city fabric-review` and treat every building a fallback decided as an open question. Note which streets stay generic. Where a register, a survey or street imagery (a photograph read by a person or a classifier, such as an open Panoramax sequence) gives a wall material, a construction year or a renovated state for a building, write it as a record of a [building facts file](BUILD.md#building-facts) with the status it deserves: `Observed` for what you saw or what a register states, `Estimated` for what you inferred from imagery or a proxy such as an energy label. A supplied fact beats a guess by form and height, but never beats a mapped fact of better status.
 - **Public art.** Check points against an artist's catalogue, commission record or plaque and a dated view. Distinguish an independent work, a wall plaque, a bridge attachment and a piece integrated into a building. Use `monuments: []` to inventory supported mapped points in the district, then supply reviewed entries in `monuments_file`. The [compiler](../harness/monuments.py) checks the target, view, evidence and any wall support. Keep unresolved points visible in the study.
 - **Schools and campuses.** Compare mapped sites with education registers. Keep kindergartens, schools and higher education distinct. Reconcile sites with teaching buildings, retain wings, annexes, sports courts and internal courtyards, then inspect one representative per family.
