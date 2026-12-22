@@ -97,8 +97,8 @@ def link_flows(network, links, segments, weekday):
         metres = sum(l["lengthM"] for l in served)
         if not served or 2 * metres <= sum(l["lengthM"] for l in lanes):
             continue
-        # Lanes side by side share the road: the flow is that of the whole direction.
-        road = sum(l["lengthM"] for l in served if not l["order"]) or metres
+        # Lanes side by side share the road: the flow is that of the whole direction. The first may be for buses.
+        road = sum({(l["from"], l["to"]): l["lengthM"] for l in served}.values())
         total = [0.0] * 24
         for l in served:
             key = l["site"]

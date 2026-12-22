@@ -101,11 +101,12 @@ export function* buildTrafficLanes(features,project,settings,bindDensity,joins,b
     if(!dirs?.some(Boolean)) continue;
     const raw=f.geometry.coordinates, points=raw.map(xy=>project(xy));
     const count=Math.max(1,p.lanes || (dirs.every(Boolean)?2:1));
+    const both=dirs.every(Boolean), sharing=[0,0];
+    // A one-lane two-way road takes both directions with a narrow passing offset.
+    const directionsOf=i=>p.transitLanes?.includes(i) ? [] : both && count===1 ? [0,1] : [both ? Number(i<count/2) : Number(!dirs[0])];
+    for(let i=0;i<count;i++)for(const reverse of directionsOf(i))sharing[reverse]++;
     for(let i=0;i<count;i++) {
-      if(p.transitLanes?.includes(i)) continue;
-      const both=dirs.every(Boolean);
-      // A one-lane two-way road takes both directions with a narrow passing offset.
-      const directions=both && count===1 ? [0,1] : [both ? Number(i<count/2) : Number(!dirs[0])];
+      const directions=directionsOf(i);
       for(const reverse of directions) {
         const path=reverse?[...points].reverse():points;
         const key=f.id+'/'+i+'/'+reverse;
@@ -113,8 +114,8 @@ export function* buildTrafficLanes(features,project,settings,bindDensity,joins,b
           -1.45*Object.values(p.cycleway??{}).filter(v=>v==='lane').length)*(reverse?-1:1);
         const speed=parseFloat(p[reverse?'maxspeed:backward':'maxspeed:forward']??p.maxspeed);
         const site=bindAccess?.(f.id,reverse);
-        // The lanes of one direction share the flow of the road.
-        const access=site && {...site,lanes:directions.length===2 || !both ? count : reverse ? Math.ceil(count/2) : Math.floor(count/2)};
+        // The lanes open to cars in one direction share the flow of the road.
+        const access=site && {...site,lanes:sharing[reverse]};
         const edge={key,kind,speed:access ? access.speed/3.6 : Math.min(roads[kind][0],speed>0?speed:Infinity)/3.6,
           load:access ? 0 : roads[kind][1],demand,access,parts:[],start:path[0],end:path.at(-1)};
         for(let j=1;j<path.length;j++){

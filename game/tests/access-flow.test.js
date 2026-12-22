@@ -106,3 +106,52 @@ test('a lane that leads only to a site holds the cars of the site, and others pa
   assert.deepEqual(options({travel: 0, tripMetres: 500}), ['s12']);
   assert.deepEqual(options({travel: 0, tripMetres: 500, turnIn: {site: demand.sites.get('fork'), leadsIn: demand.leadsIn}}), ['turning']);
 });
+
+test('a lane open at the edge lets in only the cars of the site it leads to', () => {
+  // The street is open at both ends; a lane beside it may only turn into `fork`, and has nothing before it.
+  const network = () => {
+    const raw = structuredClone(fixture.network), get = id => raw.lanes.find(l => l.id === id);
+    raw.lanes.push({...get('s12'), id: 'turning', order: 1, offsetM: 3.5}, {...get('s45'), id: 's56', from: 5, to: 22, coordinates: [get('s45').coordinates[1], [10.005, 0]]});
+    raw.movements = raw.movements.filter(m => m.from !== 's12' || m.to === 's23');
+    raw.movements.push({from: 'turning', to: 'fork2-6', turn: 'left'}, {from: 's45', to: 's56', turn: 'through'});
+    return raw;
+  };
+  const from = (raw, limits, start, seconds) => {
+    const sim = state(raw, null, null, {limits}), {drivers} = sim, at = new Map(), turned = new Set();
+    sim.attachService({version: 1, date: MONDAY, trips: [], stops: {}, shapes: {}, patterns: []}, []);
+    if (limits.carBubble) sim.setBubble([9.9995, 0]);
+    drivers.seekTo(start);
+    for (let t = start + .5; t <= start + seconds; t += .5) {
+      drivers.stepToward(t, Infinity);
+      for (const c of sim.carsAt(drivers.tick)) { if (at.get(c.id) === 'turning' && c.lane === 'fork2-6') turned.add(c.id); at.set(c.id, c.lane); }
+    }
+    return {turned: turned.size, ...drivers.bubbleStats.access};
+  };
+  const bubble = {carBubble: true, transitFollow: true, carBubbleRadiusM: 600};
+  // The same lane at the edge of the camera bubble: the street before it is outside.
+  const further = network(), first = further.lanes.find(l => l.id === 's12'), x = 9.99;
+  further.lanes.push({...first, id: 'before', from: 30, to: 1, coordinates: [[x, 0], first.coordinates[0]], lengthM: 1113});
+  further.movements.push({from: 'before', to: 's12', turn: 'through'}, {from: 'before', to: 'turning', turn: 'through'});
+  for (const [name, raw, limits] of [['network', network(), {}], ['network in a bubble', network(), bubble], ['bubble', further, bubble]]) {
+    const night = from(raw, limits, 23 * 3600, 3600);
+    assert.deepEqual([night.arrivalsDue, night.arrived, night.turned], [0, 0, 0], name + ', nobody expected');
+    const day = from(raw, limits, EIGHT, 1200);
+    assert.ok(day.turned > 0 && day.arrived <= day.arrivalsDue + 3, `${name}: ${JSON.stringify(day)}`);
+  }
+});
+
+test('a bus lane takes no share of the cars of an access road', () => {
+  const at = EIGHT, cars = (access, properties) => trafficLanes([road(4, properties)], project, undefined, null, undefined, access)
+    .reduce((sum, p) => sum + p.flow(at), 0);
+  const access = accessRoads(packedFlow(state())), whole = access('osm-way-4-road-0', 0).flow(at), oneWay = {motorDirections: [true, false]};
+  for (const properties of [{lanes: 1}, {lanes: 2}, {lanes: 2, transitLanes: [1]}, {lanes: 3, transitLanes: [0]}])
+    assert.ok(Math.abs(cars(access, {...oneWay, ...properties}) - whole) < 1e-9, JSON.stringify(properties));
+  // In the lane network the bus lane can be the first of the road, with two for cars beside it.
+  const raw = structuredClone(fixture.network), extra = [];
+  for (const l of raw.lanes.filter(l => l.way === 4)) { extra.push({...l, id: l.id + 'b', order: 2}, {...l, id: l.id + 't', transit: true}); l.order = 1; }
+  raw.lanes.push(...extra);
+  const twin = id => [id, id + 'b'], loop = id => raw.lanes.some(l => l.way === 4 && l.id === id);
+  raw.movements = raw.movements.flatMap(m => (loop(m.from) ? twin(m.from) : [m.from]).flatMap((a, i) => (loop(m.to) ? twin(m.to) : [m.to])
+    .filter((b, j) => !loop(m.from) || !loop(m.to) || i === j).map(b => ({...m, from: a, to: b}))));
+  assert.ok(Math.abs(accessRoads(packedFlow(state(raw)))('osm-way-4-road-0', 0).flow(at) - whole) < 1e-6);
+});

@@ -1168,16 +1168,8 @@ export function createDrivers(net,scheduled=()=>[],display=()=>[],options={}) {
     // A terminal can release the last closed feeder between demand samples.
     // Reopen it immediately even when the previous population budget was zero.
     if(standsChanged || t%30===0)desiredPopulation=farDemand()?Math.min(population(demand,t),carCap):cappedPopulation(demand);
-    if(Number.isInteger(t) && cars.length<desiredPopulation)for(const l of bubblePorts){
-      if(cars.length>=desiredPopulation)break;
-      if(bubbleOn && (net.standQueue?.has(l) || l.shared))continue;
-      const demandHere=net.laneDemand?.(l,t)??demand, far=farDemand()?.read(l,t);
-      // Do not feed the saturated table flow straight into an urban queue.
-      // Bound the admission rate to one car per 4 s, or 8 s on bus links.
-      const interval=far?Math.max(l.served?8:4,Math.round(1/Math.max(far.flow,1/3600)))
-        :Math.round(12/clamp((.007+demandHere)*l.load/2,.015,2)/l.demandScale);
-      const phase=Math.floor(fraction(l.id)*interval);
-      if((t+phase)%interval)continue;
+    // Lets a car in at an open end of the simulated streets, unless there is no room.
+    const enterAt=(l,id)=>{
       if(bubbleOn){
         let busy=false;
         // Defer a boundary arrival if there is spillback within about
@@ -1189,17 +1181,37 @@ export function createDrivers(net,scheduled=()=>[],display=()=>[],options={}) {
           dist+=lane.length;
           lane=lane.soleExit ?? lane.next.find(m=>m.turn==='through' && m.lane.privateTraffic && m.lane.order===lane.order)?.lane;
         }
-        if(busy)continue;
+        if(busy)return false;
       }
       const tail=laneTail(l,1.8);
-      if(l.length>12 && (!tail || tail.m-tail.length/2>13) && admit(l,5,12,1.8)){
-        if(bubbleOn && l.served && spatial.active){
-          const p=l.parts[0],x=p.x-p.dz*l.offsetM,z=p.z+p.dx*l.offsetM;
-          if(spatial.intents.nearby({x,z,length:22,width:4}).some(b=>Math.abs((b.x-x)*p.dz-(b.z-z)*p.dx)<3))continue;
-        }
-        const before=cars.length;spawn(l,5,l.id+'@'+t,1.3+2*fraction('entry/'+l.id+'/'+t),bodies,buses,t,spatial);
-        if(bubbleOn)bubbleStats.fed+=cars.length-before;
+      if(!(l.length>12 && (!tail || tail.m-tail.length/2>13) && admit(l,5,12,1.8)))return false;
+      if(bubbleOn && l.served && spatial.active){
+        const p=l.parts[0],x=p.x-p.dz*l.offsetM,z=p.z+p.dx*l.offsetM;
+        if(spatial.intents.nearby({x,z,length:22,width:4}).some(b=>Math.abs((b.x-x)*p.dz-(b.z-z)*p.dx)<3))return false;
       }
+      const before=cars.length;spawn(l,5,id,1.3+2*fraction('entry/'+l.id+'/'+t),bodies,buses,t,spatial);
+      if(bubbleOn)bubbleStats.fed+=cars.length-before;
+      return cars.length>before;
+    };
+    // A lane that leads only to a site lets in the arrivals of the site, and nobody else.
+    if(access && Number.isInteger(t))access.enter(bubblePorts,(l,e)=>{
+      if(cars.length>=carCap || bubbleOn && (net.standQueue?.has(l) || l.shared) || !enterAt(l,e.id))return null;
+      const car=cars.at(-1);
+      car.turnIn=e;car.next=pickMovement(car,l,net);
+      return car;
+    });
+    if(Number.isInteger(t) && cars.length<desiredPopulation)for(const l of bubblePorts){
+      if(cars.length>=desiredPopulation)break;
+      if(l.siteOnly)continue;
+      if(bubbleOn && (net.standQueue?.has(l) || l.shared))continue;
+      const demandHere=net.laneDemand?.(l,t)??demand, far=farDemand()?.read(l,t);
+      // Do not feed the saturated table flow straight into an urban queue.
+      // Bound the admission rate to one car per 4 s, or 8 s on bus links.
+      const interval=far?Math.max(l.served?8:4,Math.round(1/Math.max(far.flow,1/3600)))
+        :Math.round(12/clamp((.007+demandHere)*l.load/2,.015,2)/l.demandScale);
+      const phase=Math.floor(fraction(l.id)*interval);
+      if((t+phase)%interval)continue;
+      enterAt(l,l.id+'@'+t);
     }
     access?.leave((lane,id)=>{
       // On a short drive the car starts at its very end, clear of the junction.

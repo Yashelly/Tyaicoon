@@ -90,10 +90,12 @@ export function packAccessFlow(net){
     let w=ways.get(key);if(!w)ways.set(key,w={metres:0,sites:new Map()});
     w.metres+=lane.length;
     if(!sites.has(lane.site))continue;
-    let s=w.sites.get(lane.site);if(!s)w.sites.set(lane.site,s={metres:0,first:0,arrivals:0,departures:0,hours:0});
+    let s=w.sites.get(lane.site);if(!s)w.sites.set(lane.site,s={metres:0,road:0,pieces:new Set(),arrivals:0,departures:0,hours:0});
     const share=shares.get(lane);
     s.metres+=lane.length;s.hours+=lane.length/lane.speedKph;
-    if(!lane.order)s.first+=lane.length;
+    // Lanes side by side share the road: the flow is that of the whole direction. The first may be for buses.
+    const piece=lane.from+'/'+lane.to;
+    if(!s.pieces.has(piece)){s.pieces.add(piece);s.road+=lane.length;}
     s.arrivals+=(share?.arrivals??0)*lane.length;s.departures+=(share?.departures??0)*lane.length;
   }
   const rows=[];
@@ -101,9 +103,7 @@ export function packAccessFlow(net){
     // A way that is mostly a street stays one.
     const [id,s]=[...w.sites].sort((a,b)=>b[1].metres-a[1].metres)[0]??[];
     if(!s || s.metres*2<=w.metres)continue;
-    // Lanes side by side share the road: the flow is that of the whole direction.
-    const road=s.first||s.metres;
-    rows.push([key,id,s.arrivals/road,s.departures/road,Math.round(s.metres/s.hours*10)/10]);
+    rows.push([key,id,s.arrivals/s.road,s.departures/s.road,Math.round(s.metres/s.hours*10)/10]);
   }
   return {date:net.date,patterns:net.accessSites.defaults.patterns,
     sites:net.accessSites.sites.map(({id,arrivalsByUse})=>({id,arrivalsByUse})),rows};
@@ -221,6 +221,15 @@ export function createAccessDemand(net){
       return true;
     });
   }
+  // Bring in the arrivals that no car took at the open ends that lead only to their site.
+  function enter(ports,admit){
+    if(!arrivals.length)return;
+    const ends=ports.filter(l=>l.siteOnly);
+    if(ends.length)arrivals=arrivals.filter(e=>{
+      if(!ends.some(l=>wayIn(e.site).has(l) && admit(l,e)))return true;
+      stats.turnedIn++;return false;
+    });
+  }
   const leadsIn=(site,lane,next)=>next.site===site.id || wayIn(site).get(next)<(wayIn(site).get(lane) ?? Infinity);
   // Let the due departures out. One that finds no room tries again. A car does not fit on a very short inner end: it
   // starts on the next piece of the site then.
@@ -231,7 +240,7 @@ export function createAccessDemand(net){
       return true;
     });
   }
-  return {sites,flow,headway,inbound,setActive,due,turnIn,leadsIn,leave,stats,
+  return {sites,flow,headway,inbound,setActive,due,turnIn,enter,leadsIn,leave,stats,
     arrive(){stats.arrived++;},
     reset(){arrivals=[];departures=[];},
     snapshot:()=>({arrivals:[...arrivals],departures:[...departures]}),

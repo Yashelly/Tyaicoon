@@ -33,6 +33,24 @@ class SharedShares(unittest.TestCase):
         shares = lane_shares(fixture["network"])
         self.assertEqual({k: [round(x, 6) for x in v] for k, v in shares.items()}, fixture["shares"])
 
+    def test_lanes_side_by_side_share_the_road_also_beside_a_bus_lane(self):
+        network = json.loads((FIXTURES / "access-shares.json").read_text())["network"]
+        drive = [l for l in network["lanes"] if l["way"] == 4]
+        ends = [n for l in drive for n in (l["from"], l["to"])]
+        links, segments = [dict(segment=0, reverse=False)], [dict(way=4, nodes=ends)]
+        single = link_flows(network, links, segments, 0)[0]
+        self.assertGreater(single[8], 0)
+        for l in drive:
+            l["order"] = 1
+        network["lanes"] += [dict(l, id=l["id"] + "b", order=2) for l in drive]
+        network["lanes"] += [dict(l, id=l["id"] + "t", order=0, transit=True) for l in drive]
+        twins = {l["id"] for l in drive}
+        network["movements"] += [
+            {k: v + "b" if v in twins else v for k, v in m.items()}
+            for m in network["movements"] if m["from"] in twins or m["to"] in twins
+        ]  # fmt: skip
+        np.testing.assert_allclose(link_flows(network, links, segments, 0)[0], single)
+
 
 class LindenRowTable(unittest.TestCase):
     @classmethod
