@@ -1,4 +1,4 @@
-import {buildingTitle, buildingSummary, lightDescription, movingFeature, outdoorAdNames, readable, visibleObject} from './object-inspection.js';
+import {buildingTitle, buildingSummary, lightDescription, movingFeature, outdoorAdNames, readable, trackVehiclePosition, visibleObject} from './object-inspection.js';
 import {loadAccessFlow,loadTrafficState} from './traffic-sim.js';
 import {streetTraffic} from './road-traffic.js';
 import {streetTransit} from './transit-street.js';
@@ -2047,6 +2047,7 @@ async function loadViewer(data, baseUrl) {
     const description = describeSelection(type, feature, architecture, record);
     if (!description || !nameLabel) return;
     const modelTop = type === 'building' ? modelledTop(feature, architecture) : 0;
+    let vehiclePosition;
     const show = {title: description.title, subtitle: description.subtitle, detail: description.detail, type: description.family, mode: 'leader', anchor: hit.point};
     if (type === 'building') {
       // The name stands on the roof; where the roof's centre is off the screen (a big building seen close up) it stands on the
@@ -2073,11 +2074,12 @@ async function loadViewer(data, baseUrl) {
     } else if (type === 'vehicle' && root) {
       // The name follows the vehicle: its position each frame, and the height of its roof from when it was clicked.
       const top = new THREE.Box3().setFromObject(root), rise = Math.max(2.5, top.max.y - root.getWorldPosition(here).y) + .6;
-      show.anchor = () => (root.parent && visibleObject(root) ? root.getWorldPosition(here).setY(here.y + rise) : null);
+      vehiclePosition = trackVehiclePosition(root);
+      show.anchor = () => vehiclePosition(here)?.setY(here.y + rise) ?? null;
       show.onGone = () => selectMesh(null);
     }
     selectedOrigin = {id:feature.id, type, tile:selectedTile?.key ?? feature.inspectionLeaf, point:hit.point.toArray()};
-    selectedBox = thingWorldBox(type, feature, architecture, show.anchor, root);
+    selectedBox = thingWorldBox(type, feature, architecture, show.anchor, vehiclePosition);
     nameLabel.show(show);
     document.dispatchEvent(new CustomEvent('selection-change', {detail: {id: feature?.id ?? record?.id ?? null, type: description.family, title: description.title, subtitle: description.subtitle, detail: description.detail, official: description.official, feature, record, architecture, modelTop, returnCard}}));
     render();
@@ -2087,7 +2089,7 @@ async function loadViewer(data, baseUrl) {
   // The selected thing in the world, so that the details block can stand clear of it on the screen: a building's footprint from the ground
   // to its tallest part, a vehicle's body around its moving position, a small box around anything else.
   let selectedBox = null;
-  function thingWorldBox(type, feature, architecture, anchor, root) {
+  function thingWorldBox(type, feature, architecture, anchor, vehiclePosition) {
     if (type === 'building') {
       const prints = footprintsOf([feature], point => model.project(point));
       if (prints.length) {
@@ -2107,9 +2109,9 @@ async function loadViewer(data, baseUrl) {
       const box = new THREE.Box3();
       return () => { const p=anchor(); if (!p) return null; box.min.set(p.x-6,p.y-4,p.z-6); box.max.set(p.x+6,p.y,p.z+6); return box; };
     }
-    if (type === 'vehicle' && root) {
+    if (vehiclePosition) {
       const box = new THREE.Box3(), at = new THREE.Vector3();
-      return () => { if (!root.parent) return null; root.getWorldPosition(at); box.min.set(at.x - 6, at.y, at.z - 6); box.max.set(at.x + 6, at.y + 4, at.z + 6); return box; };
+      return () => { if (!vehiclePosition(at)) return null; box.min.set(at.x - 6, at.y, at.z - 6); box.max.set(at.x + 6, at.y + 4, at.z + 6); return box; };
     }
     const point = typeof anchor === 'function' ? null : anchor;
     if (!point) return null;

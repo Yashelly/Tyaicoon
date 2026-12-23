@@ -156,13 +156,23 @@ export function streetTraffic({profile,date,model,streaming,controls,clock,scene
     }
     return {template,group};
   }
-  // Shader warm-up (warmup.js): one near body per vehicle spec, compiled at idle before the first car.
-  for(const spec of profile.models??[])for(const older of spec.shape?[false]:[false,true])
-    registerWarmup('road traffic '+spec.id,()=>instances(spec,older).group);
+  // Compile the actual batches while idle. Keep them out of the scene and
+  // the per-frame loops until the first car needs them.
+  const prepared=new Map(), batchKey=(spec,older)=>spec.id+(older?'/older':'');
+  if(capacity>0)for(const spec of profile.models??[])for(const older of spec.shape?[false]:[false,true]){
+    const key=batchKey(spec,older);
+    registerWarmup('road traffic '+key,()=>{
+      if(disposed || groups.has(key) || prepared.has(key))return null;
+      const body=instances(spec,older);
+      prepared.set(key,body);
+      return body.group;
+    },{temporary:false});
+  }
   function batch(spec,older,night) {
-    const key=spec.id+(older?'/older':'');
+    const key=batchKey(spec,older);
     if(!groups.has(key)){
-      const {template,group}=instances(spec,older);
+      const {template,group}=prepared.get(key)??instances(spec,older);
+      prepared.delete(key);
       group.name='Road traffic '+key;
       const ids = [];
       group.userData.inspectMoving = hit => {
@@ -318,7 +328,7 @@ export function streetTraffic({profile,date,model,streaming,controls,clock,scene
     // Horizontal reach of the draw distance from the eye's ground point.
     const height=Math.max(0,eye.y-model.elevation(eye.x,eye.z));
     const reach=Math.sqrt(Math.max(0,(1.1*limit3)**2-height**2));
-    let cars=[], obstacles;
+    let cars=[], obstacles, hadFlowInRange=false;
     if(enabled && (hasTransit || timeLapse)){
       if(laneCars){
         // One reused object per car (by worker number, or id in captures) and an affine map from the network frame
@@ -363,11 +373,19 @@ export function streetTraffic({profile,date,model,streaming,controls,clock,scene
         if(nearby)for(const other of nearby)arriving.add(other);
         return true;
       };
-      // The lane handover callback can change the visible set. Only filter
-      // pure estimated flow early, keeping its entire simulation history.
-      // Pixel-limited profiles use the unfiltered set for their far boundary.
-      const filter=laneCars ? (simulation.inBubble ? showFlow : outsideLanes)
-        : minPixels>0 ? null : trafficWedge(camera,screenMargin);
+      // Run the moving boundary handover even behind the eye and in the
+      // outer queue band. Only then prune the output before allocating
+      // and sorting it. Fixed coverage needs no handover beyond reach.
+      const handover=laneCars && simulation.inBubble;
+      const wedge=laneCars || !minPixels ? trafficWedge(camera,screenMargin) : null;
+      const reachSquared=reach**2;
+      const filter=laneCars ? (x,z,id,dx,dz)=>{
+        if(handover){
+          if(!showFlow(x,z,id,dx,dz) || (x-eye.x)**2+(z-eye.z)**2>reachSquared)return false;
+        }else if(!outsideLanes(x,z))return false;
+        hadFlowInRange=true;
+        return !wedge || wedge(x,z);
+      } : wedge;
       obstacles=vehicleFootprints();
       levelCrossingSnapshot=railCrossings();
       const routes=bindLevelTraffic(paths,levelCrossingSnapshot);
@@ -376,16 +394,17 @@ export function streetTraffic({profile,date,model,streaming,controls,clock,scene
       const routeFilter=routes.nativeVisible ? (x,z,id,dx,dz)=>
         (id.startsWith('rail-road/') || routes.nativeVisible(x,z)) && (!filter || filter(x,z,id,dx,dz)) : filter;
       const flow=localTraffic(routes.paths,at,eye.x,eye.z,1.4*reach,Infinity,{profile,history:repeatable?null:flowHistory,
-        outputRadius:laneCars?1.4*reach:reach,unsorted:!laneCars,closedCrossings,
+        outputRadius:handover?1.4*reach:reach,unsorted:!laneCars,closedCrossings,
         bodies:obstacles,elevation,skip:laneCars && !simulation.inBubble ? skipCovered : null,
         include:routeFilter});
       if(arriving.size)cars=cars.filter(c=>!arriving.has(c));
       for(const c of flow){
-        if(c.dist>reach**2)continue;
         c.t=time;cars.push(c);
       }
     }
-    if(cars.length){
+    // A turn can put every candidate behind the eye. Still advance the
+    // crossing history and the pixel-limited far boundary as before.
+    if(cars.length || hadFlowInRange){
       // Captures (repeatable) select without the previous frame's choice: how many frames ran while the camera
       // flew to a preset varies, and a far car kept by the hysteresis made one pixel differ between runs.
       const previous=repeatable?new Set():selectedTrafficIds;
@@ -597,7 +616,7 @@ export function streetTraffic({profile,date,model,streaming,controls,clock,scene
     building=pendingRoads=null;
     lampPoints.dispose();
     far.dispose();
-    for(const b of groups.values()){
+    for(const b of [...groups.values(),...prepared.values()]){
       scene.remove(b.group);
       const templateMaterials=new Set();
       b.template.root.traverse(node=>{if(node.isMesh)templateMaterials.add(node.material);});
@@ -610,6 +629,7 @@ export function streetTraffic({profile,date,model,streaming,controls,clock,scene
       b.template.dispose();
     }
     groups.clear();
+    prepared.clear();
     moving.length=0;
     looks.clear();
     visibleCars.clear();

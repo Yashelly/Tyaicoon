@@ -64,6 +64,14 @@ export function visibleObject(object) {
   return true;
 }
 
+// A pooled model can be back in the scene on another trip in the same frame.
+// The original label and focus box must stop following it when that happens.
+export function trackVehiclePosition(root) {
+  const binding=root.userData.inspectMoving;
+  return point => root.parent && root.userData.inspectMoving===binding && visibleObject(root)
+    ? root.getWorldPosition(point) : null;
+}
+
 // Models may consist of several shared meshes. The hit always belongs to the logical object at the root.
 export function movingFeature(hit) {
   for (let node=hit.object; node; node=node.parent) {

@@ -38,13 +38,19 @@ export function cabinArtwork(){
     for(const x of [17,103,188]){c.fillStyle='#465666';c.fillRect(x,83,41,38);c.fillStyle='#dab452';c.fillRect(x+48,18,3,111);}
   });
 }
+// All headlights use the same immutable pixels. Each vehicle still owns its
+// texture handle so disposing one model cannot invalidate another.
+let beam;
 export function beamArtwork(){
-  return texture(128,256,(c,w,h)=>{
+  beam ??= texture(128,256,(c,w,h)=>{
     const pixels=c.createImageData(w,h);
     for(let y=0;y<h;y++)for(let x=0;x<w;x++){
       const t=y/h, spread=.07+.46*t, edge=Math.abs(x/w-.5)/spread;
-      const i=4*(y*w+x);pixels.data.set([255,241,199,Math.round(155*(1-t)**1.4*Math.max(0,1-edge**2))],i);
+      const i=4*(y*w+x);
+      pixels.data[i]=255;pixels.data[i+1]=241;pixels.data[i+2]=199;
+      pixels.data[i+3]=Math.round(155*(1-t)**1.4*Math.max(0,1-edge**2));
     }
     c.putImageData(pixels,0,0);
   });
+  return beam.clone();
 }

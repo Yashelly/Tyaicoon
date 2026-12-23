@@ -45,14 +45,18 @@ function hull(sections) {
   return flat;
 }
 
-function lettering(text,ink,background,door) {
-  const canvas=document.createElement('canvas');canvas.width=768;canvas.height=96;
+function drawLettering(canvas,text,ink,background,door) {
   const c=canvas.getContext('2d');
+  c.clearRect(0,0,768,96);
   c.fillStyle=background;
   if(door){c.beginPath();c.roundRect(202,0,364,96,44);c.fill();}
   else c.fillRect(0,0,768,96);
   c.fillStyle=ink;c.font='bold 72px sans-serif';c.textAlign='center';c.textBaseline='middle';
   c.fillText(text,384,51,736);
+}
+function lettering(text,ink,background,door) {
+  const canvas=document.createElement('canvas');canvas.width=768;canvas.height=96;
+  drawLettering(canvas,text,ink,background,door);
   const map=new T.CanvasTexture(canvas);map.colorSpace=T.SRGBColorSpace;map.anisotropy=4;
   return map;
 }
@@ -86,10 +90,17 @@ export function vehicleTemplate(spec,{older=false,display=''}={}) {
   const light=(key,color)=>library.set(key,material(color,{emissive:color,emissiveIntensity:1.2}));
   light('indicatorLeft','#ff990f');light('indicatorRight','#ff990f');
   light('head','#fff0bf');light('tail','#c32b22');light('blueL','#227ae6');light('blueR','#227ae6');
+  let setDisplay;
   if(display || spec.mark) {
     const digital=spec.body==='transit' && !highFloor, ink=highFloor?'#191916':digital?'#ffc759':'#ffffff';
     const bg=highFloor?'#eee8cd':digital?'#161c1d':spec.decalColor??(spec.id==='police'?'#126347':'#214879');
     const map=lettering(display||spec.mark,ink,bg,spec.decal==='door');maps.push(map);
+    if(display)setDisplay=text=>{
+      if(text===display)return;
+      drawLettering(map.image,text,ink,bg,spec.decal==='door');
+      map.needsUpdate=true;
+      display=text;
+    };
     library.set('sign',material('#ffffff',{map,transparent:spec.decal==='door',...(digital?{emissive:'#ffffff',emissiveMap:map,emissiveIntensity:.65}:{})}));
   }
   if(finish.sideWordmark){
@@ -465,7 +476,7 @@ export function vehicleTemplate(spec,{older=false,display=''}={}) {
   // Moving content: only the nearest shadow cascade renders it (cascades.js). Scheduled transit also casts
   // into cascade 1 through box stand-ins that cascades.js builds from its footprints (setTransit).
   root.traverse(o=>o.layers.set(MOVING_LAYER));
-  return {root,lighting,pose,dispose(){root.traverse(o=>o.geometry?.dispose());library.forEach(m=>m.dispose());maps.forEach(m=>m.dispose());}};
+  return {root,lighting,pose,setDisplay,dispose(){root.traverse(o=>o.geometry?.dispose());library.forEach(m=>m.dispose());maps.forEach(m=>m.dispose());}};
 }
 
 // Build one draw batch per shared surface for many copies of the same body and pose.

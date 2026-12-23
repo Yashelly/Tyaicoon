@@ -8,7 +8,7 @@
 //   shadow-pass depth program of every new (material, object variant) pair.
 // - registerWarmup(label, make): template objects for kinds that appear later (one per vehicle spec, traffic
 //   LOD family, transit paint and sign), built and compiled one per task in idle time. Their materials are
-//   kept, so the programs stay referenced while real objects come and go; geometries are disposed.
+//   kept, so the programs stay referenced while real objects come and go; temporary geometries are disposed.
 // - three.js checks every program for link errors on its first draw (renderer.debug.checkShaderErrors). Those
 //   calls wait for the GPU process, which is busy with the frame's other new pipelines, and made up most of
 //   the remaining first-use stalls. The check runs here instead, in idle time, with the same console error.
@@ -20,8 +20,10 @@ let target = null, running = false, settle = null, settled = null;
 
 // make() returns an Object3D whose materials, object type (instanced or not), geometry attributes and
 // shadow flags match the objects that will be drawn. It must not add anything to the scene.
-export function registerWarmup(label, make) {
-  jobs.push({label, make});
+// A caller that owns the actual drawable can opt out of template disposal.
+// It then owns all resources, including materials, even if it never draws.
+export function registerWarmup(label, make, {temporary = true} = {}) {
+  jobs.push({label, make, temporary});
   schedule();
 }
 
@@ -149,12 +151,12 @@ async function schedule() {
     // Several templates per idle period while it lasts, else one per task.
     if (budget < 10) budget = await idle();
     const started = performance.now();
-    const {label, make} = jobs.shift();
+    const {label, make, temporary} = jobs.shift();
     try {
       const root = make();
       if (!root) continue;
       await warmObjects(root);
-      root.traverse(object => {
+      if (temporary) root.traverse(object => {
         if (!object.material) return;
         kept.push(object.material);
         object.geometry?.dispose();
