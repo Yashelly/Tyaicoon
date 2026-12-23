@@ -363,18 +363,22 @@ export function localTraffic(paths,time,x,z,radius,limit,options={}) {
     const newest=Math.floor(travelled/spacing+jitter/2);
     let oldest=Math.floor((travelled-lane.length/minimumFactor-25)/spacing);
     // A known lane admits new slots only when free <= speedLimit * factor * dt + 1.
-    // Allow the slowest pace and latest departure. The entire previous queue,
-    // including cars still held at a signal, is merged in separately below.
-    if(prior)oldest=Math.max(oldest,Math.floor((travelled-speedLimit*dt-1/minimumFactor)/spacing-jitter/2));
+    // Round up to the first possible integer slot, allowing the slowest
+    // pace and latest departure. Queued and merged cars advance separately.
+    if(prior)oldest=Math.max(oldest,Math.ceil((travelled-speedLimit*dt-1/minimumFactor)/spacing-jitter/2));
+    const arrived=lane.hosts ? guestsBefore?.get(lane.key) : null;
+    const queue=history?.pool?.pop()??new Map();
+    if(oldest>newest && !prior?.size && !arrived?.length){
+      current.set(lane.key,queue); // Still known on the next tick.
+      continue;
+    }
     // An access road holds its hourly flow divided by its speed: that part of the passing slots has a car.
     const crowd=lane.flow ? Math.min(1,lane.flow(time.seconds)*spacing/(3600*speedLimit)) : lane.density
       ? Math.min(1,hourlyDensity(lane.density.hourly,time.seconds)*spacing/1000)*(lane.merge?droppedShare:1)
       : Math.min(1,(lane.demand??1)*lane.load*(.035+.75*time.level)/(1-lane.load*time.delay));
     // Test transit footprints only once a car or a merging guest needs this lane.
     let blockers=bodies.length===0?noBlockers:null;
-    const queue=history?.pool?.pop()??new Map();
     const h=slotHashes(lane);
-    const arrived=lane.hosts ? guestsBefore?.get(lane.key) : null;
     let g=0, staying=null;
     let leaderM=NaN,leaderLength=0,leaderSpeed=0;  // the car ahead in this lane (none while NaN)
     // Merged cars move between the path's own (in moveGuest, which reads and sets the car ahead in `leader`). No
@@ -480,7 +484,7 @@ export function localTraffic(paths,time,x,z,radius,limit,options={}) {
     const old=history.lanes;
     history.pool??=[];
     if(old)for(const queue of old.values()){
-      queue.clear();
+      if(queue.size)queue.clear();
       if(history.pool.length<4096)history.pool.push(queue);
     }
     for(const list of guests.values())list.sort((a,b)=>b.m-a.m);

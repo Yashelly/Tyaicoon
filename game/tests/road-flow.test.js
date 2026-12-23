@@ -196,6 +196,24 @@ test('a known lane still admits a car departing early in the next slot',()=>{
   assert.deepEqual(at(302.95,1,history),[first]);
 });
 
+test('a late departure at a slow pace can still enter the oldest eligible slot',()=>{
+  const paths=trafficLanes([road('late',0,100,{width:3.2,lanes:1,motorDirections:[true,false]})],p=>p);
+  const lane=paths[0],history={};
+  Object.assign(lane,{key:'late',speed:1,phase:0,load:1,demand:1});
+  const at=(seconds,level)=>localTraffic(paths,{seconds,level,area:0,delay:0},0,0,200,Infinity,{history});
+  // Slot 3010 departs 0.217 spacings late at 0.687 of the speed limit.
+  const start=3010*23;
+  assert.deepEqual(at(start+6.4,-1),[]);
+  const admitted=at(start+6.5,2);
+  assert.deepEqual(admitted.map(car=>car.id),['late:3010']);
+  assert.ok(admitted[0].m>1 && admitted[0].m<1.07);
+  at(start+6.8,2);
+  // With the seeding window now empty, its queue must still advance.
+  const next=at(start+7,2);
+  assert.deepEqual(next.map(car=>car.id),['late:3010']);
+  assert.ok(next[0].m>admitted[0].m);
+});
+
 test('a newly streamed estimated lane admits its existing road traffic',()=>{
   const history={};
   localTraffic([],{seconds:300,level:1,area:0,delay:0},600,0,700,400,{history});
