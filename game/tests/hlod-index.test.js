@@ -197,6 +197,7 @@ test('a baked parent can be cancelled between worker phases without affecting th
   t.after(() => { delete globalThis.self; globalThis.MessageChannel = Channel; });
   globalThis.self = {postMessage: reply => replies.push(reply)};
   await import('../src/tile-worker.js');
+  assert.deepEqual(replies.shift(), {ready: true});
   const download = t.mock.method(globalThis, 'fetch', async () => ({ok: true, arrayBuffer: async () => bytes}));
 
   // Deliver the cancel at a known task boundary without relying on wall-clock timing.
