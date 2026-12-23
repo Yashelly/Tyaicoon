@@ -6,7 +6,7 @@ export const panelBays = {
   'panel-balcony': 2.95, 'panel-loggia': 3.2, 'panel-relief': 3.1,
   'panel-tower': 3.2, 'panel-renovated': 3.15,
 };
-export const apartmentEntranceFamilies = new Set(['brick', 'plaster', 'rendered', 'panel']);
+export const apartmentEntranceFamilies = new Set(['brick', 'plaster', 'rendered', 'panel', 'contemporary']);
 
 // The existing 384 x 128 layer holds one floor. Each opening fits inside one
 // 128 px light cell, including the two narrower pieces in the last cell.
@@ -388,7 +388,15 @@ export function apartmentEntrances(ring, family, levels, sill, top, seed, tint, 
     if (drop < 1) panelEntrances(doors, {family, levels, seed, detailed: drop < .5, vertex, elevation,
       sign, sill, storey, top, outline, sides, headLimit, walkEndAt, ordinary: true});
   }
-  return {wall, fittings};
+  // A custom bay layout also needs the same straightened survey coordinates.
+  function overlapsDoor(edge, length, start, end) {
+    const span = fronts?.spans[edge];
+    const stairs = layout.get(span?.side ?? edge);
+    if (!stairs) return false;
+    const origin = span?.start ?? 0, width = (span?.end ?? length) - origin;
+    return stairs.some(row => row.end > origin + start * width && row.start < origin + end * width);
+  }
+  return {wall, fittings, overlapsDoor};
 }
 
 // Compute in footprint space while the tile is built. Only the walls use texture

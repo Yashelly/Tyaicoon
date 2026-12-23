@@ -468,7 +468,7 @@ test('supplied entrances replace every guessed stair, even at gables and across 
 const ordinaryApartments = ['brick', 'plaster', 'rendered', 'panel'];
 test('ordinary apartments replace the single guessed door on both near and medium tiles', () => {
   const apartment_entrances = [[-14.5, -6], [7.25, -6], [0, 6]];
-  for (const family of ordinaryApartments) for (const dropBelow of [0, .5]) {
+  for (const family of [...ordinaryApartments, 'contemporary']) for (const dropBelow of [0, .5]) {
     for (const outline of [rectangle, splitRectangle, [...splitRectangle].reverse()]) {
       const row = build(family, outline, {apartment_entrances, dropBelow});
       const original = build(family, outline, {dropBelow});

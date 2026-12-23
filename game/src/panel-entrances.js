@@ -20,7 +20,7 @@ const metal = new THREE.Color('#c4c6bf'), lamp = new THREE.Color('#fff5d6');
 
 // Estimates by construction, never by address or by a random choice per door.
 export function panelEntranceType(family, levels) {
-  if (family === 'panel-renovated') return 'glazed';
+  if (family === 'panel-renovated' || family === 'contemporary') return 'glazed';
   if (family === 'panel-tower') return 'tower';
   if (family === 'panel-balcony') return 'open';
   if (family === 'panel-relief') return levels >= 8 ? 'raised' : 'recessed';
@@ -36,7 +36,7 @@ export function compactApartmentHead(family, sill, storey) {
 
 // Test a rectangle in doorway coordinates against the rest of the outline.
 // A sloping return can enter the landing even when both front corners look clear.
-function obstructed(outline, sides, index, middle, dir, out, half, depth) {
+export function obstructed(outline, sides, index, middle, dir, out, half, depth) {
   return sides.some((edge, i) => {
     if (i === index) return false;
     const x = outline[i].x - middle.x, y = outline[i].y - middle.y;

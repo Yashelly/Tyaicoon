@@ -21,6 +21,7 @@ DEFAULT_ROOFS = {
     "service": "shed",
     "shopfront": "flat",
     "rendered": "flat",
+    "contemporary": "flat",
     "panel-balcony": "flat",
     "panel-loggia": "flat",
     "panel-relief": "flat",
