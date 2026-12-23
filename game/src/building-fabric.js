@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {apartmentFinish, apartmentWall, apartmentDetails} from './contemporary.js';
 import {apartmentEntrances, panelBlock, panelBays} from './panel-blocks.js';
 import {dormantFacadeTint} from './visible-ruins.js';
 import {derivedRoofColor, mappedColor, renderedTones, wallOf} from './fabric-materials.js';
@@ -6,7 +7,7 @@ import {fabricRoof, roofCaps, roofFixtures, roofHousings, validRoofMutedLids} fr
 import {entryIndexAt, entryTriangles} from './feature-ranges.js';
 import {weldEntries, simplifyEntries, simplifierReady} from './geometry-optimize.js';
 
-export const bayWidths = {plaster: 3.2, brick: 3.0, timber: 2.8, panel: 3.3, office: 2.1, kindergarten: 3.8, school: 5.2, university: 3.5, 'academic-court': 3.3, hall: 6, service: 3.7, shopfront: 4, rendered: 3.4, ...panelBays};
+export const bayWidths = {plaster: 3.2, brick: 3.0, timber: 2.8, panel: 3.3, office: 2.1, kindergarten: 3.8, school: 5.2, university: 3.5, 'academic-court': 3.3, hall: 6, service: 3.7, shopfront: 4, rendered: 3.4, contemporary: 3.35, ...panelBays};
 const tile = ['#9a5841', '#a76249', '#975440', '#8e6051', '#ad6c4a'];
 const sheet = ['#747d7d', '#777771', '#6c797c', '#8b7669'];
 const felt = ['#757877', '#868782', '#7a807e', '#828784'];
@@ -137,7 +138,7 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
   const white = new THREE.Color(dormantFacadeTint(feature.properties));
   const cap = Math.min(rendered ? 0.3 : 0.25, height * 0.06);
   const plastered = isPanelBlock && family !== 'panel-renovated' && fabric.wall_finish === 'plaster';
-  const canFitPlant = !plan && flat && height > 7 && (isPanelBlock || ['office', 'panel', 'hall', 'rendered'].includes(family));
+  const canFitPlant = !plan && flat && height > 7 && (isPanelBlock || ['office', 'panel', 'hall', 'rendered', 'contemporary'].includes(family));
   // The generic unit needs a 3 m incircle in one triangle. A stepped roof can
   // have only thin triangles even where several checked units fit across seams.
   // Keep the same eave height at every LOD, including parents that omit the units.
@@ -185,6 +186,18 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
   }) : null;
   const apartments = fabric.apartment_entrances && !roofGrid && !panels &&
     apartmentEntrances(rings[0], family, levels, sill, wallTop, seed, white, entranceDropBelow, vertex, fabric.apartment_entrances, elevation);
+  const contemporary = family === 'contemporary' && !roofGrid;
+  const modern = contemporary ? {
+    stacks: [], blinds: dropBelow < .1 ? [] : null, seed,
+    outline: rings[0], sides: rings[0].map((p, i, r) => r[(i + 1) % r.length].clone().sub(p)),
+    clockwise: THREE.ShapeUtils.isClockWise(rings[0]), entrances: apartments,
+  } : null;
+  if (modern && !apartments) {
+    // Match the ordinary single-door fallback on the longest outer wall.
+    const lengths = modern.sides.map(edge => edge.length());
+    const longest = Math.max(...lengths);
+    if (longest > 4) modern.entry = lengths.indexOf(longest);
+  }
   for (const ring of rings) {
     ring.forEach((a, i) => {
       const b = ring[(i + 1) % ring.length], length = a.distanceTo(b);
@@ -196,6 +209,7 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
       const bays = Math.max(1, Math.round(length / bayWidths[family]));
       if (roofGrid) quad(a, b, elevation(a.x, -a.y) - 0.15, elevation(b.x, -b.y) - 0.15, eave, eave, white, bays / 3, levels);
       else if (panels) panels.wall(a, b, length, i, ring === rings[0]);
+      else if (modern) apartmentWall(a, b, length, ring === rings[0], bays, sill, wallTop, levels, white, vertex, modern, i);
       else if (shop) {
         quad(a, b, sill, sill, sill + ground, sill + ground, white, bays / 3, 1);
         if (levels > 1) upper.push([a, b, bays / 3]);
@@ -250,7 +264,7 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
         bottom, bottom, top, top, new THREE.Color(color));
     }
     // A group-room sunshade, wide school entry or recessed-looking glazed lobby reads at block scale.
-    const porch = {kindergarten: [5, 1.8, '#d5a246'], school: [8, 2.4, '#a18d79'], university: [7, 2, '#829393']}[family];
+    const porch = {kindergarten: [5, 1.8, '#d5a246'], school: [8, 2.4, '#a18d79'], university: [7, 2, '#829393'], contemporary: [2.8, 1.25, '#39434d']}[family];
     if (porch && length > porch[0]+1 && head > threshold+1.5) {
       const [width, depth, finish] = porch, shade = new THREE.Color(finish);
       const left = center.clone().addScaledVector(direction, -width/2), right = center.clone().addScaledVector(direction, width/2);
@@ -264,6 +278,8 @@ export function appendOrdinaryBuilding(feature, shape, base, elevation, out = {p
     door(1.32, threshold, head - 0.14, 0.065, '#504e46');
     door(0.94, base + 1.0, head - 0.32, 0.075, '#697e7c');
   }
+  if (modern) apartmentDetails(modern, sill, wallTop, levels,
+    apartmentFinish(wallOf(family, seed, wallColor)), dropBelow, quad, vertex);
   if (!roofGrid && family === 'panel' && entrance && levels > 1 && 0.85 >= dropBelow) {
     const longest = entrance[2];
     const slab = new THREE.Color('#a69f93'), parapet = new THREE.Color('#c4bcb0');

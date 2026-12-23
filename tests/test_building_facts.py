@@ -453,6 +453,39 @@ class TownFacts(CityCommands):
         _, buildings = self.built()
         self.assertEqual(buildings[self.ids["slab"]]["properties"]["fabric"]["family"], "panel")
 
+    def test_only_the_dated_apartment_gets_the_contemporary_variant(self):
+        profile = dict(
+            variants={"quay": dict(family="contemporary", palette=["#593f39"])},
+            rules=[dict(
+                id="quay-homes", after="finish-brick", variant="quay", evidence="Estimated",
+                when=dict(kind=["apartments"], year=[2010, None], floors=[4, None], not_floors_conflict=[True]),
+            )],
+        )
+        config = self.project(
+            records=lambda: [record(id=self.ids["slab"], year_built=2022, floors=5)],
+            rules=profile,
+        )
+        self.build(config, "--tiles")
+        _, buildings = self.built()
+        slab = buildings[self.ids["slab"]]["properties"]["fabric"]
+        self.assertEqual((slab["rule"], slab["evidence"]), ("quay-homes", "Estimated"))
+        self.assertEqual(slab["facts"]["year_built"]["value"], 2022)
+        self.assertEqual(buildings[self.ids["tower"]]["properties"]["fabric"]["rule"], "fallback-brick")
+        tiles = self.output / "lindenmere-tiles"
+        render = [
+            f["properties"]["fabric"]
+            for path in tiles.glob("tile-*.json")
+            for f in json.loads(path.read_text()).get("buildings", [])
+            if f["id"] == self.ids["slab"]
+        ]
+        self.assertEqual(render, [dict(family="contemporary", roof="flat", wall_color="#593f39")])
+        self.build(config, "--tiles")
+        self.assertEqual(json.loads((self.output / "lindenmere" / "stages.json").read_text())["runs"], 0)
+        self.cli("verify", tiles, "--against", self.output / "lindenmere")
+        self.build(self.project_again(records=[]), "--tiles")
+        _, buildings = self.built()
+        self.assertEqual(buildings[self.ids["slab"]]["properties"]["fabric"]["rule"], "fallback-brick")
+
     def test_a_facts_file_feeds_the_rules_and_the_scene_keeps_what_was_used(self):
         self.build(self.project(records=self.standard))
         scene, buildings = self.built()

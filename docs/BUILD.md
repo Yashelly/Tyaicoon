@@ -255,7 +255,7 @@ Of two faces a few millimetres apart the one in front stays. Of two in the same 
 
 ### Ordinary buildings
 
-Every footprint without an architectural model gets a `fabric` record. It names a renderer **family** (`plaster`, `brick`, `timber`, `panel`, the optional panel designs below, `rendered`, `office`, `hall`, `shopfront`, `service` or `canopy`), a roof, the `rule` that chose the family and the `evidence` behind it. The evidence can be **Observed** (a mapped or supplied wall material), **Derived** (a mapped building type or supplied use), **Estimated** (context, size, form or age) or **Synthetic** (a fallback, nothing known). A fallback rule also sets `review: true`. Rules are data. The built-in set lives in [fabric_rules.json](../harness/fabric_rules.json). A city adds its own in `building_fabric_file`. Area rules come first, then city rules, then the built-in ones, and the first rule that matches wins.
+Every footprint without an architectural model gets a `fabric` record. It names a renderer **family** (`plaster`, `brick`, `timber`, `panel`, the optional panel designs below, `rendered`, `contemporary`, `office`, `hall`, `shopfront`, `service` or `canopy`), a roof, the `rule` that chose the family and the `evidence` behind it. The evidence can be **Observed** (a mapped or supplied wall material), **Derived** (a mapped building type or supplied use), **Estimated** (context, size, form or age) or **Synthetic** (a fallback, nothing known). A fallback rule also sets `review: true`. Rules are data. The built-in set lives in [fabric_rules.json](../harness/fabric_rules.json). A city adds its own in `building_fabric_file`. Area rules come first, then city rules, then the built-in ones, and the first rule that matches wins.
 
 The optional panel families default to a flat roof. Keep the structural fact `wall: panel` even when a local rule estimates a particular design. Without a local rule, a panel wall still selects `panel` and a documented renovation of a residential block still selects `rendered`.
 
@@ -331,6 +331,8 @@ A rule reads these facts. A missing fact fails any condition that needs it, so a
 
 The forms carry no regional meaning. `detached` is a small building touching no neighbour. `row` is a small building sharing a wall. `perimeter` shares walls with a larger neighbour or encloses a court (an interior ring), so it is part of a closed block edge. A `slab` is at most 16 m deep, at least three times as long as deep and fills 70 % of its rectangle. A freestanding slab is a `slab`, and so is a slab that touches its neighbours only at its short ends (a chain of slabs end to end): the shape decides, as long as the shared wall is no more than 2.5 times its depth (two end walls). A slab that shares a long side stays `perimeter`. A freestanding building is otherwise a `point` (as wide as long and 25 m or taller), a `big-box` (1,500 m2 or more and at most 12 m high) or else a `block`. A very large, low building that shares walls is also a `big-box`. The thresholds have named defaults and can be changed under `forms`, for example `{"forms": {"slab_max_depth_m": 18, "slab_end_contact_max_ratio": 2}}`.
 
+Choose `contemporary` for apartment blocks with tall windows and projecting balconies. The family has a flat roof by default. Only a city profile can select it. In the example below, Lindenmere uses a local construction period and a minimum storey count to estimate the style. Placing the rule after `finish-brick` gives the built-in renovation, wall and finish rules priority. An apartment without a year keeps following the other rules.
+
 A short fictional profile for a town called Lindenmere shows the keys. Every key is optional.
 
 ```json
@@ -350,6 +352,9 @@ A short fictional profile for a town called Lindenmere shows the keys. Every key
     "early-terrace": {
       "family": "plaster", "label": "Early terrace house", "roof": "gabled",
       "palette": ["#d4c3a3", "#c9b79a"], "reference": "Survey photographs, 2026-12-01"
+    },
+    "quay": {
+      "family": "contemporary", "label": "Quay apartments", "palette": ["#593f39", "#e9e4da"]
     }
   },
   "rules": [
@@ -359,6 +364,10 @@ A short fictional profile for a town called Lindenmere shows the keys. Every key
       "variant": "early-terrace",
       "evidence": "Estimated",
       "reference": "Street survey of the old quarter"
+    },
+    {
+      "id": "quay-homes", "after": "finish-brick", "variant": "quay", "evidence": "Estimated",
+      "when": {"kind": ["apartments"], "year": [2010, null], "floors": [4, null], "not_floors_conflict": [true]}
     },
     {
       "id": "corner-shop", "when": {"use": ["retail"], "area_m2": {"lt": 120}}, "family": "shopfront",

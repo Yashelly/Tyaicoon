@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {paintApartments} from './contemporary.js';
 import {panelBays, paintPanels} from './panel-blocks.js';
 import {activityMap, darkness, toneAtNight, workplaceLight} from './building-light.js';
 import {uploadMaterialArray, uploadRenderer} from './gpu-upload.js';
@@ -20,6 +21,7 @@ export const palettes = {
   canopy: ['#aaa9a1'],
   shopfront: ['#d3c6ab', '#c2b4a3', '#b4beb8', '#cbb9a0', '#a8b3a1'],
   rendered: ['#e7e3d8', '#eadfb4', '#cfdcc6', '#c4d1da', '#ddd0b4'],
+  contemporary: ['#593f39', '#e9e4da', '#9c5037', '#423d39', '#cac5bc'],
   kindergarten: ['#eadbc7', '#ddd6be'], school: ['#b9886c', '#d2bd9b'],
   university: ['#b1b8b7', '#c5c6bc'], 'academic-court': ['#e1cfae', '#e7dcc6'],
 };
@@ -31,6 +33,7 @@ export const familyNames = {
   university: 'University teaching block', 'academic-court': 'Historic academic courtyard',
   service: 'Utility building', canopy: 'Open canopy', shopfront: 'Shopfront block',
   rendered: 'Rendered apartment block',
+  contemporary: 'Contemporary apartment block',
   'panel-balcony': 'Panel block with projecting balconies',
   'panel-loggia': 'Panel block with recessed loggias',
   'panel-relief': 'Panel block with moulded balcony screens',
@@ -130,6 +133,7 @@ export function paintFacade(family, wall, mask = false, finish) {
       return paintPanels(ctx, rect, family, wall, accent, finish === 'plaster');
     }
     if (family === 'shopfront' || family === 'shopfront-upper') return paintShop(ctx, rect, family === 'shopfront');
+    if (family === 'contemporary') return paintApartments(ctx, rect, wall);
     if (family === 'rendered') return paintRendered(ctx, rect, renderedTones(wall, finish === 'panel-renovated').accent);
     if (family === 'brick' || family === 'timber') {
       const row = family === 'brick' ? 5 : 8;

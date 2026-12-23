@@ -21,7 +21,7 @@ from .ordinary_defaults import DEFAULT_ROOFS, Defaults  # noqa: F401  (DEFAULT_R
 
 RESIDENTIAL = {"apartments", "residential", "dormitory", "house", "detached", "terrace", "semidetached_house"}
 FAMILIES = (
-    "plaster", "brick", "timber", "panel", "office", "hall", "service", "canopy", "shopfront", "rendered",
+    "plaster", "brick", "timber", "panel", "office", "hall", "service", "canopy", "shopfront", "rendered", "contemporary",
     "panel-balcony", "panel-loggia", "panel-relief", "panel-tower", "panel-renovated",
 )
 LISTS = ("kind", "use", "context", "form", "era", "wall", "finish", "height_status")
