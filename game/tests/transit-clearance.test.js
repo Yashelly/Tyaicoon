@@ -1,10 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {arrivalReservation,bodyFootprints,limitTransitAdvances,reserveTransferFront,transitAdvanceSteps} from '../src/transit-footprints.js';
+import {arrivalReservation,bodyFootprints,laneFootprintInterval,limitTransitAdvances,reserveTransferFront,transitAdvanceSteps} from '../src/transit-footprints.js';
 import {bodyOverlap} from '../src/traffic-collisions.js';
 
 const route=(id,from,to,yaw,xy,joint=false)=>({id,from,to,length:joint?18:12,
   footprints:m=>{const [x,z]=xy(m);return bodyFootprints({x,z,yaw,length:joint?18:12,width:2.55,id,joint});}});
+
+test('lane clipping retains all eight corners, tangencies and independent intervals',()=>{
+  const lane={x:0,z:0,dx:1,dz:0,len:10};
+  const square={x:5,z:2,dx:Math.SQRT1_2,dz:Math.SQRT1_2,length:10,width:10};
+  // A rotated square cuts all four edges of the lane rectangle.
+  const full=laneFootprintInterval(lane,2,5,square);
+  assert.deepEqual(full,[0,10]);
+  const bus={x:7,z:4,dx:1,dz:0,length:4,width:2};
+  assert.deepEqual(laneFootprintInterval(lane,2,1,bus),[5,9]);
+  assert.equal(laneFootprintInterval(lane,2,.999,bus),null);
+  assert.deepEqual(laneFootprintInterval(lane,2,1,{...bus,x:12}),[10,10]);
+  assert.deepEqual(laneFootprintInterval(lane,2,1,{...bus,x:-1}),[0,1]);
+  assert.deepEqual(full,[0,10]);
+});
 
 test('sliced clearance preserves the exact sweep sequence and sorted decisions',()=>{
   const vehicles = log => [

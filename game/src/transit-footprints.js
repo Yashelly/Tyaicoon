@@ -316,20 +316,27 @@ export function bodyFootprints({x,z,yaw,length,width,id,speed=0,joint=false,bend
   ];
 }
 
-function clip(points,axis,bound,side){
-  if(!points.length)return points;
-  const result=[];
-  let previous=points.at(-1), before=(previous[axis]-bound)*side;
-  for(const point of points){
-    const after=(point[axis]-bound)*side;
+// Clipping the four corners of a convex body against four lane edges
+// adds at most one vertex per edge. Keep two alternating buffers of
+// (along, across) pairs, returning only the final interval to callers.
+const corners=new Float64Array(16),clipped=new Float64Array(16);
+function clip(points,size,result,axis,bound,side){
+  if(!size)return 0;
+  let used=0,previous=size-2,before=(points[previous+axis]-bound)*side;
+  for(let i=0;i<size;i+=2){
+    const after=(points[i+axis]-bound)*side;
     if((after>=0)!==(before>=0)){
       const ratio=before/(before-after);
-      result.push(previous.map((v,i)=>v+(point[i]-v)*ratio));
+      result[used++]=points[previous]+(points[i]-points[previous])*ratio;
+      result[used++]=points[previous+1]+(points[i+1]-points[previous+1])*ratio;
     }
-    if(after>=0)result.push(point);
-    previous=point;before=after;
+    if(after>=0){
+      result[used++]=points[i];
+      result[used++]=points[i+1];
+    }
+    previous=i;before=after;
   }
-  return result;
+  return used;
 }
 
 // Return the occupied metres along a lane part, accounting for the approaching car's width.
@@ -341,10 +348,17 @@ export function laneFootprintInterval(part,offset,halfWidth,body){
   const extentM=Math.abs(u)*forward+Math.abs(v)*side;
   const extentD=Math.abs(v)*forward+Math.abs(u)*side;
   if(m+extentM<0 || m-extentM>length || Math.abs(d)>extentD+halfWidth)return null;
-  let points=[[forward,side],[forward,-side],[-forward,-side],[-forward,side]]
-    .map(([a,b])=>[m+a*u-b*v,d+a*v+b*u]);
-  for(const [axis,bound,sign] of [[0,0,1],[0,length,-1],[1,-halfWidth,1],[1,halfWidth,-1]])
-    points=clip(points,axis,bound,sign);
-  if(!points.length)return null;
-  return [Math.min(...points.map(([along])=>along)),Math.max(...points.map(([along])=>along))];
+  const frontM=m+forward*u,rearM=m-forward*u,frontD=d+forward*v,rearD=d-forward*v;
+  corners[0]=frontM-side*v;corners[1]=frontD+side*u;
+  corners[2]=frontM+side*v;corners[3]=frontD-side*u;
+  corners[4]=rearM+side*v;corners[5]=rearD-side*u;
+  corners[6]=rearM-side*v;corners[7]=rearD+side*u;
+  let size=clip(corners,8,clipped,0,0,1);
+  size=clip(clipped,size,corners,0,length,-1);
+  size=clip(corners,size,clipped,1,-halfWidth,1);
+  size=clip(clipped,size,corners,1,halfWidth,-1);
+  if(!size)return null;
+  let lo=corners[0],hi=lo;
+  for(let i=2;i<size;i+=2){lo=Math.min(lo,corners[i]);hi=Math.max(hi,corners[i]);}
+  return [lo,hi];
 }
