@@ -4,6 +4,7 @@ import {frontageFinish, addRoofRuns} from './roof-plans.js';
 import * as THREE from 'three';
 import { modeledRoof, subdivideTriangle } from './roofs.js';
 import { computeStreetSpace } from './street-space.js';
+import {courtyardCover} from './entrance-walks.js';
 import { adDimensions } from './outdoor-advertising.js';
 import { computeVegetation, packVegetation } from './vegetation.js';
 import { surface } from './terrain-palette.js';
@@ -457,6 +458,11 @@ export function computeTile(tile, info = {}, {decksOnly = false} = {}) {
         indices.push(start, start + columns, start + 1, start + 1, start + columns, start + columns + 1);
       }
     }
+    if (vergeVertices) for (const [x, y, z, u = x, v = z] of vergeVertices) {
+      indices.push(positions.length / 3);
+      positions.push(x, y, z);
+      uv.push((u-g.x0)/(g.x1-g.x0), (v-g.z0)/(g.z1-g.z0));
+    }
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
@@ -607,6 +613,12 @@ export function computeTile(tile, info = {}, {decksOnly = false} = {}) {
         const center = vertex(Math.floor((bi + ei) / 2), Math.floor((bj + ej) / 2));
         for (let k = 0; k < boundary.length; k++) emit([center, boundary[k], boundary[(k + 1) % boundary.length]]);
         }
+    }
+    if (vergeVertices) for (const [x, y, z, u = x, v = z] of vergeVertices) {
+      out3.push(x, y, z);
+      outNormal.push(0, 1, 0);
+      outUv.push(((u + ox - grid.x0) / gw * rasterWidth - left) / cropWidth,
+        ((v + oz - grid.z0) / gd * rasterHeight - top) / cropHeight);
     }
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(out3, 3));
@@ -1427,13 +1439,15 @@ export function computeTile(tile, info = {}, {decksOnly = false} = {}) {
         if (!detail && feature.properties.fabric) {
           const assumed = status === 'Estimated' || status === 'Synthetic';
           const heightColor = statusColors[status] ?? statusColors.Estimated;
+          const estimatedWalkAt = feature.geometry.type === 'Polygon' && feature.properties.fabric.entrance_walks
+            ? street.walkFor?.(feature) : undefined;
           let part, source, normals = null, normalsStart = 0;
           if (runs?.length) {
             // Roof fittings sit on the footprint's own roof, found by casting rays at a single mesh.
             // Raycasting a grouped mesh needs a material side for both wall and roof.
             // Keep the full roof for the rays while apartment porches follow the tile's distance.
             const mesh = ordinaryBuilding(feature, shape, base, elevation, () => [castSide.shell, castSide.shell], uvOrigin,
-              {roofDetail: info.roofDetail, entranceDropBelow: dropBelow, walkEndAt: street.walkEndAt});
+              {roofDetail: info.roofDetail, entranceDropBelow: dropBelow, walkEndAt: street.walkEndAt, estimatedWalkAt});
             addRoofRuns(mesh, runs, project, mesh.userData.roofDeckY, 1);
             const {position, uv, color, normal} = mesh.geometry.attributes;
             source = {positions: position.array, uvs: uv.array, colors: color.array};
@@ -1444,7 +1458,7 @@ export function computeTile(tile, info = {}, {decksOnly = false} = {}) {
             fabricOut.positions.length = fabricOut.uvs.length = fabricOut.colors.length = 0;
             source = fabricOut;
             part = appendOrdinaryBuilding(feature, shape, base, elevation, fabricOut, uvOrigin,
-              {dropBelow, roofGrid: info.roofGrid ?? 0, roofDetail: info.roofDetail, walkEndAt: street.walkEndAt});
+              {dropBelow, roofGrid: info.roofGrid ?? 0, roofDetail: info.roofDetail, walkEndAt: street.walkEndAt, estimatedWalkAt});
             normals = part.surfaceNormals;
             normalsStart = part.surfaceStart;
           }
@@ -1523,12 +1537,16 @@ export function computeTile(tile, info = {}, {decksOnly = false} = {}) {
   function landmarkKeys(finishes) {
     return finishes ? finishes.map(name => use(name ? 'landmarkFinish:' + name : 'landmark')) : use('landmark');
   }
-  ground();
-  addGeography(geography);
   const streetOptions = {uvOrigin, dropBelow, stripTolerance: info.stripTolerance, mergeUnpaved: !frame.v1 && info.mergeUnpaved !== false};
   const collectWalkEnds = dropBelow < 1 && tile.buildings?.some(({properties: {fabric}}) =>
     fabric?.apartment_entrances || fabric?.panel_entrances);
-  const street = computeStreetSpace(geography, project, elevation, roadDecks, {...streetOptions, collectWalkEnds});
+  const vergeVertices = collectWalkEnds && frame.ground && tile.buildings.some(f => f.properties.fabric?.entrance_walks) ? [] : null;
+  // Keep the ground in its original material and draw order. Only doors
+  // that fit the facade contribute verges to the ground mesh.
+  if (vergeVertices) use('tile:landcover');
+  else ground();
+  addGeography(geography);
+  const street = computeStreetSpace(geography, project, elevation, roadDecks, {...streetOptions, collectWalkEnds, vergeVertices});
   const adPaving = (tile.outdoor_advertising ?? []).flatMap(feature => {
     if (feature.properties.mount !== 'freestanding' || !feature.properties.renderable) return [];
     const [x, z] = project(feature.geometry.coordinates);
@@ -1582,6 +1600,11 @@ export function computeTile(tile, info = {}, {decksOnly = false} = {}) {
   const shelterBuildings = new Set(geography.flatMap(f =>
     (f.properties.shelterOutlines ?? []).map(outline => 'building-osm-way-'+outline.way)));
   const entries = addBuildings((tile.buildings ?? []).filter(f => !shelterBuildings.has(f.id)));
+  if (street.finishWalks?.(courtyardCover(tile, frame, pointInRing))) use('street|main|pavement');
+  if (vergeVertices) {
+    ground();
+    out.items.unshift(out.items.pop());
+  }
   const landmarkTable = flushLandmarks();
   out.flush();
   const finished = finishTile(out, {indexed, sparseTrees: info.lean || !!info.level,

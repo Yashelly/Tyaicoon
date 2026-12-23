@@ -9,13 +9,25 @@ import {registerWarmup} from './warmup.js';
 import {laneSequenceState} from './transit-lane-path-v2.js';
 import {liveTransit} from './transit-live.js';
 
+// Horizontal distance is a lower bound. Keep a millimetre of rounding slack
+// here and use the exact 3D distance for the cutoff and near-model priority.
+export function transitDistance(position,eye,x,z,state,elevation,limit) {
+  const dx=x-eye.x, dz=z-eye.z, padded=limit+.001;
+  if (dx*dx+dz*dz>padded*padded) return null;
+  position.set(x,elevation(state.xy,x,z,state.boardingLane??state.alignedLane),z);
+  const distance=position.distanceTo(eye);
+  return distance>limit ? null : distance;
+}
+
 // roads: a feature list, or a function returning the roads of the loaded tiles (version 3); with `streaming`
 // the deck list is rebuilt when tiles arrive or leave, never per frame.
 // drawMetres, nearCapacity: device profile (vehicleDrawMetres, transitNearCapacity); repeatable: ?shots=1.
 export async function streetTransit({data,baseUrl,scene,model,roads,camera,controls,clock,traffic,streaming,trafficDisplayTime,
   drawMetres=3000,nearCapacity=16,repeatable=false,follow=false,realtime=null,transitFetch,liveMinInterval=0}) {
-  // Shader warm-up (warmup.js): paint, sign and body programs of every model, compiled at idle.
-  for (const spec of data.liveTransit.models ?? []) registerWarmup('transit '+spec.id,()=>vehicleTemplate(spec,{display:'0  Warm-up'}).root);
+  const assets=transitModels(scene,nearCapacity,readTrip);
+  for (const spec of data.liveTransit.models ?? []) {
+    registerWarmup('transit '+spec.id,()=>assets.prepare(spec),{temporary:false});
+  }
   const ref=data.liveTransit;
   // Live vehicles (transit-live.js, docs/LIVE_TRANSIT.md): scene.liveTransit.realtime; off in captures (repeatable).
   // Only the box around the camera target within the vehicle draw distance is asked for; a device profile may poll
@@ -38,7 +50,11 @@ export async function streetTransit({data,baseUrl,scene,model,roads,camera,contr
     const time=clock.seconds();
     shareLiveDelays(live.roster([],time) ?? [],time);
   };
-  const index=await readService(ref,baseUrl,traffic,{follow,repeatable,beforeAttach,
+  const paired = !repeatable && !enabled && clock.speed<=1 && traffic?.bubbleLanePaths &&
+    !traffic.net?.limits?.mobileLanes && traffic.frames;
+  const workerSpeed=paired && new URLSearchParams(location.search).get('transitWorker')!=='0'
+    ? ()=>clock.speed : null;
+  const index=await readService(ref,baseUrl,traffic,{follow,repeatable,beforeAttach,workerSpeed,
     timetableOnly:()=>clock.railReplay && clock.speed>1});
   if(index.follow)index.follow.options.laneSequences=traffic?.bubbleLanePaths;
   if(live)live.start(false);
@@ -48,7 +64,9 @@ export async function streetTransit({data,baseUrl,scene,model,roads,camera,contr
     const delay=live?.shownDelay(trip[0]);
     return delay==null ? transitStateWithTraffic(index,trip,time,traffic) : transitStateWithTraffic(index,trip,time-delay,traffic,time);
   });
-  const assets=new Map(), focus=new Vector3();
+  const focus=new Vector3();
+  // Wheel travel belongs to the trip, including brief switches to a box.
+  const axles=new Map();
   const deckList=()=>(typeof roads==='function'?roads():roads).filter(f=>f.properties.deck_axis && f.geometry.type==='Polygon');
   let decks=deckList();
 
@@ -112,11 +130,20 @@ export async function streetTransit({data,baseUrl,scene,model,roads,camera,contr
     if(key===sharedDelays)return;
     sharedDelays=key;traffic.setLiveDelays(entries);
   }
+  let pending = false, waitingSince;
   function tick(now) {
-
-    const clockTime=clock.seconds(),vehicleTime=trafficDisplayTime?.()??clockTime;
+    const clockTime=clock.seconds();
+    // Drop pre-seek lane frames before reading the displayed time.
+    if (paired && clock.speed<=1) traffic.request(clockTime,clock.speed);
+    const vehicleTime=trafficDisplayTime?.()??clockTime;
     const time=traffic?.bubbleLanePaths?vehicleTime:clockTime;
-    if(!index.ready(time)){panel.pending();return false;}
+    // Both workers can finish first. Seeding the estimated lanes before
+    // either has landed would preserve the wrong queues on a paused clock.
+    // A missing lane worker must not block timetable-only playback forever.
+    if (paired && clock.speed <= 1 && !paired.ready) waitingSince ??= now;
+    else waitingSince = undefined;
+    pending = !index.ready(time) || (waitingSince !== undefined && now - waitingSince < 10000);
+    if(pending){panel.pending();return false;}
     const active=transitRosterWithTraffic(index,time,traffic);
     const current=panel.update(active);
     panel.reportRendered(rendered);
@@ -169,12 +196,12 @@ export async function streetTransit({data,baseUrl,scene,model,roads,camera,contr
       const [lon,lat]=state.xy;
       if (lon<west || lon>east || lat<south || lat>north) continue;
       const [x,z]=model.project(state.xy);
+      // No hysteresis in captures (repeatable): it depends on how many frames ran before (road-traffic.js).
+      const limit=(!repeatable && drawnIds.has(trip[0])?1.1:1)*drawMetres;
+      const distance=transitDistance(position,eye,x,z,state,elevation,limit);
+      if (distance===null) continue;
       const spec=assets.get(trip[0])?.spec ?? index.body(trip);
       if (!spec) continue;
-      position.set(x,elevation(state.xy,x,z,state.boardingLane??state.alignedLane),z);
-      const distance=position.distanceTo(eye);
-      // No hysteresis in captures (repeatable): it depends on how many frames ran before (road-traffic.js).
-      if (distance>(!repeatable && drawnIds.has(trip[0])?1.1:1)*drawMetres) continue;
       // In the frustum (with the same margin as road traffic); a vehicle behind or beside the camera is not drawn.
       viewPoint.copy(position).applyMatrix4(camera.matrixWorldInverse);
       const depth=-viewPoint.z;
@@ -185,33 +212,22 @@ export async function streetTransit({data,baseUrl,scene,model,roads,camera,contr
     }
     candidates.sort((a,b)=>a.distance-b.distance || (a.trip[0]<b.trip[0]?-1:a.trip[0]>b.trip[0]?1:0));
     const keep=new Set(), drawn=[], states=[];
-    far.begin();
-    let near=0;
-    for (const {trip,state,spec,pixels,tripTime,planTime,distance} of candidates) {
+    for (const {trip,pixels} of candidates) {
       const id=trip[0];
-      drawnIds.add(id);
-      // Forecast bodies for the estimated flow only near the camera, where a car could meet the bus visibly.
-      if (distance<=farDetailMetres) states.push({state,spec,planTime});
       // Full models for the nearest vehicles that are large enough on screen; boxes for the rest. A 10 % hysteresis
       // on the vehicle's previous form, as for road traffic (none in captures).
       const was=repeatable?null:formOf.get(id);
-      const full=near<nearCapacity && pixels>=fullModelPixels*(was==='model'?.9:1);
+      const full=keep.size<nearCapacity && pixels>=fullModelPixels*(was==='model'?.9:1);
       const speck=!full && pixels<12*(was==='speck'?1:.9);
       formOf.set(id,full?'model':speck?'speck':'box');
-      let asset=assets.get(id);
-      if (full) {
-        near++;
-        if (!asset) {
-          asset=vehicleTemplate(spec,{display:trip[1]+'  '+trip[3]});
-          asset.spec=spec;
-          asset.root.name='Scheduled '+id;
-          asset.root.userData.inspectMoving = () => ({read:() => readTrip(id)});
-          asset.root.traverse(o=>{if(o.name==='paint' && spec.paint)o.material.color.set(spec.paint);});
-          assets.set(id,asset);scene.add(asset.root);
-        }
-        keep.add(id);
-        asset.root.visible=true;
-      } else if (asset) asset.root.visible=false;
+      if (full) keep.add(id);
+    }
+    assets.retain(keep);
+    far.begin();
+    for (const {trip,state,spec,tripTime,planTime,distance} of candidates) {
+      const id=trip[0];
+      // Forecast bodies for the estimated flow only near the camera, where a car could meet the bus visibly.
+      if (distance<=farDetailMetres) states.push({state,spec,planTime});
       // Every detail level uses the same axle-derived reference point.
       const rig=transitRig(state,spec),yaw=rig.xy[2];
       const [rootX,rootZ]=model.project(rig.xy);
@@ -220,20 +236,21 @@ export async function streetTransit({data,baseUrl,scene,model,roads,camera,contr
       const [rx,rz]=model.project(rear);
       const slope=Math.atan2(rootY-.48-elevation(rear,rx,rz),Math.max(1,Math.hypot(rootX-rx,rootZ-rz)));
       const sections=transitFootprints({...state,rig},spec,model.project);
-      if (full) {
-        asset.displayState=state;
+      if (keep.has(id)) {
+        const asset=assets.acquire(trip,spec);
         asset.root.position.set(rootX,rootY,rootZ);
         asset.root.rotation.set(0,yaw,0);
         asset.root.rotateZ(slope);
-        const [ax,az]=model.project(rig.poweredAxle),previous=asset.axles;
+        const [ax,az]=model.project(rig.poweredAxle),previous=axles.get(id);
         const continuous=previous && tripTime>=previous.time && tripTime-previous.time<5 &&
           state.meter>=previous.meter && state.meter-previous.meter<45;
         const frontTravel=continuous?previous.frontTravel+Math.hypot(ax-previous.ax,az-previous.az):state.meter;
         const rearTravel=continuous?previous.rearTravel+Math.hypot(rx-previous.rx,rz-previous.rz):state.meter;
-        asset.axles={time:tripTime,meter:state.meter,ax,az,rx,rz,frontTravel,rearTravel};
+        axles.set(id,{time:tripTime,meter:state.meter,ax,az,rx,rz,frontTravel,rearTravel});
         asset.pose(rig.bend,frontTravel,rig.steer,rig.wheelbase,rearTravel);
         asset.lighting(night,state.braking,false,tripTime,state.indicator);
       } else {
+        const speck=formOf.get(id)==='speck';
         let box=farSpec.get(spec);
         if (!box) farSpec.set(spec,box={...spec,body:'bus',height:spec.height??3.15});
         for(const section of sections){
@@ -251,12 +268,12 @@ export async function streetTransit({data,baseUrl,scene,model,roads,camera,contr
       }
     }
     far.end();
-    lastStats={candidates:candidates.length,full:near,pixels:candidates.slice(0,5).map(c=>Math.round(c.pixels)),
+    assets.trim();
+    lastStats={candidates:candidates.length,full:keep.size,models:assets.stats(),pixels:candidates.slice(0,5).map(c=>Math.round(c.pixels)),
       distances:candidates.slice(0,5).map(c=>Math.round(c.distance))};
+    const changed=drawnIds.size>0 || candidates.length>0;
     drawnIds=new Set(candidates.map(c=>c.trip[0]));
-    for (const id of formOf.keys()) if (!drawnIds.has(id)) formOf.delete(id);
-    const changed=assets.size>0 || candidates.length>0;
-    for (const [id,a] of assets) if (!keep.has(id) && !drawnIds.has(id)) {scene.remove(a.root);a.dispose();assets.delete(id);}
+    for (const id of formOf.keys()) if (!drawnIds.has(id)) {formOf.delete(id);axles.delete(id);}
     rendered=drawnIds;
     visibleTrips=candidates;
     footprints=drawn;
@@ -293,6 +310,61 @@ export async function streetTransit({data,baseUrl,scene,model,roads,camera,contr
   };
   tick.trips=()=>index.active(lastTime??clock.seconds()).map(trip=>({id:trip[0],mode:trip[2],simulated:Boolean(traffic?.runsTrip?.(trip[0]))}));
   // Screenshot runs (perf.js show): the timetable is ready and the last tick ran with the current camera.
-  const synced=()=>index.ready(clock.seconds()) && camera.position.x===lastEyeX && camera.position.y===lastEyeY && camera.position.z===lastEyeZ;
-  return {index,live,tick,readTrip,footprints:tick.footprints,stats:tick.stats,stateOf:tick.stateOf,trips:tick.trips,trafficObstacles,synced,get drawn(){return Number.isFinite(lastVehicleTime);}};
+  const synced=()=> (paired ? !pending && Number.isFinite(lastVehicleTime) : index.ready(clock.seconds())) &&
+    camera.position.x===lastEyeX && camera.position.y===lastEyeY && camera.position.z===lastEyeZ;
+  return {index,live,tick,readTrip,footprints:tick.footprints,stats:tick.stats,stateOf:tick.stateOf,trips:tick.trips,trafficObstacles,synced,
+    get waiting(){return Boolean(paired && clock.speed<=1 && pending && Number.isFinite(lastVehicleTime));},
+    get drawn(){return Number.isFinite(lastVehicleTime);}};
+}
+
+// A turn can swap the entire visible fleet in one tick. Detach first so an
+// incoming trip can use the outgoing model without rebuilding its geometry.
+// Only the existing near-model budget is retained between ticks.
+export function transitModels(scene,capacity,readTrip,create=vehicleTemplate) {
+  const active=new Map(), idle=[];
+  let built=0,reused=0;
+  function build(spec,display) {
+    const asset=create(spec,{display});
+    asset.spec=spec;
+    asset.root.traverse(o=>{if(o.name==='paint' && spec.paint)o.material.color.set(spec.paint);});
+    built++;
+    return asset;
+  }
+  function prepare(spec) {
+    if (active.size+idle.length>=capacity || idle.some(a=>a.spec===spec)) return null;
+    for (const asset of active.values()) if (asset.spec===spec) return null;
+    const asset=build(spec,'0  Warm-up');
+    idle.push(asset);
+    return asset.root;
+  }
+  function retain(keep) {
+    for (const [id,asset] of active) if (!keep.has(id)) {
+      scene.remove(asset.root);
+      active.delete(id);
+      idle.push(asset);
+    }
+  }
+  function acquire(trip,spec) {
+    const id=trip[0], current=active.get(id);
+    if (current) return current;
+    const display=trip[1]+'  '+trip[3];
+    let i=idle.findIndex(a=>a.tripId===id && a.spec===spec);
+    if (i<0) i=idle.findIndex(a=>a.spec===spec);
+    let asset;
+    if (i>=0) {
+      asset=idle.splice(i,1)[0];
+      asset.setDisplay(display);
+      reused++;
+    } else asset=build(spec,display);
+    asset.tripId=id;
+    asset.root.name='Scheduled '+id;
+    asset.root.userData.inspectMoving=()=>({read:()=>readTrip(id)});
+    active.set(id,asset);
+    scene.add(asset.root);
+    return asset;
+  }
+  function trim() {
+    while (idle.length && idle.length+active.size>capacity) idle.shift().dispose();
+  }
+  return {get:id=>active.get(id),prepare,retain,acquire,trim,stats:()=>({built,reused,idle:idle.length})};
 }

@@ -11,6 +11,7 @@
 import * as THREE from 'three';
 import {trafficTable} from './traffic-table.js';
 import {fetchNamed} from './named-fetch.js';
+import {uploadInstances} from './traffic-motion.js';
 
 const DAY = 86400;
 const QUEUE_KMH = 5;          // estimated crawl of a standing queue (the table holds its share, not its speed)
@@ -357,7 +358,8 @@ export function pieceWindow(lines, ox, oz, capacity) {
 
 export async function createFarTraffic({manifest, baseUrl, scene, project, origin, elevation, nearMetres, lift = 4,
   target, capacity = 4096,
-  depthTest = true}) {
+  depthTest = true, createMaterials, createSelection}) {
+  if (createSelection && !createMaterials) throw new Error('Far traffic selection requires compatible materials');
   const url = file => new URL(file, new URL(baseUrl, location.href)).href;
   const [tableBuffer, linesBuffer] = await Promise.all([
     trafficTable(manifest.table, new URL(baseUrl, location.href)),
@@ -374,7 +376,6 @@ export async function createFarTraffic({manifest, baseUrl, scene, project, origi
   const model = linkModel(table, lines.links), phases = new Float32Array(N);
   for (let n = 0; n < N; n++) phases[n] = hash01(lines.links[n]);
   const select = pieceWindow(lines,ox,oz,P);
-  const localLinks = new Map();
   const rows = Math.ceil(2 * P / TEX_WIDTH);
   const data = new Float32Array(TEX_WIDTH * rows * 4);
   const texture = new THREE.DataTexture(data, TEX_WIDTH, rows, THREE.RGBAFormat, THREE.FloatType);
@@ -403,10 +404,6 @@ export async function createFarTraffic({manifest, baseUrl, scene, project, origi
   quad.setAttribute('p1', new THREE.InstancedBufferAttribute(p1, 3));
   quad.setAttribute('piece', new THREE.InstancedBufferAttribute(piece, 3));
   quad.instanceCount = 0;
-  const dashes = new THREE.Mesh(quad, dashMaterial(uniforms));
-  dashes.frustumCulled = false;
-  dashes.renderOrder = 20;
-  dashes.name = 'Far traffic dashes';
   // The tint: the same pieces as line segments.
   const linePositions = new Float32Array(6 * P), linePiece = new Float32Array(6 * P), along = new Float32Array(2 * P);
   const lineGeometry = new THREE.BufferGeometry();
@@ -414,7 +411,15 @@ export async function createFarTraffic({manifest, baseUrl, scene, project, origi
   lineGeometry.setAttribute('piece', new THREE.BufferAttribute(linePiece, 3));
   lineGeometry.setAttribute('along', new THREE.BufferAttribute(along, 1));
   lineGeometry.setDrawRange(0,0);
-  const tint = new THREE.LineSegments(lineGeometry, tintMaterial(uniforms));
+  // An optional selector owns indirect draw counts and supplies shader inputs.
+  // The original renderer keeps using the packed vertex attributes below.
+  const selection = createSelection?.({quad, lineGeometry, capacity: P, slots});
+  const materials = createMaterials?.(uniforms, selection?.inputs);
+  const dashes = new THREE.Mesh(quad, materials?.dash ?? dashMaterial(uniforms));
+  dashes.frustumCulled = false;
+  dashes.renderOrder = 20;
+  dashes.name = 'Far traffic dashes';
+  const tint = new THREE.LineSegments(lineGeometry, materials?.tint ?? tintMaterial(uniforms));
   tint.frustumCulled = false;
   tint.renderOrder = 19;
   tint.name = 'Far traffic tint';
@@ -427,8 +432,14 @@ export async function createFarTraffic({manifest, baseUrl, scene, project, origi
   // Keep the index of every link in the original window. The shader uses it
   // both for texture lookups and to derive the colours of individual dashes.
   const linkSlots = new Map(), endpoints = new Float32Array(6 * P);
+  // GPU visibility stays on the device. Refresh the bounded window so a newly
+  // visible link already has valid state without reading back the selected IDs.
+  const localLinks = selection ? linkSlots : new Map();
+  const dashAttributes = [quad.attributes.p0, quad.attributes.p1, quad.attributes.piece];
+  const tintAttributes = Object.values(lineGeometry.attributes);
   const visible = new Uint32Array(P), anchor = new THREE.Vector3();
   let windowIds = [], lastRadius = 0, refSeconds = null, refWall = 0;
+  let linkDataDirty = false;
   function bind(ids) {
     windowIds = ids;
     linkSlots.clear();
@@ -441,6 +452,7 @@ export async function createFarTraffic({manifest, baseUrl, scene, project, origi
       endpoints[j]=x0; endpoints[j+1]=groundAt(x0,z0); endpoints[j+2]=z0;
       endpoints[j+3]=x1; endpoints[j+4]=groundAt(x1,z1); endpoints[j+5]=z1;
     }
+    selection?.bind({ids, endpoints, lines, linkSlots});
     refSeconds=null;
   }
   function distanceSquared(j) {
@@ -487,9 +499,13 @@ export async function createFarTraffic({manifest, baseUrl, scene, project, origi
       rotation.copy(camera.quaternion);
       lastProjection.copy(camera.projectionMatrix);
       clip.compose(eye,rotation,unit).invert().premultiply(lastProjection);
-      frustum.setFromProjectionMatrix(clip);
+      frustum.setFromProjectionMatrix(clip, camera.coordinateSystem, camera.reversedDepth);
     }
     const cutoff = Math.max(0, radius - margin) ** 2;
+    if (selection) {
+      selection.update({eye, cutoff, planes: useFrustum ? frustum.planes : null, margin, turn, pixelWorld});
+      return true;
+    }
     let count = 0;
     for (let i=0; i<windowIds.length; i++) {
       const farthest = Math.max(distanceSquared(6*i),distanceSquared(6*i+3));
@@ -499,10 +515,14 @@ export async function createFarTraffic({manifest, baseUrl, scene, project, origi
       visible[count++] = i;
     }
     if (!changed && count === quad.instanceCount) return false;
+    // Dropping a suffix changes only the draw counts. Keep pending ranges in
+    // case the previous frame was skipped. Growth always republishes the prefix.
+    const repack = changed || count > quad.instanceCount;
     localLinks.clear();
     for (let i=0; i<count; i++) {
       const j=6*visible[i], id=windowIds[visible[i]], n=lines.pieces.link[id], slot=linkSlots.get(n);
       localLinks.set(n,slot);
+      if (!repack) continue;
       for (let k=0; k<3; k++) {
         p0[3*i+k]=linePositions[6*i+k]=endpoints[j+k];
         p1[3*i+k]=linePositions[6*i+3+k]=endpoints[j+3+k];
@@ -513,8 +533,11 @@ export async function createFarTraffic({manifest, baseUrl, scene, project, origi
     }
     quad.instanceCount=count;
     lineGeometry.setDrawRange(0,2*count);
-    for(const attr of [quad.attributes.p0,quad.attributes.p1,quad.attributes.piece,...Object.values(lineGeometry.attributes)])
-      attr.needsUpdate=true;
+    if (repack && count) {
+      for (const attr of dashAttributes) uploadInstances(attr, count);
+      for (const attr of tintAttributes) uploadInstances(attr, 2 * count);
+      linkDataDirty = true;
+    }
     return true;
   }
   function refresh(seconds) {
@@ -530,11 +553,12 @@ export async function createFarTraffic({manifest, baseUrl, scene, project, origi
     }
     texture.needsUpdate = true;
     refSeconds = seconds;
+    linkDataDirty = false;
   }
   return {
     group, table, lines,
-    stats: () => ({links: N, pieces: lines.count, slots, capacity:P, activeLinks:localLinks.size, instances:quad.instanceCount,
-      dashVertices:quad.instanceCount * slots * 4, lineVertices:2 * quad.instanceCount,
+    stats: () => ({links: N, pieces: lines.count, slots, capacity:P, activeLinks:localLinks.size, instances:selection ? null : quad.instanceCount,
+      dashVertices:selection ? null : quad.instanceCount * slots * 4, lineVertices:selection ? null : 2 * quad.instanceCount,
       textureBytes: data.byteLength, tableBytes: tableBuffer.byteLength, linesBytes: linesBuffer.byteLength,
       modelBytes: model.bytes}),
     // Per animation frame: whether a redraw is due (traffic visible and the clock running).
@@ -549,7 +573,7 @@ export async function createFarTraffic({manifest, baseUrl, scene, project, origi
       const jumped = refSeconds === null || Math.abs(seconds - refSeconds) > 900 ||
         Math.floor(seconds / 3600) !== Math.floor(refSeconds / 3600);
       if (jumped || wallMs - refWall > 250) { refresh(seconds); refWall = wallMs; }
-      else if (changed) refresh(refSeconds); // Newly visible links need the same phase reference.
+      else if (linkDataDirty) refresh(refSeconds); // Newly visible links need the same phase reference.
       let dt = seconds - refSeconds;
       if (dt < -DAY / 2) dt += DAY;
       uniforms.dt.value = dt;
@@ -561,10 +585,15 @@ export async function createFarTraffic({manifest, baseUrl, scene, project, origi
       const nightMode = uniforms.night.value > 0.5;
       if ((dashes.material.blending === THREE.AdditiveBlending) !== nightMode)
         dashes.material.blending = nightMode ? THREE.AdditiveBlending : THREE.NormalBlending;
-      uniforms.nearStart.value = near; uniforms.nearEnd.value = near * 1.3;
+      // The individual cars stop at this boundary. A proportional fade
+      // alone can leave several hundred metres of almost invisible traffic.
+      // Start beyond the individual cars and fade in over one dash spacing.
+      uniforms.nearStart.value = near;
+      uniforms.nearEnd.value = near + Math.min(MIN_SPACING, near * 0.3);
       return changed || clockSpeed > 0;
     },
     dispose() {
+      selection?.dispose();
       group.removeFromParent(); quad.dispose(); lineGeometry.dispose(); texture.dispose();
       dashes.material.dispose(); tint.material.dispose();
     },

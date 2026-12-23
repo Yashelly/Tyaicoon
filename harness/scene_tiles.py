@@ -73,6 +73,7 @@ RENDER_ALLOWLIST = {
         "fabric.entrance_color",
         "fabric.panel_entrances",
         "fabric.apartment_entrances",
+        "fabric.entrance_walks",
         "fabric.wall_finish",
         "fabric.roof_finish",
         "fabric.chimney",
@@ -2424,23 +2425,25 @@ BAKED_NAME = re.compile(r"^hlod-l\d+-(-?\d+)-(-?\d+)-[0-9a-f]{16}\.bin$")
 MIN_BAKE_LEVEL = 3
 
 
-def bake_parents(directory, min_level=MIN_BAKE_LEVEL):
+def bake_parents(directory, min_level=MIN_BAKE_LEVEL, *, l1_min_bytes=None):
     """Bake the HLOD parents of level `min_level` and up of a version 3 bundle (docs/MUNICIPAL.md) with the
     viewer's own JavaScript generator in Node (game/scripts/bake-parents.mjs) and record them in scene.json as
-    `hlod`; lower parents are built by the viewer at runtime. Parents whose leaves, computeTile info and generator
-    are unchanged keep their files (no re-bake). Without Node or game/node_modules the bundle stays without baked
-    parents and the viewer builds them at runtime."""
+    `hlod`. Optionally include level 1 parents with at least `l1_min_bytes` of uncompressed render inputs.
+    Parents whose leaves, computeTile info and generator are unchanged keep their files. Without Node or
+    game/node_modules the bundle stays without baked parents and the viewer builds them at runtime."""
+    min_level = int(min_level)
     directory = Path(directory)
     manifest = json.loads((directory / "scene.json").read_text())
     if shutil.which("node") is None or not (ROOT / "game" / "node_modules" / "three").is_dir():
         print("hlod: node or game/node_modules missing; HLOD parents will be built at runtime", flush=True)
         return remove_baked(directory)
-    result = subprocess.run(
-        ["node", str(BAKE_SCRIPT), str(directory), "--min-level", str(int(min_level))],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    command = ["node", str(BAKE_SCRIPT), str(directory), "--min-level", str(min_level)]
+    levels = f"L{min_level}+"
+    if l1_min_bytes is not None:
+        command.extend(["--l1-min-bytes", str(l1_min_bytes)])
+        if min_level > 1:
+            levels += " and selected L1"
+    result = subprocess.run(command, capture_output=True, text=True, check=False)
     if result.returncode:
         raise ValueError(f"Baking HLOD parents failed:\n{result.stderr.strip()[-4000:]}")
     report = json.loads(result.stdout)
@@ -2453,7 +2456,7 @@ def bake_parents(directory, min_level=MIN_BAKE_LEVEL):
     write_json(directory / "scene.json", manifest)
     stats, parents = report["stats"], report["hlod"]["parents"].values()
     print(
-        f"hlod: {stats['parents']} parents of L{int(min_level)}+, baked {stats['baked']}, reused {stats['reused']}, "
+        f"hlod: {stats['parents']} parents of {levels}, baked {stats['baked']}, reused {stats['reused']}, "
         f"removed {stats['removed']} in {stats['seconds']:.1f} s (generator {report['hlod']['generator']}); "
         f"{sum(p['bytes'] for p in parents) / 1e6:.1f} MB gzip ({sum(p['raw_bytes'] for p in parents) / 1e6:.1f} MB decoded)",
         flush=True,
@@ -2535,7 +2538,11 @@ def export_command(args):
     )
     print(summary(manifest, args.out), flush=True)
     if getattr(args, "bake", False):
-        manifest = bake_parents(args.out, getattr(args, "bake_min_level", MIN_BAKE_LEVEL))
+        manifest = bake_parents(
+            args.out,
+            getattr(args, "bake_min_level", MIN_BAKE_LEVEL),
+            l1_min_bytes=getattr(args, "bake_l1_min_bytes", None),
+        )
     else:
         manifest = remove_baked(args.out)
     if getattr(args, "tile_budget", True):

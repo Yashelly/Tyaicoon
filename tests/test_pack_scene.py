@@ -181,6 +181,7 @@ class PackSceneTest(unittest.TestCase):
             (source / "hlod-l3-0-0-0123456789abcdef.bin").write_bytes(baked)
             parents = {
                 "L3:0,0": {"file": "hlod-l3-0-0-0123456789abcdef.bin", "bytes": len(baked),
+                           "bounds": [-21, -2, 4, 105, 78, 340],
                            "sha256": hashlib.sha256(baked).hexdigest()},
                 "L4:0,0": {"file": "hlod-l4-0-0-fedcba9876543210.bin", "bytes": LIMIT + 1, "sha256": "0" * 64},
             }
@@ -194,6 +195,7 @@ class PackSceneTest(unittest.TestCase):
                 self.assertNotIn("hlod-l4-0-0-fedcba9876543210.bin", archive.namelist())
                 packed = json.loads(archive.read("scene.json"))
             self.assertEqual(list(packed["hlod"]["parents"]), ["L3:0,0"])
+            self.assertEqual(packed["hlod"]["parents"]["L3:0,0"], parents["L3:0,0"])
             # A baked file whose bytes differ from the manifest is refused.
             (source / "hlod-l3-0-0-0123456789abcdef.bin").write_bytes(baked + b"!")
             with self.assertRaises(ValueError):

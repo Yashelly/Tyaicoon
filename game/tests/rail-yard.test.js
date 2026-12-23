@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {fileURLToPath} from 'node:url';
 import {createServer} from 'vite';
 import {Scene} from 'three';
 import {stationTrack, platformTrack} from '../src/rail-service.js';
 
+const root = fileURLToPath(new URL('..', import.meta.url));
 const model = {project:p => p, elevation:()=>0};
 const call = (number, trackIndex) => ({
   number, trackIndex, arrival:'10:00:00', departure:'10:02:00',
@@ -25,7 +27,7 @@ test('parallel platform frames retain the station direction and elevation', () =
 });
 
 test('concurrent local services, seeks and station disposal', async () => {
-  const server = await createServer({configFile:false, root:new URL('..', import.meta.url).pathname,
+  const server = await createServer({configFile:false, root,
     server:{middlewareMode:true, hmr:false, ws:false}, optimizeDeps:{noDiscovery:true, include:[]}, appType:'custom'});
   try {
     const {createRailLayer, nearbyJourneys} = await server.ssrLoadModule('/src/rail-station.js');
@@ -59,7 +61,7 @@ test('concurrent local services, seeks and station disposal', async () => {
 
 
 test('connected services coexist and Ride starts during origin boarding', async () => {
-  const server = await createServer({configFile:false, root:new URL('..', import.meta.url).pathname,
+  const server = await createServer({configFile:false, root,
     server:{middlewareMode:true, hmr:false, ws:false}, optimizeDeps:{noDiscovery:true, include:[]}, appType:'custom'});
   try {
     const {createRailLayer} = await server.ssrLoadModule('/src/rail-station.js');

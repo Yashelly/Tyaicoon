@@ -261,9 +261,6 @@ def main(argv=None, *, build_fn=None):
         "--no-bake", dest="bake", action="store_false", help="Default; kept for compatibility."
     )
     builder.add_argument(
-        "--bake-min-level", type=int, default=3, help="With --bake: lowest parent level to bake (default 3)."
-    )
-    builder.add_argument(
         "--strict-tile-budget",
         action="store_true",
         default=False,
@@ -311,9 +308,16 @@ def main(argv=None, *, build_fn=None):
     tiler.add_argument(
         "--no-bake", dest="bake", action="store_false", help="Default; kept for compatibility."
     )
-    tiler.add_argument(
-        "--bake-min-level", type=int, default=3, help="With --bake: lowest parent level to bake (default 3)."
-    )
+    for command in (builder, tiler):
+        command.add_argument(
+            "--bake-min-level", type=int, default=3, help="With --bake, start at this level (default 3)."
+        )
+        command.add_argument(
+            "--bake-l1-min-bytes",
+            type=int,
+            metavar="N",
+            help="With --bake, add level 1 parents whose uncompressed render files total at least N bytes.",
+        )
     tiler.add_argument(
         "--strict-tile-budget",
         action="store_true",
@@ -678,6 +682,13 @@ def main(argv=None, *, build_fn=None):
     if register := getattr(host, "register_commands", None):
         register(commands)
     args = parser.parse_args(argv)
+    if args.command in {"build", "export-tiles"} and args.bake_l1_min_bytes is not None:
+        if args.bake_l1_min_bytes <= 0:
+            parser.error("--bake-l1-min-bytes must be a positive integer")
+        if not args.bake:
+            parser.error("--bake-l1-min-bytes requires --bake")
+        if args.command == "build" and not args.tiles:
+            parser.error("--bake-l1-min-bytes requires --tiles when building a scene")
     try:
         if run := getattr(host, "run_command", None):
             result = run(args)
@@ -867,6 +878,7 @@ def main(argv=None, *, build_fn=None):
                         city=city,
                         bake=args.bake,
                         bake_min_level=args.bake_min_level,
+                        bake_l1_min_bytes=args.bake_l1_min_bytes,
                         cache=args.cache,
                         tile_budget=args.tile_budget,
                         strict_tile_budget=args.strict_tile_budget,

@@ -8,6 +8,8 @@ import {CAR_FIELDS, TRANSIT_FIELDS} from './traffic-drivers.js';
 
 const step = .5, chunkMs = 24, publishMs = 60;
 let pendingCenter, currentCenter, refillTick;
+let laneInputs;
+let seekId = 0;
 let simulation, target = null, seek = false, scheduled = false, lastPublish = -Infinity, published = null, world = 0;
 const names = new Map();  // string id -> number, never reused
 let fresh = [], counter = 0;
@@ -54,7 +56,7 @@ function publish(drivers) {
   }
   const refill = packed.time === refillTick;
   refillTick = undefined;
-  self.postMessage({type: 'snapshot', refill, street, time: packed.time, generation, cars: packed.cars, transit: packed.transit,
+  self.postMessage({type: 'snapshot', seekId, refill, street, time: packed.time, generation, cars: packed.cars, transit: packed.transit,
     carsLength: packed.carsLength, transitLength: packed.transitLength, names: fresh}, [packed.cars.buffer, packed.transit.buffer]);
   fresh = [];
   published = packed.time + ':' + generation;
@@ -98,6 +100,7 @@ function run() {
 
 self.onmessage = ({data}) => {
   if (data.type === 'init') {
+    laneInputs = {junctions:data.junctions, inputs:data.laneSequenceInputs};
     const raw = data.raw ?? JSON.parse(new TextDecoder().decode(data.bytes));
     if(!data.raw && raw.version!==1)throw Error('Unsupported traffic lane network.');
     simulation = createTrafficState(raw, data.profile, data.date, null, null,
@@ -119,13 +122,29 @@ self.onmessage = ({data}) => {
   if (data.type === 'obstacles') { simulation.setDisplayBodies(data.groups); return; }
   if (data.type === 'service') {
     // A new timetable rebuilds the drivers: a new generation.
+    if (data.followPort) {
+      // Forward the complete schedule and compact lane geometry directly.
+      // The display thread neither copies the timetable twice nor rebuilds lanes.
+      try {
+        const geometry = packDisplayNetwork(simulation.net);
+        data.followPort.postMessage({...laneInputs, geometry, service:data.service,
+          models:data.models, movement:data.movement}, [geometry.segments.buffer]);
+      } catch (error) {
+        data.followPort.postMessage({error:String(error)});
+      } finally { data.followPort.close(); }
+    }
     simulation.attachService(data.service, data.models, data.setbacks ?? null, data.movement);
     world++; published = null; seek = true;
     schedule();
     return;
   }
   if (data.type === 'target') {
-    if (data.seek || target === null) seek = true;
+    if (data.seek || target === null) {
+      seek = true;
+      seekId = data.seekId ?? 0;
+      // The view dropped its history even if this seek lands on the last published tick.
+      published = null;
+    }
     target = data.seconds;
     schedule();
   }

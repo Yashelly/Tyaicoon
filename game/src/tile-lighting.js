@@ -50,7 +50,6 @@ export function createTileLighting({frame, manifest, model}) {
   };
   const lattice = sceneLattice(frame, manifest);
   const tiles = new Map();
-  const none = () => {};
 
   // Deck outlines a lamp may stand on. Profiles come from the loaded tiles; an outline with a road deck
   // axis whose tile is not loaded still claims its lamps (they light that deck, never the ground below).
@@ -251,16 +250,11 @@ export function createTileLighting({frame, manifest, model}) {
     const visibleLamps = dropBelow >= HIDE_ALL_PARTS_M ? [] : lamps;
     const deckList = visibleLamps.length ? decks() : [];
     for (const f of visibleLamps) {
-      lampParts(f, {project: model.project, elevation: model.elevation, decks: deckList}, (form, tint, isLit, matrix) => {
-        // HLOD parents (docs/MUNICIPAL.md) leave out parts narrower than their drop size; pools stay.
-        if (dropBelow) {
-          const e = matrix.elements;
-          if (Math.max(Math.hypot(e[0], e[1], e[2]), Math.hypot(e[8], e[9], e[10])) < dropBelow) return;
-        }
+      lampParts(f, {project: model.project, elevation: model.elevation, decks: deckList, dropBelow}, (form, tint, isLit, matrix) => {
         const id = form + (isLit ? '/lit' : '');
         if (!batches.has(id)) batches.set(id, {form, isLit, items: []});
         batches.get(id).items.push([matrix, tint, f]);
-      }, none);
+      }, null);
     }
     state.meshes = lampMeshes(batches.values(), shapes, materials, color);
     state.cull = lampCuller(state.meshes);

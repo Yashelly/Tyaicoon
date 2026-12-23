@@ -227,12 +227,12 @@ function entranceBays(centres, length, bayWidth) {
       bays.push({start: start + gap * i / count, end: start + gap * (i + 1) / count, solid: gap < 2.1});
     }
   }
-  centres.sort((a, b) => a - b);
-  centres.forEach((c, i) => {
-    const half = Math.min(1.65, c, length - c, (c - (centres[i-1] ?? -Infinity)) / 2,
-      ((centres[i+1] ?? Infinity) - c) / 2);
+  centres.sort((a, b) => a.x - b.x);
+  centres.forEach(({x: c, door}, i) => {
+    const half = Math.min(1.65, c, length - c, (c - (centres[i-1]?.x ?? -Infinity)) / 2,
+      ((centres[i+1]?.x ?? Infinity) - c) / 2);
     apartments(c - half);
-    bays.push({start: c - half, end: c + half, stair: true});
+    bays.push({start: c - half, end: c + half, stair: true, door});
     start = c + half;
   });
   apartments(length);
@@ -259,7 +259,8 @@ function entranceLayout(rows, ring, outline, sides, bayWidth) {
     if (!match || points.some(other => other.distanceTo(match.centre) < 2.2 - eps)) return null;
     points.push(match.centre);
     if (!runs.has(match.i)) runs.set(match.i, []);
-    runs.get(match.i).push(match.x);
+    // Keep the source index even after sorting the bays along each wall.
+    runs.get(match.i).push({x: match.x, door: points.length - 1});
   }
   for (const [i, centres] of runs) runs.set(i, entranceBays(centres, sides[i].length(), bayWidth));
   return runs;
@@ -347,12 +348,12 @@ export function apartmentEntrances(ring, family, levels, sill, top, seed, tint, 
     const along = sides[index].clone().normalize();
     const out = new THREE.Vector2(along.y * sign, -along.x * sign);
     const at = x => outline[index].clone().addScaledVector(along, x);
-    for (const {start, end} of stairs) {
+    for (const {start, end, door} of stairs) {
       if (headLimit !== undefined) {
         const centre = at((start + end) / 2);
         if (headLimit < elevation(centre.x, -centre.y) + 2.12) return null;
       }
-      doors.push([at(start), at(end), out, index]);
+      doors.push([at(start), at(end), out, index, door]);
     }
   }
   function wall(a, b, length, edge, bays, quad) {
@@ -384,9 +385,9 @@ export function apartmentEntrances(ring, family, levels, sill, top, seed, tint, 
     quad(a, b, floor, floor, top, top, tint, bays / 3, levels, 1);
     return true;
   }
-  function fittings(walkEndAt) {
+  function fittings(walkEndAt, estimatedWalkAt) {
     if (drop < 1) panelEntrances(doors, {family, levels, seed, detailed: drop < .5, vertex, elevation,
-      sign, sill, storey, top, outline, sides, headLimit, walkEndAt, ordinary: true});
+      sign, sill, storey, top, outline, sides, headLimit, walkEndAt, estimatedWalkAt, ordinary: true});
   }
   return {wall, fittings};
 }
@@ -526,7 +527,7 @@ export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, ve
         if (left && entrance) {
           if (bays) {
             const at = x => outline[index].clone().addScaledVector(along, x);
-            doors.push([at(u), at(v), out, index]);
+            doors.push([at(u), at(v), out, index, bays[i].door]);
           } else doors.push([p, right ? q : p.clone().addScaledVector(along, length / columns), out, index]);
         }
       } else if (!deck) {
@@ -598,7 +599,7 @@ export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, ve
       previousDeck = deck;
     }
   }
-  function fittings(quad, elevation, spans, walkEndAt) {
+  function fittings(quad, elevation, spans, walkEndAt, estimatedWalkAt) {
     const slab = new THREE.Color('#aeaca2'), basement = new THREE.Color('#404b50');
     function flat(a, b, c, d, y, color) {
       for (const p of [a, b, c, a, c, d]) vertex(p, y, 0, 0, color);
@@ -625,7 +626,7 @@ export function panelBlock(ring, family, levels, sill, top, seed, tint, drop, ve
       }
     }
     panelEntrances(doors, {family, levels, seed, entranceColor, detailed, vertex, elevation,
-      sign, sill, storey, top, outline, sides, walkEndAt: layout ? walkEndAt : undefined});
+      sign, sill, storey, top, outline, sides, walkEndAt: layout ? walkEndAt : undefined, estimatedWalkAt: layout ? estimatedWalkAt : undefined});
   }
   return {wall, fittings, runLength: edge => fronts?.spans[edge].length};
 }

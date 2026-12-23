@@ -3,6 +3,7 @@ import {curbFrame, drawStop, stopGeometry, stopMaterial} from './transport-stops
 import {surface, streetTexture} from './terrain-palette.js';
 import {entryIndexAt} from './feature-ranges.js';
 import {clearedStreet} from './snow.js';
+import {courtyardGround, entranceWalksFor} from './entrance-walks.js';
 
 import overlays from '../../configs/terrain/overlays.json' with {type: 'json'};
 
@@ -268,7 +269,7 @@ function unpavedSurface(parts) {
 // points that stay (thinKeep); a kerb run is then one strip from one gap to the next instead of 4 m pieces. Ignored
 // where dropBelow is set (parents).
 export function computeStreetSpace(features, project, elevation, roadDecks = new Map(),
-  {uvOrigin = [0, 0], dropBelow = 0, stripTolerance = 0, mergeUnpaved = false, collectWalkEnds = false} = {}) {
+  {uvOrigin = [0, 0], dropBelow = 0, stripTolerance = 0, mergeUnpaved = false, collectWalkEnds = false, vergeVertices = null} = {}) {
   const tolerance = !dropBelow && stripTolerance > 0 ? stripTolerance : 0;
   const stats = {};
   const batches = new Map(),
@@ -359,6 +360,46 @@ export function computeStreetSpace(features, project, elevation, roadDecks = new
     }
   }
   const nearby = (grid, x, z) => grid.get(Math.floor(x / 24) + ',' + Math.floor(z / 24)) ?? [];
+  // A short footway often ends on the road centreline for routing. Stop its
+  // paving at the carriageway, leaving the mapped line and the door end intact.
+  function footwayEnd(pts, line, p) {
+    if (p.highway !== 'footway' || p.kind !== 'path' || p.footway || p.bridge || p.start_deck_join ||
+        p.end_deck_join || p.plazaPavingSpans?.length || pts.length !== 2 || line.end > 18) return;
+    const first = segmentNodes.get(key(pts[0], p.layer)), last = segmentNodes.get(key(pts[1], p.layer));
+    if (Boolean(first) === Boolean(last)) return;
+    const node = first || last;
+    if (node.degree !== 2 || node.roads.length !== 1) return;
+    const road = node.roads[0].properties;
+    if (road.bridge || !['residential', 'service', 'living_street'].includes(road.highway)) return;
+
+    const point = first ? pts[0] : pts[1], away = first ? pts[1] : pts[0];
+    let axis, count = 0;
+    for (const {a, b, p: other} of nearby(segments, ...point)) {
+      if (other === p || (other.layer ?? 0) !== (p.layer ?? 0)) continue;
+      if (length(point, a) > .01 && length(point, b) > .01) continue;
+      // Preserve through paths and crossings. Restrict the cut to a straight
+      // road with the same width and alignment on either side of the node.
+      if (other !== road) return;
+      const n = normal(a, b);
+      if (axis && axis[0]*n[0] + axis[1]*n[1] < .9999) return;
+      axis = n;
+      count++;
+    }
+    if (count !== 2) return;
+    const dx = (away[0]-point[0])/line.end, dz = (away[1]-point[1])/line.end;
+    const dot = axis[0]*dx + axis[1]*dz;
+    if (Math.abs(dot) < .92) return;
+    const cut = (node.radius - .02) / Math.abs(dot);
+    if (cut < .1 || line.end - cut < 1.5) return;
+    const at = first ? cut : line.end - cut;
+    const [x,z,nx,nz] = line.at(at);
+    const skew = (axis[0]*nx + axis[1]*nz) / dot;
+    if (Math.abs(skew)*widthOf(p)/2 > .55) return;
+    // Both corners lie on the same road edge, even at a slight angle.
+    const mouth = [x, z, nx - dx*skew, nz - dz*skew];
+    return {start: first ? at : 0, end: first ? line.end : at,
+      line: {...line, at: d => d === at ? mouth : line.at(d)}};
+  }
   // Keep the actual end edges of walking strips, including neighbour context.
   // The rounded search radius used by pavingAt can extend beyond a path onto grass.
   const walkEnds = collectWalkEnds ? new Map() : null;
@@ -539,6 +580,11 @@ export function computeStreetSpace(features, project, elevation, roadDecks = new
       // A crossing connector remains continuous at the kerb, below its host road so the zebra is unobstructed.
       const crossing = p.footway === 'crossing' || p.cycleway?.both === 'crossing';
       const level = p.kind === 'platform' ? base + 0.23 : crossing ? base - 0.07 : base + 0.09;
+      const end = !crossing && !cycling && footwayEnd(pts, line, p);
+      if (end) {
+        strip(end.line, f, material, -half, half, level, end.start, end.end);
+        continue;
+      }
       let start = 0;
       for (const [from, to] of p.plazaPavingSpans ?? []) {
         strip(line, f, material, -half, half, level, start, from * line.end);
@@ -876,18 +922,39 @@ export function computeStreetSpace(features, project, elevation, roadDecks = new
     }
   }
   const surfaces = [];
+  // Hold just the pavement batch until the actual doors and steps have been
+  // placed. These local connections never enter the street or paving indices.
+  const courtyards = [];
+  let pavement;
+  function packSurface(kind, batch) {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(batch.pos, 3));
+    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(batch.uv, 2));
+    geometry.computeVertexNormals();
+    geometry.computeBoundingSphere();
+    return {kind, geometry, features: batch.features, ends: batch.ends};
+  }
+  function finishWalks(cover) {
+    const occupied = (x, z) => pavingAt(x, z, -.15) || nearby(segments, x, z).some(
+      ({a,b,p}) => p.kind === 'road' && distanceTo(a, b, x, z) < widthOf(p)/2 + .15);
+    for (const profiles of courtyards) courtyardGround(profiles, elevation, vergeVertices, cover, occupied, face);
+    const batch = batches.get('pavement');
+    if (!batch) return false;
+    const complete = packSurface('pavement', batch);
+    if (pavement) Object.assign(pavement, complete);
+    else surfaces.push(complete);
+    return !pavement;
+  }
   const unpaved = mergeUnpaved ? [...batches].filter(([kind]) => unpavedKinds.has(kind)) : [];
   for (const [kind, batch] of batches) {
     if (unpaved.length > 1 && unpavedKinds.has(kind)) {
       if (kind === unpaved[0][0]) surfaces.push(unpavedSurface(unpaved));
       continue;
     }
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(batch.pos, 3));
-    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(batch.uv, 2));
-    geometry.computeVertexNormals();
-    geometry.computeBoundingSphere();
-    surfaces.push({kind, geometry, features: batch.features, ends: batch.ends});
+    if (vergeVertices && kind === 'pavement') {
+      pavement = {kind};
+      surfaces.push(pavement);
+    } else surfaces.push(packSurface(kind, batch));
   }
   const furniture = [];
   for (const [kind, batch] of instances) {
@@ -898,7 +965,12 @@ export function computeStreetSpace(features, project, elevation, roadDecks = new
   const pavingAt = (x, z, margin = 0.15) => nearby(paving, x, z).find(
     ({from, to, radius}) => distanceTo(from, to, x, z) < radius - margin,
   );
-  return {surfaces, furniture, stats, stopFrames, pavingAt, walkEndAt: walkEnds ? walkEndAt : undefined};
+  const result = {surfaces, furniture, stats, stopFrames, pavingAt, walkEndAt: walkEnds ? walkEndAt : undefined};
+  if (vergeVertices) {
+    result.walkFor = feature => entranceWalksFor(feature, elevation, base, face, courtyards, !dropBelow);
+    result.finishWalks = finishWalks;
+  }
+  return result;
 }
 
 // Make part: one mesh per surface kind and one instanced mesh per furniture kind, in compute order.

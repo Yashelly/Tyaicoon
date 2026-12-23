@@ -107,8 +107,11 @@ export function streetTraffic({profile,date,model,streaming,controls,clock,scene
       Type:spec.body,Speed:Number.isFinite(car.speed) ? Math.round(car.speed*3.6)+' km/h' : null,
       Indicator:car.indicator,Braking:car.braking?'Yes':null,Evidence:'Simulated road traffic'}}};
   }
-  const lampPoints=trafficLampPoints(scene,nearCapacity+farCapacity);
-  const far = createTrafficLod({scene, capacity: farCapacity, inspect: inspectCar});
+  const limit=nearCapacity+farCapacity;
+  const lampPoints=trafficLampPoints(scene,limit);
+  // From above, the entire selection can share one distant shape. Keep
+  // enough slots to reach the same boundary used by the distant dashes.
+  const far = createTrafficLod({scene, capacity: limit, inspect: inspectCar});
   const palette=Object.fromEntries(Object.entries({green:'#32fc7a',red:'#ff3125',amber:'#ffb026',off:'#454a43'}).map(([k,v])=>[k,new Color(v)]));
   const walkers=new InstancedMesh(new CapsuleGeometry(.22,1.08,3,7),new MeshStandardMaterial({color:'#3e6481'}),128);
   walkers.count=0;walkers.frustumCulled=false;walkers.name='Pedestrians on crossings';scene.add(walkers);
@@ -153,13 +156,23 @@ export function streetTraffic({profile,date,model,streaming,controls,clock,scene
     }
     return {template,group};
   }
-  // Shader warm-up (warmup.js): one near body per vehicle spec, compiled at idle before the first car.
-  for(const spec of profile.models??[])for(const older of spec.shape?[false]:[false,true])
-    registerWarmup('road traffic '+spec.id,()=>instances(spec,older).group);
+  // Compile the actual batches while idle. Keep them out of the scene and
+  // the per-frame loops until the first car needs them.
+  const prepared=new Map(), batchKey=(spec,older)=>spec.id+(older?'/older':'');
+  if(capacity>0)for(const spec of profile.models??[])for(const older of spec.shape?[false]:[false,true]){
+    const key=batchKey(spec,older);
+    registerWarmup('road traffic '+key,()=>{
+      if(disposed || groups.has(key) || prepared.has(key))return null;
+      const body=instances(spec,older);
+      prepared.set(key,body);
+      return body.group;
+    },{temporary:false});
+  }
   function batch(spec,older,night) {
-    const key=spec.id+(older?'/older':'');
+    const key=batchKey(spec,older);
     if(!groups.has(key)){
-      const {template,group}=instances(spec,older);
+      const {template,group}=prepared.get(key)??instances(spec,older);
+      prepared.delete(key);
       group.name='Road traffic '+key;
       const ids = [];
       group.userData.inspectMoving = hit => {
@@ -239,7 +252,7 @@ export function streetTraffic({profile,date,model,streaming,controls,clock,scene
   const speckPixels=12;
   // Checks (check-vehicle-identity.mjs): what each drawn vehicle was drawn as in the last tick that drew, while on.
   let drawnLog=null;
-  function tick(now,transitChanged=false){
+  function tick(now,transitChanged=false,transitPending=false){
     if(disposed)return false;
     const time=clock.seconds(), {x,z}=controls.target, enabled=ui.toggle.checked;
     const night=document.getElementById('stop-light').value==='night';
@@ -250,6 +263,9 @@ export function streetTraffic({profile,date,model,streaming,controls,clock,scene
     // Every frame the clock runs: the worker is told the shown time and the cars are interpolated to it.
     simulation?.setBubble?.(model.unproject(x,z));
     const snapshot=simulation && !timeLapse ? simulation.carsAt(time,clock.speed) : null;
+    // Keep feeding the worker during a seek. Never seed the new road
+    // queues against the bus footprints of the previous clock time.
+    if (transitPending) return false;
     const laneCars=simulation?.inBubble && simulation.frames && !simulation.frames.ready ? null : snapshot;
     const shown=simulation && !timeLapse ? simulation.displayTime(null,time) : time;
     const sameView = eye.x === lastEyeX && eye.y === lastEyeY && eye.z === lastEyeZ &&
@@ -315,7 +331,7 @@ export function streetTraffic({profile,date,model,streaming,controls,clock,scene
     // Horizontal reach of the draw distance from the eye's ground point.
     const height=Math.max(0,eye.y-model.elevation(eye.x,eye.z));
     const reach=Math.sqrt(Math.max(0,(1.1*limit3)**2-height**2));
-    let cars=[], obstacles;
+    let cars=[], obstacles, hadFlowInRange=false;
     if(enabled && (hasTransit || timeLapse)){
       if(laneCars){
         // One reused object per car (by worker number, or id in captures) and an affine map from the network frame
@@ -360,11 +376,19 @@ export function streetTraffic({profile,date,model,streaming,controls,clock,scene
         if(nearby)for(const other of nearby)arriving.add(other);
         return true;
       };
-      // The lane handover callback can change the visible set. Only filter
-      // pure estimated flow early, keeping its entire simulation history.
-      // Pixel-limited profiles use the unfiltered set for their far boundary.
-      const filter=laneCars ? (simulation.inBubble ? showFlow : outsideLanes)
-        : minPixels>0 ? null : trafficWedge(camera,screenMargin);
+      // Run the moving boundary handover even behind the eye and in the
+      // outer queue band. Only then prune the output before allocating
+      // and sorting it. Fixed coverage needs no handover beyond reach.
+      const handover=laneCars && simulation.inBubble;
+      const wedge=laneCars || !minPixels ? trafficWedge(camera,screenMargin) : null;
+      const reachSquared=reach**2;
+      const filter=laneCars ? (x,z,id,dx,dz)=>{
+        if(handover){
+          if(!showFlow(x,z,id,dx,dz) || (x-eye.x)**2+(z-eye.z)**2>reachSquared)return false;
+        }else if(!outsideLanes(x,z))return false;
+        hadFlowInRange=true;
+        return !wedge || wedge(x,z);
+      } : wedge;
       obstacles=vehicleFootprints();
       levelCrossingSnapshot=railCrossings();
       const routes=bindLevelTraffic(paths,levelCrossingSnapshot);
@@ -373,17 +397,17 @@ export function streetTraffic({profile,date,model,streaming,controls,clock,scene
       const routeFilter=routes.nativeVisible ? (x,z,id,dx,dz)=>
         (id.startsWith('rail-road/') || routes.nativeVisible(x,z)) && (!filter || filter(x,z,id,dx,dz)) : filter;
       const flow=localTraffic(routes.paths,at,eye.x,eye.z,1.4*reach,Infinity,{profile,history:repeatable?null:flowHistory,
-        outputRadius:laneCars?1.4*reach:reach,unsorted:!laneCars,closedCrossings,
+        outputRadius:handover?1.4*reach:reach,unsorted:!laneCars,closedCrossings,
         bodies:obstacles,elevation,skip:laneCars && !simulation.inBubble ? skipCovered : null,
         include:routeFilter});
       if(arriving.size)cars=cars.filter(c=>!arriving.has(c));
       for(const c of flow){
-        if(c.dist>reach**2)continue;
         c.t=time;cars.push(c);
       }
     }
-    if(cars.length){
-      const limit=nearCapacity+farCapacity;
+    // A turn can put every candidate behind the eye. Still advance the
+    // crossing history and the pixel-limited far boundary as before.
+    if(cars.length || hadFlowInRange){
       // Captures (repeatable) select without the previous frame's choice: how many frames ran while the camera
       // flew to a preset varies, and a far car kept by the hysteresis made one pixel differ between runs.
       const previous=repeatable?new Set():selectedTrafficIds;
@@ -485,8 +509,8 @@ export function streetTraffic({profile,date,model,streaming,controls,clock,scene
       // The slope only for cars larger than a speck (two more height lookups each).
       if(pixels>=speckPixels)transform.rotateZ(Math.atan((surface(c.x+2*c.dx,c.z+2*c.dz)-surface(c.x-2*c.dx,c.z-2*c.dz))/4));
       transform.updateMatrix();
-      // Full models only for cars at least 32 px long (nearest first, up to nearCapacity); every other car is a far
-      // box, or not drawn when the far budget of its shape is spent (never promoted to a full model). Both switches
+      // Full models only for cars at least 32 px long (nearest first, up to nearCapacity). Every other selected
+      // car above the pixel threshold gets a box or a speck. Both switches
       // have a 10 % hysteresis on the car's previous form (none in captures, as the selection above): a car at a
       // switch distance kept changing form while the camera moved (REPORT.md section 30).
       const was=repeatable?null:look.layer;
@@ -595,7 +619,7 @@ export function streetTraffic({profile,date,model,streaming,controls,clock,scene
     building=pendingRoads=null;
     lampPoints.dispose();
     far.dispose();
-    for(const b of groups.values()){
+    for(const b of [...groups.values(),...prepared.values()]){
       scene.remove(b.group);
       const templateMaterials=new Set();
       b.template.root.traverse(node=>{if(node.isMesh)templateMaterials.add(node.material);});
@@ -608,6 +632,7 @@ export function streetTraffic({profile,date,model,streaming,controls,clock,scene
       b.template.dispose();
     }
     groups.clear();
+    prepared.clear();
     moving.length=0;
     looks.clear();
     visibleCars.clear();

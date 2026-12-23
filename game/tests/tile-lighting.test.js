@@ -53,8 +53,44 @@ test('street receivers skip daylight samples and read a second field only during
   city.remove(record);
 });
 
+const styles = ['pendant', 'bowl', 'twin-lantern', 'globe-cluster', 'support', 'suspended', 'railing', 'wall'];
+
+test('filtering before lamp assembly preserves ordered meshes and light pools at every scale', () => {
+  const model = {project: xy => xy, elevation: () => 3, decks: []};
+  for (const style of styles) {
+    const f = lamp('post', 12, style);
+    f.properties.heads[1].target = [8, 13];
+    f.properties.heads[1].role = 'crossing';
+    const parts = [], pools = [];
+    lampParts(f, model, (...args) => parts.push(args), (...args) => pools.push(args));
+    for (const dropBelow of [0, 0.1, 0.34, 0.5, 0.72, 0.89, 1]) {
+      const expected = parts.filter(([, , , matrix]) => {
+        const e = matrix.elements;
+        return Math.max(Math.hypot(e[0], e[1], e[2]), Math.hypot(e[8], e[9], e[10])) >= dropBelow;
+      });
+      const meshes = [], painted = [];
+      lampParts(f, {...model, dropBelow}, (...args) => meshes.push(args), (...args) => painted.push(args));
+      assert.deepEqual(meshes, expected, style);
+      assert.deepEqual(painted, pools, style);
+    }
+  }
+});
+
+test('mesh assembly skips discarded transforms and pool projections', t => {
+  const f = lamp('post');
+  f.properties.heads[0].target = [7, 9];
+  const project = xy => {
+    assert.equal(xy, f.geometry.coordinates);
+    return xy;
+  };
+  const transform = t.mock.method(THREE.Object3D.prototype, 'updateMatrix');
+  const meshes = [];
+  lampParts(f, {project, elevation: () => 0, decks: [], dropBelow: 0.5}, (...args) => meshes.push(args), null);
+  assert.equal(meshes.length, 4);
+  assert.equal(transform.mock.callCount(), meshes.length);
+});
+
 test('all lamp styles fall below the one-metre part filter, but half-metre parents keep heads', () => {
-  const styles = ['pendant', 'bowl', 'twin-lantern', 'globe-cluster', 'support', 'suspended', 'railing', 'wall'];
   const lamps = styles.map((style, i) => lamp(i, i, style));
   let retained = 0;
   for (const f of lamps) {

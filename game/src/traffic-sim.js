@@ -9,6 +9,7 @@ import {followIndex,liveShiftedIndex} from './transit-follow.js';
 import {createFollowTransit} from './transit-follow-traffic.js';
 import {trackCrossings} from './traffic-tracks.js';
 import {createTrafficFrames} from './traffic-frames.js';
+import {followStream} from './transit-follow-stream.js';
 import {SETBACK_VERSION} from './transit-stop-clearance.js';
 import {compileLanePaths} from './transit-lane-path.js';
 import {compileLaneSequences,laneSequenceMismatch} from './transit-lane-path-v2.js';
@@ -265,6 +266,8 @@ export function createTrafficState(raw,profile,date,worker=null,setbacks=null,{r
     for(const [id,delay] of entries)if(Number.isFinite(delay) && delay)liveDelays.set(id,delay);
   }
   let local=worker?null:makeDrivers();
+  // The synchronous drivers mark lanes reserved for transit during setup.
+  const boundaryAt=radius ? createBoundaryIndex(net.lanes) : null;
   let localSample=null,localRevision=0,sent=null,timeLapse=false,requested=null;
   let localCarsTime=NaN,localCarsDrivers=null,localCars=[],bubbleCenter=null,viewCenter=null;
   let boundary=null;
@@ -275,7 +278,7 @@ export function createTrafficState(raw,profile,date,worker=null,setbacks=null,{r
     const at=viewCenter=net.project(center);
     if(bubbleCenter && Math.hypot(at[0]-bubbleCenter[0],at[1]-bubbleCenter[1])<bubbleStep)return;
     bubbleCenter=at;
-    boundary=boundaryLanes(net.lanes,at,radius,bubbleStep);
+    boundary=boundaryAt(at,radius,bubbleStep);
     if(worker)worker.postMessage({type:'bubble',center});
     else{local.setBubble(center,radius);localCarsTime=NaN;}
   }
@@ -307,16 +310,36 @@ export function createTrafficState(raw,profile,date,worker=null,setbacks=null,{r
     if(!worker || timeLapse)return;
     if(seconds===sent && !lagging){frames.advance(seconds);return;}
     const seek=sent===null || seconds<sent || seconds-sent>30 || lagging;
-    if(seek && sent!==null)frames.seek(seconds);
+    if(seek && sent!==null)frames.seek();
     sent=seconds;
-    worker.postMessage({type:'target',seconds,seek});
+    worker.postMessage({type:'target',seconds,seek,seekId:frames.seekId});
     frames.advance(seconds);
   }
   // Trips the lane simulation runs (the timetable part for the lane network): the view draws them only on the
   // simulation's timeline, never on the bare schedule (transit-street.js).
-  let networkTrips=new Set();
-  function attachService(service,models,shipped=setbacks,movement={}){
+  let networkTrips=new Set(), schedule;
+  function attachService(service,models,shipped=setbacks,movement={}, display){
     setbacks=shipped;
+    schedule?.close('service changed');
+    schedule = null;
+    // Both solvers use the same validated network. Pass the input through
+    // the lane worker only once and keep the two simulation clocks separate.
+    if (display && worker && bubbleLanePaths && !limits.mobileLanes && typeof MessageChannel === 'function') {
+      let solver;
+      try {
+        solver = new Worker(new URL('./transit-follow-worker.js',import.meta.url),{type:'module'});
+        const {port1, port2} = new MessageChannel();
+        solver.postMessage(port1,[port1]);
+        bubbleLanePaths.setStops(service.patterns);
+        schedule = followStream(solver, display.index, display.speed, {lanes:bubbleLanePaths});
+        worker.postMessage({type:'service',service,models,setbacks,movement,followPort:port2},[port2]);
+        return schedule;
+      } catch (error) {
+        solver?.terminate();
+        schedule = null;
+        console.warn('Using local transit replay:', error);
+      }
+    }
     const part=networkService(service,net);
     // Keep complete blocks. A trip that leaves the lane network may turn
     // around outside it before returning on the same physical bus.
@@ -534,7 +557,8 @@ export function createTrafficState(raw,profile,date,worker=null,setbacks=null,{r
   }
   return {net,covered,coverage:geometry,accessFlow,transitLeg,lanePaths,attachService,setLiveDelays,setDisplayBodies,carsAt,carsForView,request,displayTime,walkers,transitPose,
     headAspect:displayOnly?(id,t)=>frames.street(t)?.heads[id]??null:net.headAspect,
-    dispose:()=>worker?.terminate(),
+    dispose:()=>{schedule?.close('disposed');worker?.terminate();},
+    get scheduleStats(){return schedule?.stats;},
     get transitFrame(){return transitFrameFor();},
     runsTrip:id=>!bubbleLanePaths && networkTrips.has(id),frames,bubbleLanePaths,
     setBubble:radius ? setBubble : null,inBubble:radius ? xy=>bubbleDistance(xy)<=0 : null,
@@ -550,8 +574,13 @@ export function createTrafficState(raw,profile,date,worker=null,setbacks=null,{r
 // (traffic-drivers.setBubble). Using a circle for the other simulation
 // duplicates half of a long link or leaves the other half without demand.
 // Rebuild only the boundary strip when the worker moves its centre.
-export function boundaryLanes(lanes,[cx,cz],radius,step){
-  const cells=new Map(),cell=32, key=(x,z)=>x*65536+z;
+export function boundaryLanes(lanes,center,radius,step){
+  return createBoundaryIndex(lanes)(center,radius,step);
+}
+
+export function createBoundaryIndex(lanes){
+  const buckets=new Map(), size=160, halfDiagonal=Math.ceil(size*Math.SQRT1_2);
+  let order=0;
   for(const lane of lanes.values()){
     if(lane.privateTraffic===false || !lane.length)continue;
     let mx,mz;
@@ -566,12 +595,36 @@ export function boundaryLanes(lanes,[cx,cz],radius,step){
       mx=mid.x+mid.dx*mid.length/2;
       mz=mid.z+mid.dz*mid.length/2;
     }
-    const dist=Math.hypot(mx-cx,mz-cz);
-    if(Math.abs(dist-radius)>lane.length+step+6)continue;
+    const i=Math.floor(mx/size),j=Math.floor(mz/size),key=i+','+j;
+    let b=buckets.get(key);
+    if(!b)buckets.set(key,b={x:(i+.5)*size,z:(j+.5)*size,reach:0,lanes:[]});
+    // The midpoint can be anywhere in the bucket. Include the longest
+    // lane's full length as well, even when it spans several buckets.
+    b.reach=Math.max(b.reach,halfDiagonal+lane.length);
+    b.lanes.push({lane,mx,mz,order:order++,owned:false});
+  }
+  return ([cx,cz],radius,step)=>{
+    const strip=[];
+    for(const b of buckets.values()){
+      if(Math.abs(Math.hypot(b.x-cx,b.z-cz)-radius)>b.reach+step+6)continue;
+      for(const row of b.lanes){
+        const dist=Math.hypot(row.mx-cx,row.mz-cz);
+        if(Math.abs(dist-radius)>row.lane.length+step+6)continue;
+        row.owned=dist<=radius;
+        strip.push(row);
+      }
+    }
+    return boundaryCells(strip);
+  };
+}
+
+function boundaryCells(strip){
+  const cells=new Map(),cell=32, key=(x,z)=>x*65536+z;
+  for(const {lane,owned,order} of strip){
     for(const p of lane.parts){
       const offset=lane.offsetM??0,x=p.x-p.dz*offset,z=p.z+p.dx*offset;
       const ex=x+p.dx*p.length,ez=z+p.dz*p.length;
-      const item={x,z,p,owned:dist<=radius};
+      const item={x,z,p,owned,order};
       for(let i=Math.floor((Math.min(x,ex)-3)/cell);i<=Math.floor((Math.max(x,ex)+3)/cell);i++)
         for(let j=Math.floor((Math.min(z,ez)-3)/cell);j<=Math.floor((Math.max(z,ez)+3)/cell);j++){
           const k=key(i,j);let list=cells.get(k);
@@ -583,14 +636,15 @@ export function boundaryLanes(lanes,[cx,cz],radius,step){
   return (x,z,dx,dz)=>{
     const entries=cells.get(key(Math.floor(x/cell),Math.floor(z/cell)));
     if(!entries)return null;
-    let closest=2.5,owned=null;
+    let closest=2.5,owned=null,first=-1;
     for(const e of entries){
       const {p}=e;
       if(p.dx*dx+p.dz*dz<.85)continue;
       const a=x-e.x,b=z-e.z,m=a*p.dx+b*p.dz;
       if(m<0 || m>p.length)continue;
       const offset=Math.abs(a*p.dz-b*p.dx);
-      if(offset<closest){closest=offset;owned=e.owned;}
+      // Bucket order can differ from network order. The first lane still wins a tie.
+      if(offset<closest || (offset===closest && e.order<first)){closest=offset;owned=e.owned;first=e.order;}
     }
     return owned;
   };

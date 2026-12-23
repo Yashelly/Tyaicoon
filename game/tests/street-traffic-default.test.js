@@ -56,6 +56,22 @@ test('moving the camera reuses road surfaces until a bridge tile arrives or leav
   tick.dispose();
 });
 
+test('one distant batch can draw every selected car when no full models are visible', t => {
+  const {tick, camera, scene} = world(null, {nearCapacity: 1, farCapacity: 1});
+  t.after(() => tick.dispose());
+  tick.recordDrawn(true);
+  for (const [distance, layer] of [[300, 'speck'], [120, 'box']]) {
+    camera.position.set(0, distance, distance);
+    camera.lookAt(0, 0, 0);
+    tick(0);
+    const selected = tick.snapshot().map(car => car.id);
+    assert.equal(selected.length, 2);
+    assert.deepEqual(tick.drawn().map(([id, kind]) => [id, kind]), selected.map(id => [id, layer]));
+    const batches = scene.children.filter(mesh => mesh.visible && mesh.name.startsWith('Far road traffic '));
+    assert.deepEqual(batches.map(mesh => mesh.count), [2]);
+  }
+});
+
 test('a dense traffic view skips distant heights and recovers the full selection on a jump', t => {
   const cars = Array.from({length: 50}, (_,i) => ({
     id: 'car-'+i, x: (i%3)*12, z: i<10 ? -10*i : -700-10*i,
@@ -97,6 +113,44 @@ test('a dense traffic view skips distant heights and recovers the full selection
   assert.equal(distant.length,6);
   assert.ok(distant.every(id=>!near.includes(id)));
   assert.ok(tick.drawDistance()>cutoff+500);
+});
+
+test('turning culls estimated cars after lane handover without changing crossings or draw distance', t => {
+  function run(clip) {
+    let seconds=46800, heights=0;
+    const checks=[];
+    const simulation={
+      carsAt:()=>[], covered:()=>false, displayTime:(_,time)=>time,
+      net:{project:([lon,lat])=>[lon*64000,-lat*111132], unproject:(x,z)=>[x/64000,-z/111132]},
+      inBubble:()=>true, bubbleStep:60,
+      flowDistance:([lon,lat])=>{ checks.push([lon*64000,-lat*111132]); return 20; },
+    };
+    const {tick,model,camera,clock}=world(simulation,{nearCapacity:0,drawMetres:150,minPixels:48});
+    t.after(()=>tick.dispose());
+    // Keep the projection and exact screen test but disable the optional
+    // horizontal wedge for the full-set reference.
+    if(!clip)camera.isPerspectiveCamera=false;
+    clock.seconds=()=>seconds;
+    model.roadDecks.set('w1',()=>{ heights++; return 0; });
+    return [0,350,0].map((target,i)=>{
+      camera.position.set(i,30,70);
+      camera.lookAt(0,0,target);
+      seconds+=.04;
+      heights=checks.length=0;
+      tick(i*40);
+      return {cars:tick.snapshot().map(c=>[c.id,c.x,c.z,c.speed,c.braking]),
+        distance:tick.drawDistance(),checks:checks.slice(),heights};
+    });
+  }
+  const full=run(false), clipped=run(true);
+  assert.ok(full[0].cars.length && full[2].cars.length);
+  assert.ok(full[1].checks.some(([x,z])=>(x-1)**2+(z-70)**2>(1.1*150)**2-30**2));
+  assert.equal(full[1].cars.length,0);
+  assert.ok(full[1].distance<150);
+  assert.ok(full[1].heights>0);
+  assert.equal(clipped[1].heights,0);
+  const state=({heights,...rest})=>rest;
+  assert.deepEqual(clipped.map(state),full.map(state));
 });
 
 test('a streamed road rebuild keeps existing cars until the new lanes are complete', async t => {

@@ -189,6 +189,51 @@ function parentInWorker(parent, info) {
   });
 }
 
+test('a baked parent can be cancelled between worker phases without affecting the next job', async t => {
+  const info = infoFor(), output = parentOutput(children(), node, info);
+  const baked = {url: 'overview.bin', generator: 'gen', key: 'inputs'};
+  const bytes = encodeBaked(output, {generator: baked.generator, key: baked.key, codecs: []});
+  const replies = [], Channel = globalThis.MessageChannel;
+  t.after(() => { delete globalThis.self; globalThis.MessageChannel = Channel; });
+  globalThis.self = {postMessage: reply => replies.push(reply)};
+  await import('../src/tile-worker.js');
+  assert.deepEqual(replies.shift(), {ready: true});
+  const download = t.mock.method(globalThis, 'fetch', async () => ({ok: true, arrayBuffer: async () => bytes}));
+
+  // Deliver the cancel at a known task boundary without relying on wall-clock timing.
+  let turn, cancelAt, cancelId;
+  globalThis.MessageChannel = class extends Channel {
+    constructor() {
+      super();
+      if (++turn === cancelAt) queueMicrotask(() => self.onmessage({data: {cancel: cancelId}}));
+    }
+  };
+  const run = async (id, stop, target = id) => {
+    turn = 0;
+    cancelAt = stop;
+    cancelId = target;
+    await self.onmessage({data: {id, info, parent: {...node, baked}}});
+    assert.equal(replies.length, 1);
+    return replies.pop();
+  };
+  download.mock.mockImplementationOnce(async (url, {signal}) => {
+    await self.onmessage({data: {cancel: 0}});
+    signal.throwIfAborted();
+  });
+  assert.deepEqual(await run(0, 0), {id: 0, cancelled: true});
+  for (let phase = 1; phase <= 4; phase++) {
+    assert.deepEqual(await run(phase, phase), {id: phase, cancelled: true});
+    assert.equal(turn, phase, 'no more work after cancellation');
+  }
+  const next = await run(5, 2, 4);
+  assert.equal(next.id, 5);
+  assert.equal(next.timings.baked, true);
+  assert.deepEqual(next.result, indexOutput(output.result, info));
+  baked.key = 'different inputs';
+  const failed = await run(6, 0);
+  assert.match(failed.bakedFailed, /inputs do not match/);
+});
+
 test('runtime and baked coarse parents transfer exact heights and retain light and inspection data', async () => {
   const [child] = children();
   const lamp = {id: 'test-light', geometry: {type: 'Point', coordinates: lonLat(1122, 711)},

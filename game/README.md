@@ -83,9 +83,23 @@ node scripts/bake-parents.mjs path/to/preview-tiles --min-level 1 --max-level 3 
 
 This replaces the copy's `scene.json` HLOD section and writes compressed binary files alongside it. The fast mode stores full precision arrays and uses more disk space. Add `--available-only` for a partial local download. Omit `--write-manifest` to print the result without installing it. Rebuild the viewer after changing geometry code. Serve the binary files as raw bytes with no additional gzip content encoding.
 
+Each baked parent with geometry includes optional `bounds` in `scene.json` under `hlod.parents`. The six values are `[minX, minY, minZ, maxX, maxY, maxZ]` in metres relative to the city origin. A compatible viewer can therefore choose the same detail level before the mesh arrives and after it leaves the cache. The grid still protects visibility at child edges. Reusing an existing compatible binary restores missing bounds from its header. The standard bake starts at level 3. Use `--min-level 2` to include level 2 or `--bake-min-level 2` with the municipal build's `--bake` option.
+
 The viewer downloads groups on demand and builds missing or incompatible ones from the original tiles. During camera movement the default desktop scheduler admits new jobs when fewer than two workers are busy. This keeps several large mesh assemblies from arriving at once. The full pool resumes after 180 ms at rest. Explicit `?workers=N` and ordered capture bypass that scheduling. Use `?keepRecent=0` to disable the reversal cache for comparison.
 
+After 20 seconds without a camera or viewport change, the desktop city viewer keeps up to one fifth of the tile budget for previously displayed, hidden geometry (about 205 MiB on High). It releases at most one spare tile per 100 ms, starting with the tile whose far corner is farthest from the camera target. Moving again pauses this cleanup. Visible tiles, substitutes still on screen, requested tiles, pins and flight destinations remain protected. This reserve also works when the browser omits the device memory estimate. Ordered captures, Survey, `?keepRecent=0` and profiles with a finite tile ceiling or idle timeout skip this policy.
+
+The distant building and tree layers use their own 15-second retention period. A stationary view checks them again when the last pending release is due, so hidden meshes and merged buffers can expire without another camera move.
+
+For a city where a few dense blocks take a long time to assemble during zoom, add `--l1-min-bytes 5242880` to the bake command with `--min-level 2` or higher. In the municipal CLI use `--bake --bake-l1-min-bytes 5242880`. This example also precomputes level-one blocks with at least 5 MiB of uncompressed render files. The threshold is optional. Blocks with missing size metadata still build at runtime. Props do not count. An explicit `--min-level 1` always selects every level-one block.
+
+The threshold only changes which files the generator creates. It leaves geometry, cache keys and viewing distances unchanged. Baked files can be larger than compressed leaf downloads. Compare transfer size and camera motion on the target network before choosing a threshold. The viewer can still merge the leaves if a file is unavailable.
+
 ### Panning across districts
+
+During a continuous desktop zoom, the viewer can keep the finer tiles visible while they cover an entire prepared district. It starts the overview request when the zoom pauses for 100 ms or the tile retention grace period expires. Missing coverage and explicit inspection bypass the wait. While a district loads, a late neighbourhood mesh can fill a gap, but it no longer replaces a complete set of visible streets for an extra transition. If the turn cache exceeds its allowance, a neighbourhood mesh that has never been displayed can yield space once a visible district covers it.
+
+Worker-built forests keep tree IDs and source tiles in a compact table. Seasonal colours still use the same IDs. Survey creates a tree's picking record on the first hit and reuses it for later hits.
 
 The desktop scheduler shares one main-thread assembly turn per frame between tiles while moving. This gives the browser a chance to paint between chunks of a large forest. Individual chunks can still exceed the target time. The ordinary task scheduler takes over when the camera rests.
 
@@ -137,13 +151,17 @@ At 0.25, snow covers roughly a quarter of level ground in soft-edged white patch
 
 ## Traffic and public transport
 
+The scheduled transit follower prepares its next whole-second update over several frames. This includes building the collision grid and testing advances in stable vehicle order. The slice budget is a target. A single vehicle check runs to completion, and the previous pair of poses remains available until the new tick is complete. A seek or a missed deadline can still require synchronous work. The synchronous clearance check uses the same calculation.
+
 A district with `traffic: true` supplies the lane network. To run cars, add an area `clock` and `road_traffic_file`. The [harbor profile](../examples/harbor/area.json) connects three inputs.
 
 1. [Demand](../examples/harbor/traffic.json) contains seven Monday-first rows of 24 relative values in [0, 1]. Each entry in `mix` names a vehicle and its relative weight. The [traffic compiler](../harness/road_traffic.py) also supports cached detector records.
 2. [Fleet](../examples/harbor/fleet.json) defines vehicle body types, length, width and height in metres, paint and a palette. The traffic profile resolves `fleet` relative to itself. For the scheduled fleet, `live_transit_fleet` resolves from the area. Set `estimatedRoutes` only with a documented reason. The route's display colour is independent of the vehicle paint.
 3. [Shuttle generator](../examples/harbor/timetable.py) reproduces the checked-in fictional GTFS ZIP. The `transit` object supplies `file`, `url`, `terms` and `date`. Match the clock date to the service date. A schedule is a planned trip. Actual positions come from a separate live feed: add `transit.realtime` as described in [live transit](../docs/LIVE_TRANSIT.md).
 
-Scheduled transit follows along its paths (`transitFollow`, `?transitFollow=0` for the bare timetable). The follower is the state of a tick sequence, so a first use or a jump of the clock replays about 45 s of ticks. That replay runs in slices of at most 8 ms on the frames before the vehicles are drawn (`catchUpMs` in `transit-follow.js`); until it has caught up `index.ready()` is false and the viewer draws no transit, as it does while a lane simulation is not ready. Sliced or at once, the ticks and the result are the same. Screenshot runs (`?shots=1`) replay in one call.
+Scheduled transit follows along its paths (`transitFollow`, `?transitFollow=0` for the bare timetable). First use and clock jumps replay about 45 seconds of movement. On desktop with a lane worker, validated version 2 lane sequences and no live feed, a [dedicated worker](src/transit-follow-worker.js) replays the city timetable at normal speed or on pause. It prepares the next second while the viewer interpolates the current one. See the [traffic worker protocol](../docs/MUNICIPAL.md#traffic-worker-protocol).
+
+Use `?transitWorker=0` to compare local replay on the same route. Phones, live feeds and accelerated playback use the local path. A worker error, a ten-second timeout or switching to fast playback also returns the session to local replay. Local replay runs in slices (`catchUpMs` in `transit-follow.js`) until `index.ready()` succeeds. Screenshot runs (`?shots=1`) replay in one call.
 
 The provisional water of the opening view is built the same way, in slices of about 8 ms (`installWaterSliced`, as the final water is), on a snapshot of the terrain loaded when it starts, so tiles arriving meanwhile do not change it. The viewer's first compiled frame still waits for it. Neither start-up step is a long task.
 
@@ -152,6 +170,29 @@ Two more start-up steps run in slices. The base ground map (4096 px RGBA, 64 MB 
 On the desktop profile the main thread builds the lane network itself (the traffic worker builds its own copy). `buildNetwork` is a generator that yields every few hundred microseconds of work; `loadTrafficState` runs it in slices of about 8 ms with the frame yield (`buildNetworkSliced`, option `pause`) and gives the result to `createTrafficState` (`network`), so nothing starts on a half-built network. The one-call `buildNetwork` is what the worker, the screenshot runs and the tests use; both build the same lanes in the same order.
 
 At city scale, [estimate trip origins and destinations](../docs/MUNICIPAL.md#where-trips-start-and-end) for the distant traffic layer. For another city, follow [fleet research](../docs/FIELDWORK.md#5-research-the-vehicles) before assigning models. If there are no dependable counts, label the traffic scenario as an estimate. Without schedule data leave scheduled service off.
+
+### Compare distant traffic renderers
+
+The [traffic lab](traffic-lab.html) is a separate development page. The ordinary city viewer still uses its existing WebGL renderer. The lab draws the traffic of a packaged city against the nearest four available level-two districts, using flat colours for depth and occlusion checks. It requires a tile directory containing `scene.json`, its `farTraffic` inputs and any referenced district files. Use the same local build of the viewer and the district data.
+
+Run from the repository root with Node 24 and the game dependencies installed.
+
+```sh
+node game/scripts/serve-traffic-lab.mjs /path/to/generated/city-tiles
+```
+
+Open [the comparison](http://127.0.0.1:5173/traffic-lab.html) in a browser. Use `?at=longitude,latitude` to choose a busy centre or `?bare` to inspect traffic alone. Drag to orbit and use the wheel to zoom. Pause, change lighting or switch renderers with Apply. The page carries the view and time across restarts. It does not write game settings.
+
+| Mode | Shaders | Visible segments |
+| --- | --- | --- |
+| Original WebGL 2 | Existing GLSL | CPU |
+| TSL · WebGL 2 | Shared graph compiled for WebGL 2 | CPU |
+| TSL · WebGPU | Same graph compiled for WebGPU | CPU |
+| TSL · WebGPU + compute | Same graph reading GPU buffers | GPU with indirect draw counts |
+
+Automatic uses the available Three.js backend with CPU selection in this lab. The status shows the running backend. If the device is lost, the page tries the original WebGL renderer once. The compute path keeps the full bounded road window current so newly visible links need no per-frame readback. The extra link updates can outweigh the cost of visibility checks.
+
+With the server running, use `node game/scripts/check-traffic-renderers.mjs` on a machine with WebGPU and Chrome. An optional first argument sets the comparison URL. The check compares traffic alone against the background on each backend, tests empty and reloaded windows and compares ordered GPU results with the CPU selector. It also exercises missing WebGPU and device loss. Only the test reads results back from the GPU. Use a full city run to measure camera performance.
 
 ## Measure performance
 

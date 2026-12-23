@@ -3,11 +3,14 @@ import json
 import math
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
 from shapely.geometry import Point, shape
 
+from harness import municipal
 from harness import scene_tiles as tiles
 from harness.context import ROOT
 
@@ -267,6 +270,60 @@ def by_feature(directory):
     return manifest, loaded, where, context
 
 
+class BakeOptions(unittest.TestCase):
+    def test_selective_l1_baking_reaches_node_from_both_commands(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "game/node_modules/three").mkdir(parents=True)
+            scene = root / "harbor/scene.json"
+            scene.parent.mkdir()
+            scene.write_text(json.dumps(synthetic()))
+            build = ["build", "harbor", "--output", tmp, "--tiles"]
+            export_args = ["export-tiles", str(scene), "--city", "harbor", "--out", str(root / "export")]
+            options = ["--bake", "--no-tile-budget"]
+            with (
+                patch.object(tiles, "ROOT", root),
+                patch.object(tiles.shutil, "which", return_value="node"),
+                patch.object(tiles.subprocess, "run") as node,
+                patch("harness.near_ground.build_near_ground"),
+                redirect_stdout(StringIO()),
+            ):
+                node.return_value.returncode = 0
+                node.return_value.stdout = json.dumps(
+                    {
+                        "hlod": {"parents": {}, "generator": "test"},
+                        "stats": {"parents": 0, "baked": 0, "reused": 0, "removed": 0, "seconds": 0},
+                    }
+                )
+                municipal.main(export_args + options)
+                self.assertEqual(node.call_args.args[0][3:], ["--min-level", "3"])
+                for args in (build, export_args):
+                    node.reset_mock()
+                    municipal.main(
+                        args + options + ["--bake-min-level", "2", "--bake-l1-min-bytes", "5242880"],
+                        build_fn=lambda _: None,
+                    )
+                    node.assert_called_once()
+                    self.assertEqual(
+                        node.call_args.args[0][3:], ["--min-level", "2", "--l1-min-bytes", "5242880"]
+                    )
+
+    def test_l1_threshold_rejects_invalid_or_inactive_options_before_build(self):
+        for flags, problem in (
+            (["--tiles", "--bake", "--bake-l1-min-bytes", "0"], "positive integer"),
+            (["--tiles", "--bake-l1-min-bytes", "1"], "requires --bake"),
+            (["--bake", "--bake-l1-min-bytes", "1"], "requires --tiles"),
+        ):
+            with (
+                self.subTest(flags=flags),
+                redirect_stderr(StringIO()) as errors,
+                self.assertRaises(SystemExit) as exc,
+            ):
+                municipal.main(["build", "harbor", *flags], build_fn=lambda _: self.fail("unexpected build"))
+            self.assertEqual(exc.exception.code, 2)
+            self.assertIn(problem, errors.getvalue())
+
+
 class AllowList(unittest.TestCase):
     def test_split_merge_nested(self):
         props = {
@@ -443,10 +500,13 @@ class VariantLook(unittest.TestCase):
 
     def test_entrances_render_independently_of_their_evidence_and_roof_plan(self):
         sources = dict(entrance_reference=dict(name="Test survey", url="https://example.org/entrances"),
+                       entrance_walk_basis="Estimated from entrance positions and nearby street edges",
+                       entrance_walk_sources=["road-1"],
                        entrance_basis=["Surveyed", "Estimated from paths and a driveway"])
         for family, field in (("panel-relief", "panel_entrances"), ("brick", "apartment_entrances")):
             with self.subTest(family=family):
-                fabric = {"family": family, "roof": "flat", field: [[-8, -6], [8, -6]]}
+                fabric = {"family": family, "roof": "flat", field: [[-8, -6], [8, -6]],
+                          "entrance_walks": [[1, 0, -4.5, 1.8, .13, "road"]]}
                 properties = dict(fabric=dict(fabric, **sources), roof_plan={"evidence": "Separate review"})
                 feature = dict(id="way/8", properties=properties)
                 render, rest = tiles.split_feature("buildings", feature)

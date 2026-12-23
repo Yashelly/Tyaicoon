@@ -2,8 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {continuousService} from '../src/transit-service.js';
 import {liveTransit} from '../src/transit-live.js';
-import {createTransitLookup,serviceTimeText} from '../src/hud/transit-lookup.js';
+import {byRoute,createTransitLookup,serviceTimeText} from '../src/hud/transit-lookup.js';
 import {buildDetails} from '../src/hud/details-kinds.js';
+
+test('trip menus and stop boards share numeric route order, including suffixes', () => {
+  const routes = ['10', '2G', 3, '2', '12G', '1G'];
+  assert.deepEqual(routes.sort(byRoute), ['1G', '2', '2G', 3, '10', '12G']);
+  assert.equal(byRoute('02', '2'), 0);
+});
 
 const current=['day','2','bus','Bay',0,[0,0,87000,87000],0];
 const previous=['previous-day:night','2','bus','Bay',0,[-300,-300,900,900],'previous-day:0'];
@@ -61,6 +67,31 @@ test('initial delays reach the bubble before it seeds its first service snapshot
     await readService({file:'fixture.json',date:table.date,models:[]},'/',traffic,{repeatable:true,
       beforeAttach:async index=>{await Promise.resolve();assert.ok(index.byId.has('day'));order.push('offsets');}});
     assert.deepEqual(order,['offsets','attach']);
+  }finally{if(saved)globalThis.location=saved;else delete globalThis.location;}
+});
+
+test('accelerated rail replay bypasses the display worker until normal playback resumes',async t=>{
+  const {readService}=await import('../src/transit-service.js');
+  const reads=[];
+  let speed=1;
+  const traffic={bubbleLanePaths:{},attachService(service,models,setbacks,movement,display){
+    assert.equal(display.speed(),1);
+    return {read(k){reads.push(k);return null;}};
+  }};
+  t.mock.method(globalThis,'fetch',async()=>Response.json({...table,version:1}));
+  const saved=globalThis.location;
+  globalThis.location={href:'https://example.test/'};
+  try{
+    const index=await readService({file:'rail.json',date:table.date,models:[]},'/',traffic,
+      {workerSpeed:()=>speed,timetableOnly:()=>speed>1});
+    assert.equal(index.ready(100),false);
+    speed=20;
+    assert.equal(index.ready(110),true);
+    assert.ok(index.active(110).some(trip=>trip[0]==='day'));
+    assert.ok(index.state(index.byId.get('day'),110)?.xy);
+    speed=1;
+    assert.equal(index.ready(120),false);
+    assert.deepEqual(reads,[100,120]);
   }finally{if(saved)globalThis.location=saved;else delete globalThis.location;}
 });
 

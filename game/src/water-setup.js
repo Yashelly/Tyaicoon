@@ -29,6 +29,52 @@ export function nearWaters(hydro, project, squares) {
   })};
 }
 
+const WATER_CELL_METRES = 1600;
+
+// Water vertices stay fixed even when the fragments animate. A large city may have
+// thousands of small ponds. Group nearby surfaces so a turn can reject whole cells
+// before Three visits each mesh. Keep the actual meshes for picking and lighting.
+export function groupWaterSurfaces(scene, water) {
+  if (!water || water.pickable.length < 64) return;
+  const cells = new Map(), box = new THREE.Box3(), centre = new THREE.Vector3();
+  for (const mesh of water.pickable) {
+    // Only hydrography's static surfaces carry a current attribute. Leave piers,
+    // moving boats and anything that might cast an off-camera shadow alone.
+    if (mesh.parent !== scene || !mesh.geometry.attributes.current || mesh.castShadow) continue;
+    mesh.updateMatrix();
+    mesh.matrixAutoUpdate = false;
+    const geometry = mesh.geometry;
+    if (!geometry.boundingBox) geometry.computeBoundingBox();
+    box.copy(geometry.boundingBox).applyMatrix4(mesh.matrix);
+    box.getCenter(centre);
+    // Long reaches can span many cells. Let Three test those individually.
+    if (box.max.x - box.min.x > WATER_CELL_METRES || box.max.z - box.min.z > WATER_CELL_METRES) continue;
+    const key = `${Math.floor(centre.x / WATER_CELL_METRES)},${Math.floor(centre.z / WATER_CELL_METRES)}`;
+    let cell = cells.get(key);
+    if (!cell) {
+      const group = new THREE.Group();
+      group.name = 'Water ' + key;
+      group.matrixAutoUpdate = false;
+      scene.add(group);
+      cell = {group, bounds: new THREE.Box3()};
+      cells.set(key, cell);
+    }
+    cell.group.add(mesh);
+    cell.bounds.union(box);
+  }
+  if (!cells.size) return;
+  const batches = [...cells.values()];
+  for (const {bounds} of batches) bounds.expandByScalar(.25);
+  const previous = scene.onBeforeRender, clip = new THREE.Matrix4(), frustum = new THREE.Frustum();
+  // Use the actual render camera, after its world and depth range are up to date.
+  scene.onBeforeRender = function (renderer, root, camera, target) {
+    previous.call(this, renderer, root, camera, target);
+    clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(this.matrixWorld);
+    frustum.setFromProjectionMatrix(clip, camera.coordinateSystem, camera.reversedDepth);
+    for (const {group, bounds} of batches) group.visible = frustum.intersectsBox(bounds);
+  };
+}
+
 /**
  * Starts the water and fountains of a scene. The returned object's `water` and `fountains` are the installed ones
  * once built (null before). The caller awaits `provisional` when it is set, then calls `installFinal`, whose promise
@@ -93,6 +139,7 @@ export function setupWater({data, model, scene, streaming, base, render, summer,
       }
       for (const child of [...staged.children]) scene.add(child);
       state.water = built;
+      groupWaterSurfaces(scene, built);
       placeFountains();
       performance.measure?.('water and fountains', {start: started, end: performance.now()});
       mark('water-built');
@@ -105,6 +152,7 @@ export function setupWater({data, model, scene, streaming, base, render, summer,
   // can already be complete while the base worker is still loading).
   function installNow() {
     state.water = installWater(hydro,model,scene,datum,summer,perfFlags.shots);
+    groupWaterSurfaces(scene, state.water);
     placeFountains();
     mark('water-built');
   }

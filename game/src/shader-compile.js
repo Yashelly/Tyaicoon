@@ -54,20 +54,24 @@ function deferPendingProgramDeletion(gl) {
 // reported stayed "not ready" for every tile that used it, so each new tile waited the full timeout twice (own
 // programs and fade twins) and a moving phone showed base boxes almost everywhere (REPORT.md section 26). Its
 // first draw links it instead (a stall, not a hang).
-export function installShaderCompile(renderer, {waitMs = Infinity, onTimeout = () => {}} = {}) {
+export function installShaderCompile(renderer, {waitMs = Infinity, onTimeout = () => {}, templateVariants} = {}) {
   const gl = renderer.getContext();
   deferPendingProgramDeletion(gl);
   gl.canvas?.addEventListener?.('webglcontextrestored', () => { gl.completionStalled = false; });
   renderer.compileAsync = async (scene, camera, targetScene, isCurrent = () => true) => {
     if (gl.isContextLost() || !isCurrent()) return scene;
+    // A template scene compiled against the live lights can need more than
+    // one material per mesh. Keep those variants in the same completion wait.
+    const source = templateVariants && scene.isScene && targetScene && scene !== targetScene
+      ? templateVariants(scene) : scene;
     if (gl.completionStalled) {
-      renderer.compile(scene, camera, targetScene);
+      renderer.compile(source, camera, targetScene);
       return scene;
     }
     const cache = renderer.info.programs;
     const programs = new Set();
     const deadline = performance.now() + waitMs;
-    for (const material of renderer.compile(scene, camera, targetScene)) {
+    for (const material of renderer.compile(source, camera, targetScene)) {
       for (const program of renderer.properties.get(material).programs?.values() ?? []) programs.add(program);
     }
     while (programs.size && renderer.info.programs === cache && !gl.isContextLost() && isCurrent()) {

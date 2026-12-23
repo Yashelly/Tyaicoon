@@ -41,15 +41,32 @@ function raster(result, parcels) {
   }
 }
 
+// A cancel arrives as a worker message. Give it a turn between expensive
+// phases, including after the download has finished. A microtask would keep
+// running ahead of the message, and timers can be throttled in hidden tabs.
+async function checkBake(signal) {
+  if (!signal.aborted) await new Promise(resolve => {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => {
+      channel.port1.close();
+      resolve();
+    };
+    channel.port2.postMessage(null);
+  });
+  signal.throwIfAborted();
+}
+
 async function bakedParent(baked, signal) {
   const t0 = performance.now();
   const response = await fetchNamed(baked.url, {signal});
   if (!response.ok) throw new Error(`Baked parent request failed (${response.status}): ${baked.url}`);
   // Inflated while it downloads (the file is stored gzip-compressed, bake-parents.mjs).
   const bytes = await (baked.encoding === 'gzip' ? new Response(response.body.pipeThrough(new DecompressionStream('gzip'))) : response).arrayBuffer();
+  const fetchMs = performance.now() - t0;
+  await checkBake(signal);
   const t1 = performance.now();
   const {value} = await decodeBaked(bytes, {generator: baked.generator, key: baked.key});
-  return {...value, timings: {fetch: t1 - t0, decode: performance.now() - t1}};
+  return {...value, timings: {fetch: fetchMs, decode: performance.now() - t1}};
 }
 
 // Narrow the attributes before transfer. The main thread never receives
@@ -60,30 +77,28 @@ function compact(result) {
   }
 }
 
-let downloading = null;
+let activeBake = null;
 self.onmessage = async ({data}) => {
   if (data.cancel != null) {
-    if (downloading?.id === data.cancel) downloading.controller.abort();
+    if (activeBake?.id === data.cancel) activeBake.controller.abort();
     return;
   }
   const {id, info} = data;
+  const controller = data.parent?.baked ? new AbortController() : null;
   try {
     const t0 = performance.now();
     if (data.parent) {
       const {urls, level, column, row, baked} = data.parent;
       let output = null;
       if (baked) {
-        const controller = new AbortController();
-        downloading = {id, controller};
+        activeBake = {id, controller};
         try {
           output = await bakedParent(baked, controller.signal);
-          if (controller.signal.aborted) return self.postMessage({id, cancelled: true});
         } catch (error) {
           self.postMessage(controller.signal.aborted ? {id, cancelled: true} : {id, bakedFailed: error?.message ?? String(error)});
           return;
-        } finally {
-          downloading = null;
         }
+        await checkBake(controller.signal);
       } else {
         // `buffers`: the inputs the main thread prefetched (parent-prefetch.js), transferred; null entries
         // (failed downloads) are fetched here.
@@ -95,12 +110,15 @@ self.onmessage = async ({data}) => {
       }
       const t1 = performance.now();
       raster(output.result, output.parcels);
+      const rasterMs = performance.now() - t1;
+      if (baked) await checkBake(controller.signal);
       // Built or decoded, a parent is triangle soup here; the leaves' indexed form goes to the GPU (geometry.js
       // indexOutput). Before compact(): the new arrays are the ones narrowed and transferred.
       const t2 = performance.now();
       indexOutput(output.result, info);
       if (info.lean) compact(output.result);
-      const timings = {...output.timings, raster: t2 - t1, index: performance.now() - t2, baked: Boolean(baked)};
+      const timings = {...output.timings, raster: rasterMs, index: performance.now() - t2, baked: Boolean(baked)};
+      if (baked) await checkBake(controller.signal);
       const transfers = transferables(output.result);
       if (output.result.lightField && info.dropBelow >= HIDE_ALL_PARTS_M) {
         output.slim.street_lighting = packCoarseLamps(output.slim.street_lighting, transfers);
@@ -138,7 +156,9 @@ self.onmessage = async ({data}) => {
     const t3 = performance.now();
     self.postMessage({id, result, source, timings: {fetch: fetchMs, compute: t2 - t1, raster: t3 - t2}}, [...transferables(result), ...(source instanceof ArrayBuffer ? [source] : [])]);
   } catch (error) {
-    self.postMessage({id, error: error?.stack ?? String(error)});
+    self.postMessage(controller?.signal.aborted ? {id, cancelled: true} : {id, error: error?.stack ?? String(error)});
+  } finally {
+    if (controller) activeBake = null;
   }
 };
 // A message this thread cannot read has no answer: fail loudly, so the page starts another worker.

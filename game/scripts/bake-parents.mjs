@@ -1,7 +1,7 @@
 // Bakes the HLOD parents of a version 3 bundle (docs/MUNICIPAL.md): runs game/src/hlod-bake.js
 // parentOutput, the same code the tile worker runs, in Node, and writes one hlod-l<level>-<c>-<r>-<key>.bin per
-// parent of level --min-level (default 3) and up next to scene.json. Leaves and lower parents are not baked; the
-// viewer builds them at runtime (L1 and L2 made no difference to the first frame, R7 follow-up).
+// parent of level --min-level (default 3) and up next to scene.json. During zoom the browser may also have
+// to assemble dense L1 blocks. --l1-min-bytes adds just those blocks, based on uncompressed leaf bytes.
 //
 //   node game/scripts/bake-parents.mjs <bundle dir> [--workers N] [--min-level L] [--max-level L]
 // For local previews --fast trades disk space for faster baking and decoding.
@@ -13,7 +13,7 @@
 // reused, not baked again. Baked files no longer referenced are deleted. Each file is the hlod-bake.js encoding
 // (checked by decoding it again, encodeChecked), gzip-compressed here once (a server compressing a large parent
 // on request takes seconds); the worker inflates it with DecompressionStream. Prints the manifest section {format, generator, encoding: "gzip",
-// parents: {<node key>: {file, bytes, raw_bytes, sha256, inputs}}} and run statistics as JSON on stdout;
+// parents: {<node key>: {file, bytes, raw_bytes, sha256, inputs, bounds?}}} and run statistics as JSON on stdout;
 // harness/scene_tiles.py writes it into scene.json as `hlod`.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -25,7 +25,7 @@ import {fileURLToPath} from 'node:url';
 import {buildQuadtree, parentInfo} from '../src/hlod.js';
 import {tileInfo} from '../src/tile-build.js';
 import {MeshoptEncoder} from 'meshoptimizer';
-import {parentOutput, encodeBaked, decodeBaked, firstDifference, BAKE_FORMAT} from '../src/hlod-bake.js';
+import {parentOutput, encodeBaked, decodeBaked, bakedHeader, firstDifference, BAKE_FORMAT} from '../src/hlod-bake.js';
 import {readTile} from './lib/bundle-tiles.mjs';
 import {generatorHash} from './lib/generator-hash.mjs';
 
@@ -36,11 +36,21 @@ const canonical = value => JSON.stringify(value, (key, item) => item instanceof 
 
 export const MIN_BAKE_LEVEL = 3;
 
-export function parentJobs(manifest, generator, {minLevel = MIN_BAKE_LEVEL, maxLevel = Infinity, fast = false} = {}) {
+export function parentJobs(manifest, generator, {minLevel = MIN_BAKE_LEVEL, maxLevel = Infinity, fast = false, l1MinBytes} = {}) {
+  if (l1MinBytes !== undefined && (!Number.isSafeInteger(l1MinBytes) || l1MinBytes < 1)) {
+    throw new Error('--l1-min-bytes must be a positive safe integer');
+  }
   const info = tileInfo(manifest);
   const jobs = [];
   for (const node of buildQuadtree(manifest.tiles ?? []).values()) {
-    if (!node.level || node.level < Math.max(1, minLevel) || node.level > maxLevel) continue;
+    if (!node.level || node.level > maxLevel) continue;
+    if (node.level < minLevel) {
+      if (node.level !== 1 || l1MinBytes === undefined) continue;
+      // Older bundles without size metadata keep the runtime path. Include
+      // render files only, since props never enter the parent geometry.
+      if (!node.leaves.every(tile => Number.isSafeInteger(tile.bytes) && tile.bytes >= 0) ||
+          node.leaves.reduce((total, tile) => total + tile.bytes, 0) < l1MinBytes) continue;
+    }
     const pinfo = parentInfo(info, node);
     const inputs = crypto.createHash('sha256')
       .update(fast ? 'local-raw-v1\n' : '')
@@ -54,13 +64,37 @@ export function parentJobs(manifest, generator, {minLevel = MIN_BAKE_LEVEL, maxL
   return jobs;
 }
 
-// Files are written atomically. When a previous manifest is present,
-// verify the published size and digest before reusing a local copy.
-function reusable(file, previous) {
-  if (!fs.existsSync(file)) return false;
-  if (!previous || previous.file !== path.basename(file)) return true;
-  if (previous.bytes != null && previous.bytes !== fs.statSync(file).size) return false;
-  return !previous.sha256 || previous.sha256 === crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+// The baked mesh is parent-local. Publish its box in city metres so the
+// viewer can select the same level before loading the mesh.
+function parentEntry(job, data, rawBytes, result) {
+  const entry = {file: job.file, bytes: data.length, raw_bytes: rawBytes,
+    sha256: crypto.createHash('sha256').update(data).digest('hex'), inputs: job.inputs};
+  if (result.bounds) {
+    const [x, z] = result.frame.offset;
+    const [x0, y0, z0, x1, y1, z1] = result.bounds;
+    const bounds = [x0 + x, y0, z0 + z, x1 + x, y1, z1 + z];
+    if (bounds.every(Number.isFinite) && x0 <= x1 && y0 <= y1 && z0 <= z1) entry.bounds = bounds;
+  }
+  return entry;
+}
+
+// Backfill older manifests from the cached header without decoding any
+// geometry. A missing or invalid file goes through the normal bake.
+function reuseEntry(dir, job, previous, generator) {
+  const file = path.join(dir, job.file);
+  if (!fs.existsSync(file)) return null;
+  const data = fs.readFileSync(file);
+  if (previous?.file === job.file && previous.bytes != null && previous.bytes !== data.length) return null;
+  try {
+    const raw = zlib.gunzipSync(data);
+    const {header} = bakedHeader(raw);
+    if (header.format !== BAKE_FORMAT || header.generator !== generator || header.key !== job.inputs) return null;
+    const entry = parentEntry(job, data, raw.length, header.value.result);
+    if (previous?.file === job.file && previous.sha256 && previous.sha256 !== entry.sha256) return null;
+    return entry;
+  } catch {
+    return null;
+  }
 }
 
 const gzipSize = bytes => zlib.gzipSync(bytes, {level: 6}).length;
@@ -87,9 +121,10 @@ async function bakeOne(dir, job, manifest, generator, fast) {
   const output = parentOutput(children, job, info);
   const {bytes, plain} = await encodeChecked({result: output.result, slim: output.slim, parcels: output.parcels}, generator, job.inputs, fast);
   const temp = path.join(dir, `.${job.file}.${process.pid}.tmp`);
-  fs.writeFileSync(temp, zlib.gzipSync(bytes, {level: fast ? 1 : 6}));
+  const data = zlib.gzipSync(bytes, {level: fast ? 1 : 6});
+  fs.writeFileSync(temp, data);
   fs.renameSync(temp, path.join(dir, job.file));
-  return {ms: performance.now() - started, timings: output.timings, raw: bytes.length, plain};
+  return {ms: performance.now() - started, timings: output.timings, entry: parentEntry(job, data, bytes.length, output.result), plain};
 }
 
 function loadManifest(dir) {
@@ -133,12 +168,18 @@ if (!isMainThread) {
   if (args.includes('--max-level') && (!Number.isInteger(maxLevel) || maxLevel < minLevel)) {
     throw new Error('--max-level must be an integer at least as large as --min-level');
   }
-  const planned = parentJobs(manifest, generator, {minLevel, maxLevel, fast});
+  const l1MinBytes = args.includes('--l1-min-bytes') ? Number(option('--l1-min-bytes')) : undefined;
+  const planned = parentJobs(manifest, generator, {minLevel, maxLevel, fast, l1MinBytes});
   const jobs = availableOnly ? planned.filter(job => job.files.every(file => fs.existsSync(path.join(dir, manifest.__leaves.get(file).pack?.file[0] ?? file)))) : planned;
   const install = args.includes('--write-manifest');
   if (install && !jobs.length) throw new Error('No matching parents. Leaving scene.json unchanged.');
-  const todo = jobs.filter(job => !reusable(path.join(dir, job.file), manifest.hlod?.parents?.[job.key]))
-    .sort((a, b) => b.buildings - a.buildings);
+  const reused = {}, todo = [];
+  for (const job of jobs) {
+    const entry = reuseEntry(dir, job, manifest.hlod?.parents?.[job.key], generator);
+    if (entry) reused[job.key] = entry;
+    else todo.push(job);
+  }
+  todo.sort((a, b) => b.buildings - a.buildings);
   const workers = Number(option('--workers') ?? Math.min(6, Math.max(1, os.cpus().length - 2)));
   if (!Number.isInteger(workers) || workers < 1) throw new Error('--workers must be a positive integer');
   const count = Math.min(todo.length, workers);
@@ -183,11 +224,10 @@ if (!isMainThread) {
   }
   const parents = {};
   for (const job of jobs.sort((a, b) => a.level - b.level || a.column - b.column || a.row - b.row)) {
-    const data = fs.readFileSync(path.join(dir, job.file));
-    parents[job.key] = {file: job.file, bytes: data.length, raw_bytes: baked[job.key]?.raw ?? zlib.gunzipSync(data).length,
-      sha256: crypto.createHash('sha256').update(data).digest('hex'), inputs: job.inputs};
+    parents[job.key] = baked[job.key]?.entry ?? reused[job.key];
   }
   const hlod = {format: BAKE_FORMAT, generator, encoding: 'gzip', min_level: minLevel, parents};
+  if (l1MinBytes !== undefined && minLevel > 1) hlod.l1_min_bytes = l1MinBytes;
   if (install) {
     const file = path.join(dir, 'scene.json');
     const preview = JSON.parse(fs.readFileSync(file, 'utf8'));

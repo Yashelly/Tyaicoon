@@ -3,7 +3,6 @@
 
 import contextlib
 import difflib
-import fcntl
 import hashlib
 import json
 import os
@@ -236,6 +235,9 @@ class BuildContext:
             self._verify(key, path, request, saved)
             self.records[key] = saved
             return path
+        # Geometry readers do not acquire source locks and can run without POSIX flock.
+        import fcntl
+
         with lock.open("a+b") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX)
             old = json.loads(receipt.read_text()) if receipt.exists() else None
