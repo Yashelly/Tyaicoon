@@ -9,66 +9,14 @@ import {registerWarmup} from './warmup.js';
 import {laneSequenceState} from './transit-lane-path-v2.js';
 import {liveTransit} from './transit-live.js';
 
-// A turn can swap the entire visible fleet in one tick. Detach first so an
-// incoming trip can use the outgoing model without rebuilding its geometry.
-// Only the existing near-model budget is retained between ticks.
-export function transitModels(scene,capacity,readTrip,create=vehicleTemplate) {
-  const active=new Map(), idle=[];
-  let built=0,reused=0;
-  function build(spec,display) {
-    const asset=create(spec,{display});
-    asset.spec=spec;
-    asset.root.traverse(o=>{if(o.name==='paint' && spec.paint)o.material.color.set(spec.paint);});
-    built++;
-    return asset;
-  }
-  function prepare(spec) {
-    if (active.size+idle.length>=capacity || idle.some(a=>a.spec===spec)) return null;
-    for (const asset of active.values()) if (asset.spec===spec) return null;
-    const asset=build(spec,'0  Warm-up');
-    idle.push(asset);
-    return asset.root;
-  }
-  function retain(keep) {
-    for (const [id,asset] of active) if (!keep.has(id)) {
-      scene.remove(asset.root);
-      active.delete(id);
-      idle.push(asset);
-    }
-  }
-  function acquire(trip,spec) {
-    const id=trip[0], current=active.get(id);
-    if (current) return current;
-    const display=trip[1]+'  '+trip[3];
-    let i=idle.findIndex(a=>a.tripId===id && a.spec===spec);
-    if (i<0) i=idle.findIndex(a=>a.spec===spec);
-    let asset;
-    if (i>=0) {
-      asset=idle.splice(i,1)[0];
-      asset.setDisplay(display);
-      reused++;
-    } else asset=build(spec,display);
-    asset.tripId=id;
-    asset.root.name='Scheduled '+id;
-    asset.root.userData.inspectMoving=()=>({read:()=>readTrip(id)});
-    active.set(id,asset);
-    scene.add(asset.root);
-    return asset;
-  }
-  function trim() {
-    while (idle.length && idle.length+active.size>capacity) idle.shift().dispose();
-  }
-  return {prepare,retain,acquire,trim,stats:()=>({built,reused,idle:idle.length})};
-}
-
 // roads: a feature list, or a function returning the roads of the loaded tiles (version 3); with `streaming`
 // the deck list is rebuilt when tiles arrive or leave, never per frame.
 // drawMetres, nearCapacity: device profile (vehicleDrawMetres, transitNearCapacity); repeatable: ?shots=1.
 export async function streetTransit({data,baseUrl,scene,model,roads,camera,controls,clock,traffic,streaming,trafficDisplayTime,
   drawMetres=3000,nearCapacity=16,repeatable=false,follow=false,realtime=null,transitFetch,liveMinInterval=0}) {
-  const models=transitModels(scene,nearCapacity,readTrip);
+  const assets=transitModels(scene,nearCapacity,readTrip);
   for (const spec of data.liveTransit.models ?? []) {
-    registerWarmup('transit '+spec.id,()=>models.prepare(spec),{temporary:false});
+    registerWarmup('transit '+spec.id,()=>assets.prepare(spec),{temporary:false});
   }
   const ref=data.liveTransit;
   // Live vehicles (transit-live.js, docs/LIVE_TRANSIT.md): scene.liveTransit.realtime; off in captures (repeatable).
@@ -225,7 +173,7 @@ export async function streetTransit({data,baseUrl,scene,model,roads,camera,contr
       const [lon,lat]=state.xy;
       if (lon<west || lon>east || lat<south || lat>north) continue;
       const [x,z]=model.project(state.xy);
-      const spec=index.body(trip);
+      const spec=assets.get(trip[0])?.spec ?? index.body(trip);
       if (!spec) continue;
       position.set(x,elevation(state.xy,x,z,state.boardingLane??state.alignedLane),z);
       const distance=position.distanceTo(eye);
@@ -251,7 +199,7 @@ export async function streetTransit({data,baseUrl,scene,model,roads,camera,contr
       formOf.set(id,full?'model':speck?'speck':'box');
       if (full) keep.add(id);
     }
-    models.retain(keep);
+    assets.retain(keep);
     far.begin();
     for (const {trip,state,spec,tripTime,planTime,distance} of candidates) {
       const id=trip[0];
@@ -266,7 +214,7 @@ export async function streetTransit({data,baseUrl,scene,model,roads,camera,contr
       const slope=Math.atan2(rootY-.48-elevation(rear,rx,rz),Math.max(1,Math.hypot(rootX-rx,rootZ-rz)));
       const sections=transitFootprints({...state,rig},spec,model.project);
       if (keep.has(id)) {
-        const asset=models.acquire(trip,spec);
+        const asset=assets.acquire(trip,spec);
         asset.root.position.set(rootX,rootY,rootZ);
         asset.root.rotation.set(0,yaw,0);
         asset.root.rotateZ(slope);
@@ -297,8 +245,8 @@ export async function streetTransit({data,baseUrl,scene,model,roads,camera,contr
       }
     }
     far.end();
-    models.trim();
-    lastStats={candidates:candidates.length,full:keep.size,models:models.stats(),pixels:candidates.slice(0,5).map(c=>Math.round(c.pixels)),
+    assets.trim();
+    lastStats={candidates:candidates.length,full:keep.size,models:assets.stats(),pixels:candidates.slice(0,5).map(c=>Math.round(c.pixels)),
       distances:candidates.slice(0,5).map(c=>Math.round(c.distance))};
     const changed=drawnIds.size>0 || candidates.length>0;
     drawnIds=new Set(candidates.map(c=>c.trip[0]));
@@ -341,4 +289,56 @@ export async function streetTransit({data,baseUrl,scene,model,roads,camera,contr
   // Screenshot runs (perf.js show): the timetable is ready and the last tick ran with the current camera.
   const synced=()=>index.ready(clock.seconds()) && camera.position.x===lastEyeX && camera.position.y===lastEyeY && camera.position.z===lastEyeZ;
   return {index,live,tick,readTrip,footprints:tick.footprints,stats:tick.stats,stateOf:tick.stateOf,trips:tick.trips,trafficObstacles,synced,get drawn(){return Number.isFinite(lastVehicleTime);}};
+}
+
+// A turn can swap the entire visible fleet in one tick. Detach first so an
+// incoming trip can use the outgoing model without rebuilding its geometry.
+// Only the existing near-model budget is retained between ticks.
+export function transitModels(scene,capacity,readTrip,create=vehicleTemplate) {
+  const active=new Map(), idle=[];
+  let built=0,reused=0;
+  function build(spec,display) {
+    const asset=create(spec,{display});
+    asset.spec=spec;
+    asset.root.traverse(o=>{if(o.name==='paint' && spec.paint)o.material.color.set(spec.paint);});
+    built++;
+    return asset;
+  }
+  function prepare(spec) {
+    if (active.size+idle.length>=capacity || idle.some(a=>a.spec===spec)) return null;
+    for (const asset of active.values()) if (asset.spec===spec) return null;
+    const asset=build(spec,'0  Warm-up');
+    idle.push(asset);
+    return asset.root;
+  }
+  function retain(keep) {
+    for (const [id,asset] of active) if (!keep.has(id)) {
+      scene.remove(asset.root);
+      active.delete(id);
+      idle.push(asset);
+    }
+  }
+  function acquire(trip,spec) {
+    const id=trip[0], current=active.get(id);
+    if (current) return current;
+    const display=trip[1]+'  '+trip[3];
+    let i=idle.findIndex(a=>a.tripId===id && a.spec===spec);
+    if (i<0) i=idle.findIndex(a=>a.spec===spec);
+    let asset;
+    if (i>=0) {
+      asset=idle.splice(i,1)[0];
+      asset.setDisplay(display);
+      reused++;
+    } else asset=build(spec,display);
+    asset.tripId=id;
+    asset.root.name='Scheduled '+id;
+    asset.root.userData.inspectMoving=()=>({read:()=>readTrip(id)});
+    active.set(id,asset);
+    scene.add(asset.root);
+    return asset;
+  }
+  function trim() {
+    while (idle.length && idle.length+active.size>capacity) idle.shift().dispose();
+  }
+  return {get:id=>active.get(id),prepare,retain,acquire,trim,stats:()=>({built,reused,idle:idle.length})};
 }

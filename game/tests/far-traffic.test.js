@@ -166,6 +166,17 @@ async function farScene(t) {
   return {camera,traffic,frame,dashes,linesMesh,slots};
 }
 
+test('distant traffic finishes fading in within one dash spacing of the car cutoff', async t => {
+  const {frame,dashes,linesMesh} = await farScene(t);
+  for (const [cutoff,end] of [[1200,1212],[3000,3012],[30,39]]) {
+    frame(cutoff);
+    for (const mesh of [dashes,linesMesh]) {
+      assert.equal(mesh.material.uniforms.nearStart.value,cutoff);
+      assert.equal(mesh.material.uniforms.nearEnd.value,end);
+    }
+  }
+});
+
 test('far draw omits only fully faded segments, retaining height, link slots and the tint order',async t=>{
   const {traffic,frame,dashes,linesMesh,slots} = await farScene(t);
   assert.ok(frame());
@@ -225,17 +236,6 @@ test('distant segments outside the camera return on a turn, including high decks
   camera.lookAt(0,1,0);
   frame(100);
   assert.deepEqual(slots(),[2]);
-});
-
-test('distant traffic finishes fading in within one dash spacing of the car cutoff', async t => {
-  const {frame,dashes,linesMesh} = await farScene(t);
-  for (const [cutoff,end] of [[1200,1212],[3000,3012],[30,39]]) {
-    frame(cutoff);
-    for (const mesh of [dashes,linesMesh]) {
-      assert.equal(mesh.material.uniforms.nearStart.value,cutoff);
-      assert.equal(mesh.material.uniforms.nearEnd.value,end);
-    }
-  }
 });
 
 test('traffic table uses one transfer and yields independent simulator and renderer buffers', async () => {
