@@ -2317,6 +2317,10 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
   const builder = createTileBuilder({manifest, shared, recycleParentWorkers, recycleEvery, assemblyFrame: pacing.request,
     paceOverview,
     ...(workers == null ? {} : {workers})});
+  function paceMotion(now) {
+    builder.cameraMoved();
+    pacing.cameraMoved(now);
+  }
   let render = () => {};
   const advertising = createOutdoorAdvertising({project: frame.project, render: () => render()});
   const street = manifest.wrapped ? null : streetBatches(scene);
@@ -2495,6 +2499,12 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
     ready: () => manager.ready(),
     settled: () => manager.settled(),
     require: keys => manager.require(keys),
+    // A worker can finish after a drag starts but before frame() sees the
+    // new projection. Pace that work immediately. A click alone must not
+    // change the wanted set or switch the opening view to overview pacing.
+    cameraInput() {
+      if (desktopPacing && lastProjection !== null) paceMotion(performance.now());
+    },
     // Per rendered frame: refresh the wanted set when the camera moved, then the depth range (2.5).
     frame(camera, target, radius, goal = null) {
       signs.frame(camera);
@@ -2503,9 +2513,8 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
       // without the camera moving.
       const now = performance.now();
       if (lastProjection !== null && key !== lastProjection && desktopPacing) {
-        builder.cameraMoved();
         lastMove = now;
-        pacing.cameraMoved(now);
+        paceMotion(now);
       }
       if (key !== lastProjection || goal !== lastGoal || manager.releaseDue() || ((manager.overBudget() || manager.heldBack()) && now - lastUpdate > 1000)) {
         lastGoal = goal;

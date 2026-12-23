@@ -3,6 +3,31 @@ import test from 'node:test';
 import * as THREE from 'three';
 import {createStreaming} from '../src/tiles.js';
 
+test('gesture input paces desktop assembly before the first changed projection', () => {
+  for (const [options, expected] of [
+    [{}, 1], [{ordered:true}, 0], [{workers:0}, 0], [{ceilingBytes:192*1024**2}, 0]
+  ]) {
+    const manifest={version:3,bbox:[0,0,1,1],tile_size_m:500,tiles:[]};
+    const stream=createStreaming({manifest,scene:new THREE.Scene(),...options});
+    let moves=0;
+    stream.builder.cameraMoved=()=>moves++;
+    const camera=new THREE.PerspectiveCamera(), target=new THREE.Vector3();
+    camera.position.set(0,200,100);
+    camera.lookAt(target);
+    camera.updateMatrixWorld();
+    stream.cameraInput();
+    stream.frame(camera,target,500);
+    assert.equal(moves,0);
+    stream.cameraInput();
+    assert.equal(moves,expected);
+    stream.frame(camera,target,500);
+    assert.equal(moves,expected);
+    camera.position.x+=10;
+    stream.frame(camera,target,500);
+    assert.equal(moves,2*expected);
+  }
+});
+
 function fixture() {
   const scene = new THREE.Scene();
   scene.matrixAutoUpdate = false;

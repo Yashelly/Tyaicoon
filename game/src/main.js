@@ -1075,6 +1075,10 @@ async function loadViewer(data, baseUrl) {
   }) : null;
   const compassTurn = surveyMode ? element('compass') : element('compass-needle');
   const motion = motionMeter();
+  renderer.domElement.addEventListener('pointerdown', event => {
+    if (controls.enabled && (event.pointerType !== 'mouse' || event.button <= 2)) streaming.cameraInput();
+  });
+  controls.addEventListener('input', streaming.cameraInput);
   let cameraMoved = false, measureMotion = false;
   controls.addEventListener('change', () => {
     cameraMoved = true;
