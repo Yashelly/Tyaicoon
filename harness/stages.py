@@ -356,12 +356,12 @@ def _file_state(path, cache_root=None):
 def _file_label(path, cache_root, config_root=None, catalogues=()):
     path = Path(path)
     if path.is_relative_to(ROOT):
-        return "root:" + str(path.relative_to(ROOT))
+        return "root:" + path.relative_to(ROOT).as_posix()
     if cache_root and path.is_relative_to(cache_root):
-        return "cache:" + str(path.relative_to(cache_root))
+        return "cache:" + path.relative_to(cache_root).as_posix()
     # A profile may refer to a catalogue in a sibling directory. Libraries and temporary files are not inputs.
     if config_root and (path.is_relative_to(config_root) or path.parent in catalogues):
-        return "config:" + os.path.relpath(path, config_root)
+        return "config:" + Path(os.path.relpath(path, config_root)).as_posix()
     return None
 
 
@@ -567,7 +567,7 @@ class Pipeline:
             version=stage.version,
             code=code[:16],
             reads={k: v[:16] for k, v in inputs.items()},
-            load_average=[round(v, 2) for v in os.getloadavg()],
+            load_average=[round(v, 2) for v in os.getloadavg()] if hasattr(os, "getloadavg") else [],
             attributes=stage.attributes,
         )
         hit = store.lookup(area, stage.name, static, context, args) if store and stage.cache else None

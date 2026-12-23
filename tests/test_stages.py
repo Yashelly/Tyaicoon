@@ -5,8 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from harness.context import BuildContext
-from harness.stages import ALL, Pipeline, StageError, StageStore, value_hash
+from harness.context import ROOT, BuildContext
+from harness.stages import ALL, Pipeline, StageError, StageStore, _file_label, _resolve_label, value_hash
 
 
 def toy_pipeline():
@@ -50,6 +50,16 @@ class StageRegistryTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    def test_dependency_labels_round_trip_with_portable_separators(self):
+        for path, label in [
+            (ROOT / "harness" / "fabric_rules.json", "root:harness/fabric_rules.json"),
+            (self.sources / "maps" / "buildings.osm", "cache:maps/buildings.osm"),
+            (self.configs / "zones" / "north.json", "config:zones/north.json"),
+        ]:
+            with self.subTest(path=path):
+                self.assertEqual(_file_label(path, self.sources, self.configs), label)
+                self.assertEqual(_resolve_label(label, self.sources, self.configs), path)
 
     def run_once(self, pipeline=None, args=None, config=None):
         context = BuildContext(dict(config or self.config), self.sources)
