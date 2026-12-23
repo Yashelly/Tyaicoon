@@ -275,6 +275,33 @@ test('near fade crosses from near to mid over the band around the detail distanc
   assert.equal(nearFade(70.1, 70, 0), 0);
 });
 
+test('billboards compute mip gradients before discards and read normals only for covered fragments', async () => {
+  const {createFadeUniforms, createImpostorMaterial} = await import('../src/tree-impostors.js');
+  const center = new THREE.Vector3();
+  const forms = {lime: {center, radius: 1, prescale: new THREE.Vector3(1,1,1), offset: [0,0],
+    frame: [1,1], unit: {center, span: 1}}};
+  const atlas = {layout: {views: 8, width: 8, height: 8}, forms};
+  for (const depth of [true, false]) {
+    const material = createImpostorMaterial(atlas, 'lime', {depth, fade: createFadeUniforms(), alphaToCoverage: true});
+    const shader = {...THREE.ShaderLib.standard, uniforms: {}};
+    material.onBeforeCompile(shader);
+    const fragment = shader.fragmentShader;
+    const alpha = fragment.indexOf('#include <alphatest_fragment>');
+    const fade = fragment.indexOf('float lodB =');
+    const normal = fragment.indexOf('impSample(impNormal');
+    assert.ok(alpha > 0 && fade > alpha && normal > fade);
+    assert.ok(fragment.indexOf('gl_FragDepth') > normal);
+    assert.ok(fragment.indexOf('impObjectNormal') > normal);
+    for (let i=0; i<3; i++) {
+      const gradient = fragment.indexOf(`impTap(vImpFrame${i}`);
+      const colour = fragment.indexOf(`impSample(impAlbedo, tap${i})`);
+      assert.ok(gradient > 0 && colour > gradient && colour < alpha);
+      assert.ok(fragment.indexOf(`impSample(impNormal, tap${i})`) > fade);
+    }
+    material.dispose();
+  }
+});
+
 test('dithered and impostor materials clone without serialising textures, and clones share their uniforms', async () => {
   const {addDitherFade, createFadeUniforms, createImpostorMaterial, impostorUniforms} = await import('../src/tree-impostors.js');
   const {fadePartner} = await import('../src/hlod-fade.js');

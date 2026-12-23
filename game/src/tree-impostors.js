@@ -938,25 +938,29 @@ varying vec2 vImpLocal0, vImpLocal1, vImpLocal2;
 varying mat3 vImpNormalMatrix;
 varying vec3 vImpScale2;
 varying float vImpDepthScale;
-// Samples unconditionally (implicit derivatives stay defined in uniform control flow; branching around
-// the fetch picked wrong mip levels along billboard edges) and masks instead. The margin keeps the
-// filter footprint of the current mip level inside the frame.
-void impSample(vec3 frame, vec2 local, inout vec4 albedo, inout vec4 normalDepth) {
+// Compute gradients before any discard so both atlases use the same mip
+// level, including at the silhouette. Clamp the footprint to this frame.
+struct ImpTap {
+  vec2 uv, dx, dy;
+  float weight;
+};
+ImpTap impTap(vec3 frame, vec2 local) {
   vec2 margin = max(impTexel / impFrameSize, 0.75 * fwidth(local));
   float inside = step(margin.x, local.x) * step(local.x, 1.0 - margin.x) * step(margin.y, local.y) * step(local.y, 1.0 - margin.y);
   vec2 l = clamp(local, margin, 1.0 - margin);
   vec2 uv = impOffset + (frame.xy + l) * impFrameSize;
   vec2 dx = dFdx(local) * impFrameSize, dy = dFdy(local) * impFrameSize;
-  float w = frame.z * inside;
-  albedo += textureGrad(impAlbedo, uv, dx, dy) * w;
-  normalDepth += textureGrad(impNormal, uv, dx, dy) * w;
+  return ImpTap(uv, dx, dy, frame.z * inside);
+}
+vec4 impSample(sampler2D atlas, ImpTap tap) {
+  return textureGrad(atlas, tap.uv, tap.dx, tap.dy) * tap.weight;
 }`;
 
 const impostorMapFragment = /* glsl */ `
-  vec4 impA = vec4(0.0), impN = vec4(0.0);
-  impSample(vImpFrame0, vImpLocal0, impA, impN);
-  impSample(vImpFrame1, vImpLocal1, impA, impN);
-  impSample(vImpFrame2, vImpLocal2, impA, impN);
+  ImpTap tap0 = impTap(vImpFrame0, vImpLocal0);
+  ImpTap tap1 = impTap(vImpFrame1, vImpLocal1);
+  ImpTap tap2 = impTap(vImpFrame2, vImpLocal2);
+  vec4 impA = impSample(impAlbedo, tap0) + impSample(impAlbedo, tap1) + impSample(impAlbedo, tap2);
   diffuseColor *= impA;`;
 
 const impostorNormalFragment = /* glsl */ `
@@ -967,6 +971,8 @@ const impostorNormalFragment = /* glsl */ `
   }`;
 
 const impostorDepthFragment = /* glsl */ `
+  // Only fragments surviving alpha and LOD coverage need normals or depth.
+  vec4 impN = impSample(impNormal, tap0) + impSample(impNormal, tap1) + impSample(impNormal, tap2);
 #if IMPOSTOR_DEPTH
   {
     float impWeight = max(vImpFrame0.z + vImpFrame1.z + vImpFrame2.z, 1e-4);
